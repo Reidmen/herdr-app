@@ -23,6 +23,12 @@ pub fn set(text: Option<&str>) {
     }
 }
 
+/// What the icon says now.
+#[cfg(test)]
+pub fn shown() -> Option<String> {
+    SHOWN.with_borrow(Clone::clone)
+}
+
 #[cfg(target_os = "macos")]
 mod platform {
     use objc2::MainThreadMarker;

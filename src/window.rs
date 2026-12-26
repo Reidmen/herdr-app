@@ -1394,6 +1394,9 @@ impl AppWindow {
         if other {
             self.close_windows(window, cx);
             self.drop_layout_copies(window, cx);
+            // The count was the old layout's to keep. Asked for like a mod does, so it
+            // goes after what those mods still asked for, and before the new ones do.
+            mods::request(Request::SetBadge(None));
         }
         self.load_layout(&next);
         #[cfg(target_os = "macos")]
@@ -7797,6 +7800,38 @@ mod tests {
         assert_eq!(crate::mods::shared("frame.welcomed"), Some(json!("not_shown")));
         view.update_in(cx, |this, window, cx| this.run("app.welcome", json!({}), window, cx));
         view.update(cx, |this, _| assert_eq!(this.overlays.len(), 1));
+    }
+
+    #[test]
+    fn another_layout_does_not_keep_the_badge_of_the_last() {
+        in_own_process("badge_of_the_last_layout");
+    }
+
+    #[gpui::test]
+    fn badge_of_the_last_layout(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("badge_of_the_last_layout") { return; }
+        let counts = r#"import { View, div } from "gpui-kit";
+import { setBadge } from "herdr";
+export default class Counts extends View {
+  init() { setBadge("3"); }
+  render() { return div(); }
+}
+"#;
+        let counting = json!({ "id": "root", "type": "block", "content": { "mod": "counts" } });
+        let (view, cx) = open_window(cx, "counts", counts, counting);
+        std::fs::write(crate::mods::app_dir().join("layouts/plain.json"), json!({ "id": "root", "type": "row", "children": [] }).to_string()).unwrap();
+        let switch = |cx: &mut gpui::VisualTestContext, name: &str| {
+            view.update_in(cx, |this, window, cx| this.run("layout.switch", json!({ "name": name }), window, cx));
+            cx.run_until_parked();
+            crate::badge::shown()
+        };
+        cx.run_until_parked();
+        assert_eq!(crate::badge::shown().as_deref(), Some("3"));
+        // The same layout again keeps its mods, which won't say it again.
+        assert_eq!(switch(cx, "test").as_deref(), Some("3"));
+        assert_eq!(switch(cx, "plain"), None, "none of its mods counts anything");
+        assert_eq!(switch(cx, "test").as_deref(), Some("3"), "a layout that counts says so again");
     }
 
     #[test]

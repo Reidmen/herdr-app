@@ -1650,7 +1650,7 @@ All of it is in `herdr.d.ts`. In short:
   title changes, not on every render.
 - App icon badge: `setBadge(text)` puts `text` on the app's Dock icon (macOS; other platforms
   ignore it), e.g. `setBadge(blocked ? String(blocked) : null)`. The last call wins; `null` or `""`
-  clears it.
+  clears it, and so does switching to another layout.
 - System notifications: `systemNotify({ tag, title, body })` posts a native notification
   (Notification Center on macOS) as Herdr. Title and body are plain text: markup is not read,
   control characters are left out and a long text is cut. A newer one from this mod with the same `tag`
