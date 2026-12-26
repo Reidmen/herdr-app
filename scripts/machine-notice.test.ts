@@ -142,7 +142,7 @@ test("machines that went alike share one card, and its Retry dials every one", (
 
 test("what needs the person stands first, one login at a time", () => {
   const { view, ran, pills } = shown(["a", "b", "c"], [...lost(["a"]), ...lost(["b", "c"], "needs_login")]);
-  expect(texts(view.render())).toEqual(["Key refused", "b, c", "Log in", "a", "\u00a0is offline", expect.stringMatching(/^Since .*09:12$/), "Retry"]);
+  expect(texts(view.render())).toEqual(["Key refused", "b, c", "Log in", "a is offline", expect.stringMatching(/^Since .*09:12$/), "Retry"]);
   pills["Log in"]();
   expect(ran[0][1]).toMatchObject({ machine: "", name: "Log in to b" });
 });
@@ -153,4 +153,7 @@ test("a long name gives way before what is said of it, and keeps the part that t
   world.slots[1].layout = "ready";
   delete view.seen[names[0]];
   expect(texts(view.render()).slice(0, 2)).toEqual(["build-server-eu-west", "-2\u00a0is offline"]);
+  // Alone it has no such part: its end goes, what is said of it stays.
+  const lone = "a-machine-with-a-name-of-its-own";
+  expect(texts(shown([lone]).view.render()).slice(0, 2)).toEqual([lone, "\u00a0is offline"]);
 });

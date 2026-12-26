@@ -11,15 +11,20 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { run, props, closeOverlay, agents, terminals, machines, shared, theme } from "herdr";
 import { pill } from "./button.js";
-import { reader, stateMark } from "./reason.js";
-import { question } from "./question.js";
+import { linkOf, machineOf, reader, stateMark } from "./reason.js";
+import { beyond, lost, question } from "./question.js";
 
-// What a program does now, in the state its row shows; what was true when the
-// question was asked, for one that is gone.
+// What a program does now, in the state its row shows: "ended" for one that went,
+// and for an agent that left its shell behind; null for a plain one that runs.
 function stateNow(end) {
-  const { state } = reader(agents(), terminals(), machines(), shared("machines.link"), Date.now())(end.terminal);
-  const now = state ?? end.state;
-  return now === "seen" ? "idle" : now;
+  const all = terminals(), links = shared("machines.link");
+  // Out of reach, its machine may list nothing at all: that isn't an end.
+  const link = linkOf(machineOf(end.terminal), machines(), links);
+  if (link) return link;
+  const { state } = reader(agents(), all, machines(), links, Date.now())(end.terminal);
+  const alive = all.some((k) => k.address === end.terminal && (k.state ?? "live") === "live");
+  if (!alive || (!state && end.state)) return "ended";
+  return state === "seen" ? "idle" : state;
 }
 
 // A line starts after the glyph on it: no-break spaces hold its place (each a
@@ -44,8 +49,14 @@ export default class Confirm extends View {
     closeOverlay(props().overlay);
   }
 
+  // The machine these run on can't be reached, so nothing can be ended.
+  stuck() {
+    return (props().ends ?? []).some((end) => lost(stateNow(end)));
+  }
+
   yes() {
     const p = props();
+    if (this.stuck()) return;
     closeOverlay(p.overlay);
     run(p.command.name, p.command.args ?? {});
   }
@@ -65,7 +76,7 @@ export default class Confirm extends View {
   mark(t, state, word) {
     return stateMark(t, state, word === null ? { word } : {}) ?? h_flex().flex_none().gap(5).items_center().text_color(t.dim)
       .child(svg("mods/workspace-chrome/circle.svg").size(16).flex_none().text_color(t.dim))
-      .when(word !== null, (el) => el.child(div().text_size(13).child("Running")));
+      .when(word !== null, (el) => el.child(div().text_size(13).child(state === "ended" ? "Ended" : "Running")));
   }
 
   row(t, end) {
@@ -84,12 +95,14 @@ export default class Confirm extends View {
     const space = p.command?.name === "space.close";
     const text = (s) => div().flex_none().child(s);
     const box = v_flex().id("body").flex_1().min_h(0).gap(6).overflow_y_scrollbar().text_size(14).line_height("20.3px").text_color(t.muted);
+    const away = ends.find((end) => lost(stateNow(end)));
+    if (away && ends.length > 1) return box.child(text(beyond(machineOf(away.terminal), stateNow(away)))).children(ends.map((end) => this.row(t, end)));
     if (space || !ends.length) return box.child(text(p.detail ?? "")).children(ends.map((end) => this.row(t, end)));
     if (ends.length === 1) {
       const [end] = ends;
       const state = stateNow(end);
       // The state's glyph leads the sentence that says it.
-      return box.child(div().relative().flex_none().child(`${INDENT}${question(end, state)}`)
+      return box.child(div().relative().flex_none().child(`${INDENT}${question(end, state, machineOf(end.terminal))}`)
         .child(div().absolute().left(0).top(2).child(this.mark(t, state, null))));
     }
     return box.child(text("Closing ends all of these.")).children(ends.map((end) => this.row(t, end)));
@@ -102,9 +115,10 @@ export default class Confirm extends View {
     const passive = { passive: true };
     const half = (el) => el.flex_1().min_w(0);
     if (p.ends) {
+      const off = this.stuck();
       return row
         .child(half(pill(t, "keep", "play", "Keep running", () => this.keep(), { ...passive, focused: this.at === "keep" })))
-        .child(half(pill(t, "end", "trash", "End and close", () => this.yes(), { ...passive, kind: "danger", focused: this.at === "end" })));
+        .child(half(pill(t, "end", "trash", "End and close", () => this.yes(), { ...passive, kind: "danger", off, focused: this.at === "end" })));
     }
     return row
       .child(half(pill(t, "no", "x", "Cancel", () => this.keep(), passive)))

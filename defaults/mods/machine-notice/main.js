@@ -13,6 +13,8 @@ import { cards, notices, sums, words } from "./notices.js";
 const icons = "mods/workspace-chrome/";
 // What Herdr leaves above and below a floating block (floats.rs).
 const FRAME = 5;
+// A name longer than this leaves no room for the words after it.
+const LONG = 16;
 
 export default class MachineNotice extends View {
   init(_props, cx) {
@@ -60,6 +62,7 @@ export default class MachineNotice extends View {
     const [title, about] = many ? sums(notice) : words({ ...notice, name });
     // A name gives way before what is said of it, and keeps the part that tells it from another.
     const [start, end] = title.startsWith(name) && !many ? tellApart(name, (shared("machines.listed") ?? []).map((m) => m.name)) : ["", ""];
+    const split = Boolean(end) || start.length > LONG;
     const part = (words) => div().min_w(0).truncate().child(words);
     const view = STATES[notice.state];
     const badge = view ? view.icon : `${icons}plug.svg`;
@@ -73,8 +76,8 @@ export default class MachineNotice extends View {
             .child(svg(badge).size(16).text_color(view && view.color !== "idle" ? hue(t, view.color) : t.muted))))
         .child(v_flex().flex_1().min_w(0).gap(3)
           .child(h_flex().id(`mn-title-${name}`).min_w(0).text_size(15).line_height("20.25px").font_semibold().text_color(t.foreground).tooltip(many ? names.join(", ") : title)
-            .when(!start, (el) => el.child(part(title)))
-            .when(Boolean(start), (el) => el.child(part(start)).child(div().flex_none().child(`${end}\u00a0${title.slice(name.length + 1)}`))))
+            .when(!split, (el) => el.child(part(title)))
+            .when(split, (el) => el.child(part(start)).child(div().flex_none().child(`${end}\u00a0${title.slice(name.length + 1)}`))))
           .when(Boolean(about), (el) => el.child(div().truncate().text_size(14).line_height("20.3px").text_color(t.muted).child(about)))))
       .when(Boolean(action), (el) => el.child(action))
       // In the card's corner, clear of the drawn parts: a notice that covers a terminal can be put away.

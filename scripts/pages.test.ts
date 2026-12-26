@@ -68,7 +68,7 @@ const question = () => made(load("mods/confirm/main.js", "Confirm", {
   terminals: () => [{ address: "t1", state: "live", program: { ...claude, name: "Codex" }, report: { state: "working" }, labels: {} }],
   props: () => ({ title: "Close this pane?", command: { name: "pane.close" }, ends: [{ terminal: "t1", name: "Codex (Add retry jitter)", state: "working" }] }),
 })).render();
-const notice = (state: string) => new (load("mods/machine-notice/main.js", "MachineNotice"))().card.call({ retrying: {}, hidden: {}, action: load("mods/machine-notice/main.js", "MachineNotice").prototype.action }, t, { name: "laptop", state, since: "09:12" });
+const notice = (state: string) => new (load("mods/machine-notice/main.js", "MachineNotice"))().card.call({ retrying: {}, hidden: {}, action: load("mods/machine-notice/main.js", "MachineNotice").prototype.action }, t, { names: ["laptop"], state, since: "09:12" });
 const connect = () => made(load("mods/machine-add/main.js", "MachineAdd"));
 
 const TABLE: [string, () => unknown, unknown][] = [
@@ -88,7 +88,7 @@ const TABLE: [string, () => unknown, unknown][] = [
   ["close question", () => { const q = question(), title = text(q, "Close this pane?"); return [last(q, "p"), last(title, "text_size"), weight(title), last(icon(q), "size"), last(byId(q, "body"), "text_size")]; }, [22, 18, "bold", 24, 14]],
   ["its two pills", () => { const q = question(), pills = ["keep", "end"].map((id) => byId(q, id)); return [last(all(q).find((n) => n.kids[0] === pills[0]), "gap"), ...pills.map((p) => [last(p, "h"), has(p, "flex_1"), last(p, "bg")])]; }, [6, [32, true, "control"], [32, true, "error_surface"]]],
   ["alert", () => { const a = toast(), name = text(a, "Flaky test"), word = text(a, "Permission"); return [last(a, "pl"), last(a, "pr"), last(a, "gap"), last(name, "text_size"), weight(name), last(word, "text_size") ?? 14, last(byId(a, "toast-review"), "h"), last(byId(a, "toast-review"), "bg")]; }, [18, 10, 12, 16, "medium", 14, 32, "solid"]],
-  ["machine notice", () => { const n = notice("offline"); return [last(n, "pl"), last(n, "pr"), last(n, "gap"), last(text(n, "laptop is offline"), "text_size"), weight(text(n, "laptop is offline")), last(text(n, "Since 09:12"), "text_size"), last(icon(n), "size")]; }, [18, 12, 12, 15, "semibold", 14, 24]],
+  ["machine notice", () => { const n = notice("offline"); return [last(n, "pl"), last(n, "pr"), last(n, "gap"), last(byId(n, "mn-title-laptop"), "text_size"), weight(byId(n, "mn-title-laptop")), last(text(n, "Since 09:12"), "text_size"), last(icon(n), "size")]; }, [18, 12, 12, 15, "semibold", 14, 24]],
   ["connect: the steps", () => { const s = connect().stepper(t), host = byId(s, "ma-step-host"); return [last(host, "w"), last(host, "gap"), last(host.kids[0], "size"), last(host.kids[0], "bg"), last(icon(host), "size"), last(text(host, "Host"), "text_size"), weight(text(host, "Host"))]; }, [76, 7, 44, "solid", 20, 13, "semibold"]],
   ["connect: a step behind", () => { const view = connect(); view.step = "checks"; const host = byId(view.stepper(t), "ma-step-host"); return last(host.kids[0], "bg"); }, "raised"],
 ];
@@ -128,6 +128,38 @@ test("the close question says who works on what, in one sentence for each state"
       props: () => ({ title: "Close this pane?", command: { name: "pane.close" }, ends: [{ terminal: "t1", ...end, state: "working" }] }),
     })).render();
   }
+});
+
+// The question stays open while its answer changes.
+test("a close question follows what became of its programs: ended ones say so, and out of reach nothing can be ended", () => {
+  const live = (address: string, state: string | null) => ({ address, state: "live", program: claude, report: state ? { state } : null, labels: {} });
+  const world = { terminals: [live("vps/t1", "working"), live("vps/t2", "blocked"), live("vps/t3", null)], layout: "ready", ran: [] as unknown[] };
+  const ends = [{ terminal: "vps/t1", name: "Codex (Add retry jitter)", state: "working" }, { terminal: "vps/t2", name: "Claude Code", state: "blocked" }, { terminal: "vps/t3", name: "zsh", state: null }];
+  const ask = (ends: unknown[]) => {
+    const view = made(load("mods/confirm/main.js", "Confirm", {
+      terminals: () => world.terminals, machines: () => [{ name: "vps", layout: world.layout }], run: (...a: unknown[]) => world.ran.push(a),
+      props: () => ({ title: "Close this tab?", command: { name: "tab.close" }, ends }),
+    }));
+    return { view, said: () => words(byId(view.render(), "body")), end: () => byId(view.render(), "end") };
+  };
+  const one = ask(ends.slice(0, 1)), three = ask(ends);
+  expect(three.said()).toBe("Closing ends all of these.|Codex (Add retry jitter)|Working|Claude Code|Needs you|zsh|Running");
+  // Codex finished and left its shell; Claude Code's terminal is gone.
+  world.terminals = [live("vps/t1", null), live("vps/t3", null)];
+  expect(three.said()).toBe("Closing ends all of these.|Codex (Add retry jitter)|Ended|Claude Code|Ended|zsh|Running");
+  expect(one.said()).toContain("Codex has ended.\nClosing ends nothing more.");
+  // The machine goes, and lists nothing: that is no end, and no promise to end it.
+  Object.assign(world, { terminals: [], layout: "unavailable" });
+  expect(one.said()).toContain("vps is offline.\nCodex can't be ended until it is back.");
+  expect(three.said()).toStartWith("vps is offline.\nWhat runs there can't be ended until it is back.|Codex (Add retry jitter)|Offline");
+  expect(has(three.end(), "on_click")).toBe(false);
+  three.view.at = "end";
+  three.view.key({ key: "enter" }, cx);
+  expect(world.ran).toEqual([]);
+  // Back, it can be answered again.
+  Object.assign(world, { terminals: [live("vps/t1", "working")], layout: "ready" });
+  three.view.key({ key: "enter" }, cx);
+  expect(world.ran).toHaveLength(1);
 });
 
 test("Copied goes back to Copy", () => {
