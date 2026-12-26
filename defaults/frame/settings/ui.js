@@ -118,8 +118,8 @@ export const ui = {
   },
 
   pill(t, label, tone = "muted") {
-    const color = tone === "accent" ? t.accent : tone === "warn" ? t.working : t.muted;
-    const bg = tone === "warn" ? t.working + "1a" : tone === "accent" ? t.accent + "1a" : t.control;
+    const color = tone === "accent" ? t.accent : tone === "warn" ? t.blocked : t.muted;
+    const bg = tone === "warn" ? t.blocked + "1a" : tone === "accent" ? t.accent + "1a" : t.control;
     return div().flex_none().px(6).py(1).rounded(4).bg(bg)
       .text_size(10.5).font_medium().text_color(color).child(label);
   },

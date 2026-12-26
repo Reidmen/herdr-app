@@ -480,21 +480,21 @@ export const herdPage = {
     } else if (status?.sync_state === "removed") {
       title = "Removed";
       subtitle = "This computer was removed from the herd and needs a new invite to rejoin.";
-      color = t.blocked;
+      color = t.error ?? t.blocked;
     } else if (status?.equivocated || status?.sync_state === "equivocated") {
       title = "Quarantined";
       subtitle = "Network conflict detected";
-      color = t.blocked;
+      color = t.error ?? t.blocked;
     } else if (status?.joined) {
       if (status.relay_state === "cut" || status.relay_state === "expired") {
         paused = true;
         title = "Relay access paused";
-        color = t.working;
+        color = t.blocked;
         cloud = true;
         subtitle = "Check your account to restore relay access.";
       } else if (status.sync_state === "kx_mismatch") {
         title = "Update needed";
-        color = t.working;
+        color = t.blocked;
         subtitle = "Update herdr-core to sync.";
       } else if (status.sync_state === "connected") {
         title = "Connected";
@@ -518,7 +518,7 @@ export const herdPage = {
         .child(div().id("st-herd-cloud").text_size(12).text_color(t.accent).cursor_pointer()
           .hover(s => s.opacity(0.8)).on_click((_e, cx) => cx.open_url("https://cloud.herdr.dev"))
           .child("cloud.herdr.dev ↗")));
-    return v_flex().gap(5).rounded(11).border_1().border_color(paused ? t.working + "60" : t.subtleBorder)
+    return v_flex().gap(5).rounded(11).border_1().border_color(paused ? t.blocked + "60" : t.subtleBorder)
       .bg(t.card)
       .child(h_flex().w_full().px(16).py(14).gap(12).items_center().justify_between()
         .child(h_flex().gap(10).items_center().flex_1().min_w(0)
@@ -568,7 +568,7 @@ export const herdPage = {
           .child(device ? accessLabel(member) : "Your herd")
           .when(Boolean(machine?.version), el => el.child(div().font_family(MONO).child("· hc " + machine.version)))))
       .child(h_flex().flex_none().items_center().gap(8)
-        .child(div().size(7).rounded_full().bg(member.blocked ? t.blocked : online ? t.ansi2 : t.dim))
+        .child(div().size(7).rounded_full().bg(member.blocked ? t.error ?? t.blocked : online ? t.ansi2 : t.dim))
         .child(div().text_size(11.5).text_color(t.dim).child(status))
         .child(svg("mods/workspace-chrome/chevron-right.svg").size(16).text_color(t.dim)));
   },
