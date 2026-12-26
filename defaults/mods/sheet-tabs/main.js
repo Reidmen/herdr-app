@@ -1,7 +1,11 @@
 import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { Button, h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, focused, agents, terminals, machines, checking, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, layoutOptions, settings } from "herdr";
-import { STATES, reader, stateMark, tabState } from "./reason.js";
+import { STATES, away, reader, stateMark, tabState } from "./reason.js";
+import { circle } from "./button.js";
+import { ICON, LONGEST, PAD, fit, wordWidth } from "./breadcrumb.js";
+import { FIT, MenuKeys, keyOf, menuPanel, mono, under } from "./menu-panel.js";
+import { panelHead, panelWidth } from "./panel-head.js";
 import { Keeper } from "./keeper.js";
 import { readTotals } from "./totals.js";
 import { telling as titleSays } from "./name.js";
@@ -68,8 +72,7 @@ export default class Tabs extends View {
   init(_props, cx) {
     // Opened as the popup listing tabs scrolled out of view.
     if (props()?.hidden) {
-      this.menu = { ids: props().hidden, at: null, focus: cx.focus_handle(), scroll: ScrollHandle.new() };
-      this.menu.focus.focus();
+      this.menu = { ids: props().hidden, keys: new MenuKeys(cx), scroll: ScrollHandle.new() };
       return;
     }
     this.pressed = null;
@@ -77,6 +80,7 @@ export default class Tabs extends View {
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
     this.shown = [];
     this.widths = new Map();
+    this.said = new Map(); // the name each width was drawn with
     this.edges = { left: [], right: [] };
     // This bar is drawn also while the sidebar is hidden, so it keeps these for every surface.
     this.keeper = new Keeper(cx);
@@ -115,13 +119,38 @@ export default class Tabs extends View {
     const listed = agents(), all = terminals();
     const look = reader(listed, all, machines(), shared("machines.link"), Date.now());
     this.keeper?.count(listed, all, look);
-    return (tabId, inTabs) => tabState(look, all, inTabs.filter(p => p.tab === tabId && p.terminal).map(p => p.terminal));
+    return (tabId, inTabs) => {
+      const state = tabState(look, all, inTabs.filter(p => p.tab === tabId && p.terminal).map(p => p.terminal));
+      // A machine that is away is told by its rows, its panes and the notice.
+      return flat() && away(state) ? null : state;
+    };
   }
 
   // A tab's state: the glyph alone, named for whoever can't see it.
   tabMark(t, id, state, ink) {
     return div().id(`tab-state-${id}`).flex_none().accessibility_label(STATES[state].word)
       .child(stateMark(t, state, { word: null, ink }));
+  }
+
+  // How wide a tab of Flat's bar is: as it was drawn, or about that before.
+  tabWidth(tab, lead, only, state) {
+    const name = label(tab, lead);
+    if (this.said.get(tab.id) === name && this.widths.has(tab.id)) return this.widths.get(tab.id);
+    return PAD + (only ? 0 : ICON) + Math.min(LONGEST, wordWidth(name)) + (!only && state ? ICON : 0) + (tab.zoomed ? ICON : 0);
+  }
+
+  // What changed, while its panel is open. A side with nothing isn't told.
+  totalsPill(t, { files, add, del }, toggle) {
+    const label = `${files} ${files === 1 ? "file" : "files"}`;
+    const said = `Changes: ${label}, ${add} added, ${del} removed`;
+    return h_flex().id("panel-changes").h(28).pl(9).pr(12).gap(6).flex_none().items_center().rounded(14).cursor_pointer()
+      .tab_index(0).focus_ring(t.ring).active(s => s.opacity(0.7)).bg(t.control ?? t.raised).hover(s => s.bg(t.control_hover ?? t.raised))
+      .text_size(12.5).text_color(t.foreground).role("button").accessibility_label(said).tooltip(said).on_click(toggle)
+      .child(svg("mods/changes/changes.svg").size(16).flex_none())
+      .child(div().font_semibold().child(label))
+      .child(h_flex().gap(8).font_family(mono()).text_size(13).font_medium()
+        .when(add > 0, el => el.child(div().text_color(t.done).child(`+${add}`)))
+        .when(del > 0, el => el.child(div().text_color(t.error ?? t.blocked).child(`-${del}`))));
   }
 
   // The scroll position only settles after layout: look once things have moved.
@@ -245,39 +274,17 @@ export default class Tabs extends View {
   }
 
   renderMenu(t) {
-    const close = () => closeOverlay(props().overlay);
     const allPanes = panes();
     const tabs = (spaces().find(s => s.active)?.tabs ?? []).filter(tab => this.menu.ids.includes(tab.id));
-    const pick = tab => { close(); run("tab.select", { id: tab.id }); };
     const stateOfTab = this.states();
-    // The highlight belongs to a tab, not to a place: tabs come and go.
-    this.menu.at ??= tabs[0]?.id ?? null;
-    const at = () => tabs.findIndex(tab => tab.id === this.menu.at);
-    return v_flex().id("hidden-tabs").track_focus(this.menu.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
-      .when(tabs.length > 9, el => el.h(300).overflow_y_scrollbar().mode("hover").track_scroll(this.menu.scroll))
-      .on_key_down((e, cx) => {
-        if (e.key === "escape") close();
-        else if ((e.key === "up" || e.key === "down") && tabs.length) {
-          const to = e.key === "down" ? (at() + 1) % tabs.length : (Math.max(at(), 0) + tabs.length - 1) % tabs.length;
-          this.menu.at = tabs[to].id;
-          if (tabs.length > 9) this.menu.scroll.scroll_to_item(to);
-        }
-        else if (e.key === "enter") { if (at() >= 0) pick(tabs[at()]); }
-        else return;
-        cx.stop_propagation();
-        cx.notify();
-      })
-      .children(tabs.map(tab => {
-        const state = stateOfTab(tab.id, allPanes);
-        const lead = allPanes.find(p => p.tab === tab.id && p.program?.agent) ?? allPanes.find(p => p.tab === tab.id);
-        const program = lead?.program;
-        return h_flex().id(`hidden-tab-${tab.id}`).h(31).px(8).gap(9).rounded(7).items_center().flex_none()
-          .text_color(t.foreground).when(tab.id === this.menu.at, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
-          .on_click(() => pick(tab))
-          .child(div().size(16).flex_none().when(Boolean(program?.icon), el => el.child(program.tint ? svg(program.icon).size(16).text_color(t.muted) : image(program.icon).size(16))))
-          .child(div().flex_1().min_w(0).truncate().child(label(tab, lead)))
-          .when(Boolean(state), el => el.child(this.tabMark(t, tab.id, state)));
-      }));
+    const items = tabs.map(tab => {
+      const state = stateOfTab(tab.id, allPanes);
+      const lead = allPanes.find(p => p.tab === tab.id && p.program?.agent) ?? allPanes.find(p => p.tab === tab.id);
+      return { key: tab.id, label: label(tab, lead), picture: lead?.program, end: state ? this.tabMark(t, tab.id, state) : null };
+    });
+    const close = () => closeOverlay(props().overlay);
+    const choose = item => { close(); run("tab.select", { id: keyOf(item) }); };
+    return menuPanel(t, "hidden-tabs", this.menu.keys, items, choose, close, { scroll: this.menu.scroll });
   }
 
   render(cx) {
@@ -335,6 +342,16 @@ export default class Tabs extends View {
     const sheetInk = sheetColor && inkOn(sheetColor);
     const closeInk = sheetColor && mix(sheetColor, sheetInk, 0.78);
     const foot = side => svg(`mods/sheet-tabs/foot-${side}.svg`).size(9).absolute().bottom(0).text_color(sheetColor ?? t.background);
+    const start = sidebar?.hidden ? Math.max(8, lightsPadding) : Math.max(18, lightsPadding);
+    const leadOf = c => allPanes.find(p => p.tab === c.id && p.program?.agent) ?? allPanes.find(p => p.tab === c.id);
+    const room = right => rowWidth - start - 14 - (sidebar?.hidden ? 38 : 0) - captions - right - 8;
+    const lay = right => fit({ room: room(right), active, word: 7 + wordWidth("New"),
+      project: this.crumb && this.crumb.name === space?.name ? this.crumb.width : ICON + Math.min(200, wordWidth(space?.name ?? "")),
+      tabs: shown.map(c => this.tabWidth(c, leadOf(c), shown.length === 1, stateOfTab(c.id, allPanes))) });
+    // The totals go before a tab or the project loses a letter.
+    const wide = isFlat ? lay(150) : null;
+    const roomy = Boolean(wide) && wide.said && wide.to - wide.from === shown.length - 1;
+    const plan = roomy ? wide : isFlat ? lay(32) : null;
     const item = (c, i) => {
       const lead = allPanes.find(p => p.tab === c.id && p.program?.agent) ?? allPanes.find(p => p.tab === c.id);
       const program = lead?.program;
@@ -350,7 +367,7 @@ export default class Tabs extends View {
           if (from && from !== c.id && shown.some(tab => tab.id === from)) run("tab.move", { id: from, index: i + 1 });
           else run("tab.select", { id: c.id });
         })
-        .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 260, props: { tab: "tab", target: { id: c.id, space: space.id } } }); });
+        .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: FIT, props: { tab: "tab", target: { id: c.id, space: space.id } } }); });
       // A slot measures itself, so tabs scrolled out of view can be counted.
       const slot = el => el.on_size_change((size, cx) => {
         this.widths.set(c.id, size.width / settings().zoom);
@@ -361,14 +378,22 @@ export default class Tabs extends View {
       if (isFlat) {
         // One tab is just the end of the breadcrumb: its pane already shows its state.
         const only = shown.length === 1;
-        const word = handles(h_flex().id(`tab-${c.id}`).h(32).px(9).gap(8).rounded(8).items_center().flex_none().text_size(14)
-          .cursor_pointer().when(c.active, el => el.font_medium()).text_color(c.active ? t.foreground : t.muted)
-          .hover(s => s.bg(t.hover)).tooltip(name))
+        const cut = c.active && plan.active < this.tabWidth(c, lead, only, state) ? plan.active : null;
+        return handles(h_flex().id(`tab-${c.id}`).h(32).px(PAD / 2).gap(7).items_center().text_size(14)
+          .when(cut === null, el => el.flex_none()).when(cut !== null, el => el.w(cut).min_w(0).flex_none())
+          .cursor_pointer().when(c.active, el => el.font_medium()).text_color(c.active ? t.foreground : t.dim).tooltip(name))
+          // Its own width, so the bar knows what fits; never the width it was cut to.
+          .on_size_change((size, cx) => {
+            const width = size.width / settings().zoom;
+            if (cut !== null || this.widths.get(c.id) === width) return;
+            this.widths.set(c.id, width);
+            this.said.set(c.id, name);
+            cx.notify();
+          })
           .when(!only, el => el.child(svg("mods/workspace-chrome/app-window.svg").size(16).flex_none().text_color(c.active ? t.foreground : t.dim)))
-          .child(div().min_w(0).max_w(170).truncate().child(name))
+          .child(div().min_w(0).max_w(LONGEST).truncate().child(name))
           .when(Boolean(c.zoomed), el => el.child(svg("mods/pane/zoom.svg").size(16).flex_none().text_color(t.accent)))
           .when(!only && Boolean(state), el => el.child(this.tabMark(t, c.id, state)));
-        return slot(h_flex().id(`tab-slot-${c.id}`).h_full().items_center().flex_none()).child(word);
       }
       const tab = handles(h_flex().id(`tab-${c.id}`).h(TAB_HEIGHT).px(squeeze ? 4 : 13).gap(squeeze ? 4 : 7).rounded_t(9).items_center().flex_none().text_size(12.5)
         .when(c.active, el => el.bg(sheetColor ?? t.background).font_medium()
@@ -399,15 +424,14 @@ export default class Tabs extends View {
       this.edges = { left: [], right: [] };
     }
     const shape = `${[...ids]}|${selected}|${this.rowWidth}`;
-    if (shape !== this.shape) { this.shape = shape; this.measure(cx); }
+    if (!isFlat && shape !== this.shape) { this.shape = shape; this.measure(cx); }
     const hiddenLeft = this.edges.left.filter(id => ids.has(id)), hiddenRight = this.edges.right.filter(id => ids.has(id));
     // How many tabs are off that side; a click lists them.
     const more = (side, hidden) => div().h(TAB_HEIGHT).self_end().flex_none().flex().items_center().when(side === "left", el => el.mr(4)).when(side === "right", el => el.ml(4).mr(6))
       .child(h_flex().id(`more-${side}`).h(22).px(7).items_center().rounded(11).text_size(11.5).font_medium()
         .bg(t.raised).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
         .accessibility_label(`${hidden.length} more tabs`).tooltip(`${hidden.length} more`)
-        .on_mouse_down("left", stop).on_click(() => openOverlay({ mod: "sheet-tabs", kind: "popup", width: 220,
-          height: Math.min(310, hidden.length * 31 + 10), props: { hidden } }))
+        .on_mouse_down("left", (e, cx) => { this.under = under(e); cx.stop_propagation(); }).on_click(() => openOverlay({ mod: "sheet-tabs", kind: "popup", width: FIT, at: this.under ?? "pointer", props: { hidden } }))
         .child(side === "left" ? `‹ ${hidden.length}` : `${hidden.length} ›`));
     const rect = PathBuilder.fill().move_to("0%", "0%").line_to("100%", "0%").line_to("100%", "100%").line_to("0%", "100%").close().build();
     const fade = side => div().absolute().top(0).h_full().w(36).when(side === "left", el => el.left(0)).when(side === "right", el => el.right(0))
@@ -426,28 +450,17 @@ export default class Tabs extends View {
     const captionSize = compact ? 20 : windows ? 28 : 22;
     if (isFlat) {
       const changes = this.changes;
-      const on = id => Boolean(panel && !panel.hidden && body?.active === id);
-      const toggle = id => (_e, cx) => this.choosePanel(space, on(id) ? null : id, cx);
-      const circle = (id, label, icon, action, selected) => div().id(id).size(32).flex_none().flex().items_center().justify_center()
-        .rounded(16).text_color(selected ? t.foreground : t.muted).when(selected, el => el.bg(t.selected))
-        .hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer()
-        .accessibility_label(label).tooltip(label).on_mouse_down("left", stop).on_click(action).child(svg(icon).size(20));
-      const label = changes && `${changes.files} ${changes.files === 1 ? "file" : "files"}`;
-      // Changed files say how much changed; with none, the button alone.
-      const changesButton = () => {
-        if (!changes?.files) return circle("panel-changes", "Changes", "mods/changes/changes.svg", toggle("changes"), on("changes"));
-        const said = `Changes: ${label}, ${changes.add} added, ${changes.del} removed`;
-        return h_flex().id("panel-changes").h(28).px(10).gap(7).flex_none().items_center().rounded(14).cursor_pointer()
-          .bg(on("changes") ? t.selected : t.raised).hover(s => s.bg(t.selected)).text_size(13).text_color(t.foreground)
-          .accessibility_label(said).tooltip(said).on_mouse_down("left", stop).on_click(toggle("changes"))
-          .child(svg("mods/changes/changes.svg").size(16).flex_none())
-          .child(div().font_semibold().child(label))
-          .child(h_flex().gap(5).font_family(settings().font_family ?? "JetBrains Mono").text_size(12)
-            .child(div().text_color(t.done).child(`+${changes.add}`))
-            .child(div().text_color(t.error ?? t.blocked).child(`-${changes.del}`)));
-      };
-      const start = sidebar?.hidden ? Math.max(8, lightsPadding) : Math.max(18, lightsPadding);
-      return h_flex().id("sheet-tab-row").relative().size_full().min_w(0).pl(start).pr(14).items_center()
+      const open = Boolean(panel && !panel.hidden && body?.active === "changes");
+      const toggle = (_e, cx) => this.choosePanel(space, open ? null : "changes", cx);
+      const round = (id, icon, name, action, on = false) => circle(t, id, icon, name, action, { on }).on_mouse_down("left", stop);
+      const captionButtons = w?.buttons ? h_flex().ml(8).gap(compact ? 4 : 8).flex_none()
+        .child(button("minimize", windowIcon("min"), "Minimize", () => run("window.minimize"), !windows, captionSize))
+        .child(button("maximize", windowIcon(w.maximized ? "restore" : "max"), w.maximized ? "Restore" : "Maximize", () => run("window.maximize"), !windows, captionSize))
+        .child(button("close-window", windowIcon("close"), "Close window", () => run("window.close"), !windows, captionSize)) : null;
+      // An open panel starts at the top: its head is on this line, over it, and
+      // the window's own buttons stay in the corner.
+      const view = shownPanel(panel, body);
+      const bar = h_flex().id("sheet-tab-row").relative().size_full().min_w(0).pl(start).pr(14).items_center()
         .on_size_change(({ width }, cx) => {
           if (width === this.rowWidth) return;
           this.rowWidth = width;
@@ -455,38 +468,43 @@ export default class Tabs extends View {
         })
         .on_window_mouse_move(e => { if (e.pressed_button !== "left") this.pressed = null; })
         .on_mouse_up("left", () => { this.pressed = null; })
-        .on_scroll_wheel((e, cx) => { this.wheel(e); this.measure(cx); })
-        .when(Boolean(sidebar?.hidden), el => el.child(circle("restore-sidebar", "Show sidebar", "mods/workspace-chrome/sidebar.svg", toggleSidebar).mr(6)))
-        // The project gives way to its tabs in a narrow window.
-        .when(Boolean(space), el => el.child(h_flex().id("sheet-crumb").flex_initial().min_w(40).gap(8).items_center()
-          .text_size(14).text_color(t.muted).tooltip(space.name)
+        .on_scroll_wheel(e => this.wheel(e))
+        .when(Boolean(sidebar?.hidden), el => el.child(round("restore-sidebar", "sidebar", "Show sidebar", toggleSidebar).mr(6)))
+        .when(Boolean(space), el => el.child(h_flex().id("sheet-crumb").flex_none().max_w(Math.ceil(plan.project)).gap(7).items_center()
+          .text_size(14).text_color(t.dim).tooltip(space.name)
+          .on_size_change((size, cx) => {
+            const width = size.width / settings().zoom;
+            if (width >= Math.ceil(plan.project) || (this.crumb?.name === space.name && this.crumb.width === width)) return;
+            this.crumb = { name: space.name, width };
+            cx.notify();
+          })
           .child(svg("mods/workspace-chrome/folder.svg").size(16).flex_none().text_color(t.dim))
-          .child(div().min_w(0).max_w(200).truncate().child(space.name)))
-          .child(div().flex_none().pl(9).text_size(14).text_color(t.dim).child("/")))
-        .when(hiddenLeft.length > 0, el => el.child(more("left", hiddenLeft).self_center()))
-        .child(div().relative().flex_initial().min_w(0).h_full()
-          .child(h_flex().id("tab-scroll").h_full().items_center().overflow_x_scroll().track_scroll(this.scroll)
-            .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } this.measure(cx); })
-            .children(shown.map(item)))
-          .when(hiddenLeft.length > 0, el => el.child(fade("left")))
-          .when(hiddenRight.length > 0, el => el.child(fade("right"))))
-        .when(hiddenRight.length > 0, el => el.child(more("right", hiddenRight).self_center()))
+          .child(div().min_w(0).truncate().child(space.name)))
+          .child(div().flex_none().pl(9).text_size(14).text_color(t.dim).opacity(0.7).child("/")))
+        .when(plan.from > 0, el => el.child(more("left", shown.slice(0, plan.from).map(tab => tab.id).reverse()).self_center().ml(6)))
+        .child(h_flex().id("tab-strip").flex_initial().min_w(0).h_full().items_center().overflow_hidden()
+          .children(shown.slice(plan.from, plan.to + 1).map((tab, i) => item(tab, plan.from + i))))
+        .when(plan.to < shown.length - 1, el => el.child(more("right", shown.slice(plan.to + 1).map(tab => tab.id)).self_center()))
         // With no space open there is nothing here to add to or to compare: the
         // window says what to do next, and only its own buttons stay.
-        .when(Boolean(space), el => el.child(h_flex().id("tab-new").h(32).px(9).gap(7).flex_none().items_center().rounded(8).cursor_pointer()
-          .text_size(14).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
-          .accessibility_label("New tab").tooltip("New tab").on_mouse_down("left", stop)
-          .on_click(() => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }))
+        .when(Boolean(space), el => el.child(h_flex().id("tab-new").h(32).px(PAD / 2).gap(7).flex_none().items_center().rounded(8).cursor_pointer()
+          .tab_index(0).focus_ring(t.ring, -2).active(s => s.opacity(0.7)).text_size(14).text_color(t.dim)
+          .role("button").accessibility_label("New").tooltip("New").on_mouse_down("left", stop)
+          .on_click(() => run("mod.open", { name: "new-menu" }))
           .child(svg("mods/workspace-chrome/plus.svg").size(16).flex_none().text_color(t.dim))
-          .when(tabRoom >= 260, el => el.child("New"))))
+          .when(plan.said, el => el.child("New"))))
         .child(div().flex_1())
         .child(h_flex().flex_none().gap(4).items_center()
-          .when(Boolean(space) && enabled.includes("changes"), el => el.child(changesButton()))
-          .when(Boolean(space) && enabled.includes("files"), el => el.child(circle("panel-files", "Files", "mods/workspace-chrome/files.svg", toggle("files"), on("files"))))
-          .when(w?.buttons, el => el.child(h_flex().ml(8).gap(compact ? 4 : 8).flex_none()
-            .child(button("minimize", windowIcon("min"), "Minimize", () => run("window.minimize"), !windows, captionSize))
-            .child(button("maximize", windowIcon(w.maximized ? "restore" : "max"), w.maximized ? "Restore" : "Maximize", () => run("window.maximize"), !windows, captionSize))
-            .child(button("close-window", windowIcon("close"), "Close window", () => run("window.close"), !windows, captionSize)))));
+          .when(Boolean(space) && enabled.includes("changes"), el => el.child(open && changes?.files && roomy
+            ? this.totalsPill(t, changes, toggle).on_mouse_down("left", stop)
+            : round("panel-changes", "mods/changes/changes.svg", "Changes", toggle, open)))
+          .when(Boolean(captionButtons) && !view, el => el.child(captionButtons)));
+      if (!view) return bar;
+      const note = view === "files" ? changesAt().cwd?.split(/[\\/]/).pop() : undefined;
+      return h_flex().size_full().min_w(0).child(div().flex_1().min_w(0).h_full().child(bar))
+        // With the line that divides the panel from the terminals.
+        .child(div().w(panelWidth() + 1).flex_none().h_full().border_l(1).border_color(t.hairline ?? t.border)
+          .child(panelHead(t, view, note, captionButtons)));
     }
     return h_flex().id("sheet-tab-row").relative().size_full().min_w(0).pl(left).pr(right)
       .on_size_change(({ width }, cx) => {
@@ -511,7 +529,7 @@ export default class Tabs extends View {
         .when(hiddenRight.length > 0, el => el.child(fade("right"))))
       .when(hiddenRight.length > 0, el => el.child(more("right", hiddenRight)))
       .child(div().h(TAB_HEIGHT).self_end().flex_none().flex().items_center()
-        .child(button("tab-new", svg("mods/workspace-chrome/plus.svg").size(16), "New tab", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }))))
+        .child(button("tab-new", svg("mods/workspace-chrome/plus.svg").size(16), "New tab", () => run("mod.open", { name: "new-menu" }))))
       .child(div().flex_1())
       .child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
         .when(panelIcons && enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/workspace-chrome/files.svg")))

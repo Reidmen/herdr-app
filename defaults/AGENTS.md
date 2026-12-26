@@ -196,7 +196,8 @@ away (Offline, Reconnecting, Key refused); blocked with `kind` permission,
 question or auth (Permission, Question, Sign in), or with none or another
 (Needs you); error (Error); working; finished and not looked at (Done);
 looked at, finished within a day (the row shows its age); else Idle. No
-report: a shell, no state. A startup question in a child record counts. Rows,
+report: a shell, no state. A turn stopped with Send Esc is Idle, not Done
+(label `herdr.stopped`). A startup question in a child record counts. Rows,
 tabs, pane headers and the peek use one glyph and word per state; the
 `reason.js` file those mods carry (identical copies) is the only place that
 maps it. A theme's `ask` and `error` colors are optional: `blocked` stands
@@ -214,7 +215,7 @@ and a message with Commit; the control in the panel's head goes to Files. Flat's
 head on its own line (`panel-head.js`). The welcome (`app.welcome`, in All keys and the palette; nothing opens it by itself)
 sets which panels are available in shared `"workspace.panels"`. `sheet-pane` draws pane headers. There is no
 status row; each pane header ends in a More button that opens the pane menu
-(`terminal_menu`: rename, split, zoom, close), where a row that would end a
+(`terminal_menu`: rename, split, zoom, close, each with its key), where a row that would end a
 working or asking agent says so ("Close pane, ends Codex"). While an agent
 works and its machine can be reached, the menu also has Send Esc: it sends
 that one key (`hc keys`; a notice says so when it did not go), and a note over the bottom of the pane (`paneNote()`) shows the
@@ -229,19 +230,30 @@ Under Settings > Look, Style picks Card (the default) or Flat. Flat lists
 agents on two lines: those that ask or failed first with no title, then
 unreachable, finished and looked-at ones, with Working and Idle folded at
 the bottom (the agent on screen still shows).
+Only the rows scroll: Working, Idle and Spaces stay at the bottom, and an
+opened one scrolls on its own. A finished agent whose helper still works keeps
+its place; an idle one counts as working. Idle also lists the shells, with
+their age, and so does the rail's end. A row names its machine; this computer
+goes by its own name (`shared("machine.here")`, asked by the layout's bar).
 Flat also drops the card: one hairline splits the sidebar (290 wide with
-its hairline until you resize it) from the panes. The sidebar's top row is Search, More
-(settings, keys, fold or hide the sidebar, machines) and New; there is no
-footer. Spaces is a shelf under the agents: each row has the state that
+its hairline until you resize it) from the panes. The sidebar's top row is Search
+(the jump list: agents, tabs, spaces), More (Settings, Connect a machine, Keys,
+fold or hide the sidebar) and New; there is no
+footer. Spaces is a shelf under the agents, sorted by state (your own order
+holds among equals): each row has the state that
 matters most, the machine, the branch and one count, spaces without an
 agent fold under Empty spaces, and only a machine that needs a hand gets a
 header, which stays in sight while the shelf is closed. The tab row is a breadcrumb (project, then the tab or tabs, then
-New) with Changes and Files at the right; with changed files the Changes
-button reads "2 files +24 -6" (lines of new, untracked files not counted).
+New) with Changes at the right; while its panel is open and files changed, that
+button reads "2 files +24 -6" (lines of new, untracked files not counted). In a narrow
+window whole tabs go behind a count, and the project keeps eight letters.
 Pane headers leave out folder and branch,
 and call an agent what its row does (`name.js`): the pane's name, else what
 its title says, else the tab's name, else the program. An unnamed tab, the
-alert and the close question use the pane's name too. Pane gaps sets the space between split panes
+alert and the close question use the pane's name too. The lists take the keyboard: `pane.go` left from the leftmost pane goes there, the
+arrows, Home and End move, Enter opens, right and left open and close a shelf,
+Shift F10 opens the row's menu, and Esc or right goes back. Every menu, and New
+(a centered sheet), moves with the arrows, Home, End and Enter too. Pane gaps sets the space between split panes
 (off, 4, 8 or 12), and Sidebar button chooses whether the button folds
 the sidebar to a rail or hides it. Space marks shows each space as a
 color dot or as a colored square with its first letter or leading emoji,
