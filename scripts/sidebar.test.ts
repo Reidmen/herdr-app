@@ -408,5 +408,5 @@ test("rows and shelves answer to the keyboard: arrows move, the ring follows, sh
 
 test("flat: a cut name is whole in its tooltip, with what is asked", () => {
   const { draw } = scene(EVERY, { down: ["vps"] });
-  expect(call(draw()[0], "tooltip")[0]).toBe("ask · Edit test_retry.py");
+  expect(call(draw()[0], "tooltip")[0]).toBe("ask · This computer · Edit test_retry.py");
 });

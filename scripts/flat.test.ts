@@ -86,8 +86,8 @@ function shelf(open: Record<string, boolean>, spaceList: { name: string; reports
   const remotes = [...new Set(spaceList.map(s => s.machine).filter(Boolean))];
   const SpaceList = load("sheet-side/spaces.js", "SpaceList", {
     ...elements, Button: { new: (id: string) => el("button").id(id) }, spaces: () => spaces, panes: () => panes, terminals: () => terminals, agents: () => agents,
-    machines: () => [{ name: null, layout: "ready" }, ...remotes.map(name => ({ name, layout: "ready" }))],
-    shared: () => null, setShared() {}, run() {}, checking: () => true, layoutOptions: () => ({}),
+    machines: () => [{ name: null, layout: "ready" }, ...remotes.map(name => ({ name, layout: machineState === "connected" ? "ready" : "unavailable" }))],
+    shared: (k: string) => (k === "machines.link" ? Object.fromEntries(remotes.map(name => [name, machineState])) : null), setShared() {}, run() {}, checking: () => true, layoutOptions: () => ({}),
     localStorage: { getItem: () => null, setItem() {} },
   });
   const view = new SpaceList({ timer: { every() {} } }, false);
@@ -150,10 +150,16 @@ test("a connected machine has one mark, a lost one says so", () => {
   expect(shelf({ spaces: true }, remote).map(r => r.nid)).toEqual(["shelf-spaces", "space-deploy"]);
   const lost = shelf({ spaces: true }, remote, "unreachable");
   const head = lost.find(r => r.nid === "machine-vps");
-  expect(texts(head)).toEqual(["vps", "unreachable"]);
+  // The word its agents' rows use.
+  expect(texts(head)).toEqual(["vps", "Offline"]);
   expect(icons(head)).toEqual(["monitor"]);
   // No dot beside the glyph.
   expect(all(head).some(n => call(n, "size")?.[0] === 6)).toBe(false);
+});
+
+test("a machine just added, which this list has not asked for yet, is not called asleep", () => {
+  const remote = [{ name: "deploy", machine: "vps", reports: [null], active: true }];
+  expect(shelf({}, remote, "connected", { state: undefined }).map(r => r.nid)).toEqual(["shelf-spaces"]);
 });
 
 test("the closed Spaces shelf still shows the machines that need a hand, and only those", () => {

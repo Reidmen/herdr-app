@@ -6,10 +6,11 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, terminals, spaces, machines, panes, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions } from "herdr";
-import { STATES, age, away, calls, descendants, families, family, placeOf, reader, stateMark, tabState } from "./reason.js";
+import { STATES, age, away, calls, descendants, families, family, linkOf, placeOf, reader, stateMark, tabState } from "./reason.js";
 import { pill } from "./button.js";
 import { here, machineName } from "./here.js";
 import { ListKeys } from "./list-keys.js";
+import { machineLabel } from "./machine.js";
 import { FIT } from "./menu-panel.js";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
@@ -463,7 +464,11 @@ export class SpaceList {
       const mine = rows.filter((r) => (r.w.machine ?? null) === m);
       const repair = this.reconnecting[m];
       const machine = this.machines.find(k => k.name === m) ?? repair?.machine;
-      const connected = !m || machine?.state === "connected";
+      // The one answer every surface reads (reason.js); this list is asked for less often.
+      const link = m ? linkOf(m, ms, shared("machines.link")) : null;
+      const ready = ms.some(slot => slot.name === m && slot.layout === "ready");
+      const connected = !m || (!link && (ready || machine?.state === "connected"));
+      const word = link ? STATES[link].word : (machine?.state ?? "asleep").replace(/_/g, " ");
       const rebuilt = this.rebuilt(machine) || !!repair;
       const login = machine?.state === "needs_login" ? `hc machine login ${m}` : null;
       const folded = this.folded.has(m);
@@ -480,7 +485,7 @@ export class SpaceList {
       const stop = (el, item, corner) => (notices && !troubled ? el : this.keys.reach(t, el, item, corner));
       const head = stop(h_flex().id(`machine-${m ?? "local"}`).rounded(6), { id: `machine ${m ?? ""}`, press: fold, open: collapsed ? undefined : !folded }, 6).h(26).flex_none().px(collapsed ? 0 : 8).gap(7).items_center().text_size(11).text_color(t.dim)
         .accessibility_label(machineName(m))
-        .when(collapsed, el => el.mt(4).w(RAIL_CELL).justify_center().rounded(6).tooltip(login ? `${m} needs a login: run ${login}. Click for Copy.` : m ? `${m} · ${connected ? "connected" : (machine?.state ?? "asleep").replace(/_/g, " ")}` : here()))
+        .when(collapsed, el => el.mt(4).w(RAIL_CELL).justify_center().rounded(6).tooltip(login ? `${m} needs a login: run ${login}. Click for Copy.` : m ? `${m} · ${connected ? "connected" : word}` : here()))
         .cursor_pointer().hover(s => s.bg(t.hover))
         .on_click((_e, cx) => fold(cx))
         .when(machine?.keeps_running_after_logout === false, el => el.child(div().id(`machine-logout-${m}`)
@@ -491,9 +496,9 @@ export class SpaceList {
         // A server glyph isn't guessed by itself: on the rail another machine is its name.
         .when(collapsed, el => el.child(div().relative().flex_none().child(m ? div().max_w(RAIL_CELL - 8).truncate().text_size(10).child(m) : icon)
           .when(Boolean(m), el => el.child(badge))))
-        .when(!collapsed, el => el.child(div().flex_1().truncate().child(machineName(m)))
+        .when(!collapsed, el => el.child(machineLabel(m).flex_1())
           .when(Boolean(machine?.shadows_network), el => el.child(div().px(4).rounded(3).bg(t.raised).child("SSH")))
-          .when(!connected && !rebuilt && !login, el => el.child(div().flex_none().child((machine?.state ?? "asleep").replace(/_/g, " "))))
+          .when(!connected && !rebuilt && !login, el => el.child(div().flex_none().child(word)))
           .when(rebuilt, el => el.child(h_flex().flex_none().gap(3).items_center()
             .child(div().max_w(140).truncate().child(repair?.error || "rebuilt ·"))
             .child(div().id(`machine-connect-${m}`).text_color(repair?.error ? t.blocked : t.muted)
@@ -665,7 +670,7 @@ export class SpaceList {
     return this.handles(v_flex().relative().id(`space-${w.id}`).flex_none().when(Boolean(reach?.tall), el => el.min_h(reach.tall)).px(12).py(9).gap(2).rounded(10).cursor_pointer()
       .when(Boolean(tree), el => el.pl(26))
       // The agent on screen has the ground; its space only the bright words.
-      .hover(s => s.bg(t.hover)).tooltip(w.name), t, w, i, fromIndex, sp, reach)
+      .hover(s => s.bg(t.hover)).tooltip([w.name, machineName(w.machine), g?.branch].filter(Boolean).join(" · ")), t, w, i, fromIndex, sp, reach)
       .child(h_flex().h(20).gap(10).items_center()
         .child(h_flex().w(20).flex_none().justify_center().child(lettersOn() ? letterMark(w.name, fill, 18, 10.5)
           : glyph(`mods/workspace-chrome/${tree ? "git-branch" : "folder"}.svg`, quiet ? meta : t.foreground)))
@@ -675,7 +680,7 @@ export class SpaceList {
       .child(h_flex().h(17).pl(30).items_center().min_w(0).text_size(13).text_color(meta)
         // Which machine it is isn't known, so every one is drawn as a computer.
         .child(glyph("mods/workspace-chrome/monitor.svg").mr(5))
-        .child(div().min_w(0).truncate().mr(10).child(machineName(w.machine)))
+        .child(machineLabel(w.machine).mr(10))
         .when(Boolean(g), el => el.child(glyph("mods/workspace-chrome/git-branch.svg").mr(5))
           // The machine's name gives way to it, as in an agent's row.
           .child(div().flex_none().max_w(96).truncate().child(g.branch)))

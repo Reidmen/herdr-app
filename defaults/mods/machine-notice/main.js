@@ -7,7 +7,8 @@ import { h_flex, v_flex } from "gpui-base";
 import { hc, machines, run, shared, theme, window, checking } from "herdr";
 import { STATES, hue } from "./reason.js";
 import { pill } from "./button.js";
-import { notices, words } from "./notices.js";
+import { tellApart } from "./machine.js";
+import { cards, notices, sums, words } from "./notices.js";
 
 const icons = "mods/workspace-chrome/";
 // What Herdr leaves above and below a floating block (floats.rs).
@@ -38,7 +39,9 @@ export default class MachineNotice extends View {
     });
   }
 
-  action(t, { name, state }) {
+  // names: every machine the card is about. A login is one machine's at a time.
+  action(t, { names, state }) {
+    const [name] = names;
     if (state === "connected") return null;
     if (state === "refused") {
       return pill(t, `mn-login-${name}`, "key-round", "Log in", () => {
@@ -47,17 +50,21 @@ export default class MachineNotice extends View {
       }, { kind: "main", passive: true });
     }
     // While the core dials there is nothing to press.
-    const busy = Boolean(this.retrying[name]) || state === "reconnecting";
-    return pill(t, `mn-retry-${name}`, "refresh-cw", "Retry", (_e, cx) => this.retry(name, cx), { off: busy, passive: true });
+    const busy = names.every((one) => this.retrying[one]) || state === "reconnecting";
+    return pill(t, `mn-retry-${name}`, "refresh-cw", "Retry", (_e, cx) => names.forEach((one) => this.retry(one, cx)), { off: busy, passive: true });
   }
 
   // The machine with what broke on its corner, one sentence, one pill: the guide's card.
   card(t, notice) {
-    const [title, about] = words(notice);
+    const { names } = notice, name = names[0], many = names.length > 1;
+    const [title, about] = many ? sums(notice) : words({ ...notice, name });
+    // A name gives way before what is said of it, and keeps the part that tells it from another.
+    const [start, end] = title.startsWith(name) && !many ? tellApart(name, (shared("machines.listed") ?? []).map((m) => m.name)) : ["", ""];
+    const part = (words) => div().min_w(0).truncate().child(words);
     const view = STATES[notice.state];
     const badge = view ? view.icon : `${icons}plug.svg`;
     const action = this.action(t, notice);
-    return h_flex().id(`mn-${notice.name}`).relative().w_full().pl(18).pr(12).gap(12).items_center()
+    return h_flex().id(`mn-${name}`).relative().w_full().pl(18).pr(12).gap(12).items_center()
       .child(h_flex().flex_1().min_w(0).gap(14).items_center()
         .child(div().relative().size(32).flex_none().flex().items_center().justify_center()
           .child(svg(`${icons}monitor.svg`).size(24).flex_none().text_color(t.foreground))
@@ -65,15 +72,17 @@ export default class MachineNotice extends View {
           .child(div().absolute().right(-5).bottom(-5).size(18).p(1).rounded(9).bg(t.popover)
             .child(svg(badge).size(16).text_color(view && view.color !== "idle" ? hue(t, view.color) : t.muted))))
         .child(v_flex().flex_1().min_w(0).gap(3)
-          .child(div().truncate().text_size(15).line_height("20.25px").font_semibold().text_color(t.foreground).child(title))
+          .child(h_flex().id(`mn-title-${name}`).min_w(0).text_size(15).line_height("20.25px").font_semibold().text_color(t.foreground).tooltip(many ? names.join(", ") : title)
+            .when(!start, (el) => el.child(part(title)))
+            .when(Boolean(start), (el) => el.child(part(start)).child(div().flex_none().child(`${end}\u00a0${title.slice(name.length + 1)}`))))
           .when(Boolean(about), (el) => el.child(div().truncate().text_size(14).line_height("20.3px").text_color(t.muted).child(about)))))
       .when(Boolean(action), (el) => el.child(action))
       // In the card's corner, clear of the drawn parts: a notice that covers a terminal can be put away.
-      .when(notice.state !== "connected", (el) => el.child(div().id(`mn-hide-${notice.name}`).absolute().right(2).top(-10).size(20).rounded(10)
+      .when(notice.state !== "connected", (el) => el.child(div().id(`mn-hide-${name}`).absolute().right(2).top(-10).size(20).rounded(10)
         .flex().items_center().justify_center().cursor_pointer().role("button")
         .accessibility_label("Hide this notice").tooltip("Hide this notice").active((s) => s.opacity(0.7))
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .on_click((_e, cx) => { this.hidden[notice.name] = notice.state; cx.notify(); })
+        .on_click((_e, cx) => { for (const one of names) this.hidden[one] = notice.state; cx.notify(); })
         .child(svg(`${icons}x.svg`).size(16).text_color(t.dim))));
   }
 
@@ -86,6 +95,6 @@ export default class MachineNotice extends View {
     }
     const shown = all.filter((n) => !this.hidden[n.name]);
     if (!shown.length) return div();
-    return v_flex().id("machine-notice").w(378).py(12 - FRAME).gap(12).children(shown.map((n) => this.card(t, n)));
+    return v_flex().id("machine-notice").w(378).py(12 - FRAME).gap(12).children(cards(shown).map((n) => this.card(t, n)));
   }
 }

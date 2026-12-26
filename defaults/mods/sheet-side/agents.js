@@ -7,6 +7,7 @@ import { SAYS, watch } from "./esc.js";
 import { Entrances, grown, SHELF } from "./motion.js";
 import { agentName, telling } from "./name.js";
 import { machineName } from "./here.js";
+import { machineLabel } from "./machine.js";
 import { ListKeys } from "./list-keys.js";
 import { FIT, mono } from "./menu-panel.js";
 
@@ -398,8 +399,8 @@ export class AgentList {
       .flex_none().when(Boolean(reach?.tall), el => el.min_h(reach.tall)).px(12).py(9).gap(2).cursor_pointer()
       .when(on, el => el.bg(t.selected))
       .when(!on, el => el.hover(s => s.bg(t.hover)))
-      // A cut name is whole here, and so is what is asked.
-      .tooltip([name, request].filter(Boolean).join(" · "))
+      // A cut name is whole here, and so are its machine's and what is asked.
+      .tooltip([name, machineName(machineOf(a.address)), request].filter(Boolean).join(" · "))
       .on_click(go)
       .on_mouse_down("right", () => menu())
       .child(line(h_flex(), 20).gap(10).items_center()
@@ -410,7 +411,7 @@ export class AgentList {
       .child(line(h_flex(), request ? 18 : 17).pl(30).items_center().text_size(13).text_color(meta).min_w(0)
         .child(svg("mods/workspace-chrome/monitor.svg").size(16).flex_none().text_color(meta).mr(5))
         // In a narrow sidebar the machine's name gives way first.
-        .child(div().min_w(0).truncate().mr(10).child(machineName(machineOf(a.address))))
+        .child(machineLabel(machineOf(a.address)).mr(10))
         .child(div().flex_none().max_w(132).truncate().child(project)))
       .when(Boolean(request), el => el.child(this.requestLine(t, a, seen.state, request, verb)));
   }

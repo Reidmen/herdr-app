@@ -280,7 +280,7 @@ test("Close names what it ends, in red", () => {
 
 test("the New menu says where it will start before you choose", () => {
   const where = (space: any, panes: any[]) => {
-    const New = load("defaults/mods/new-menu/main.js", { View: class {}, ...gpui, panes: () => panes, home: () => "/home/me", shared: () => "studio" }, "NewMenu");
+    const New = load("defaults/mods/new-menu/main.js", { View: class {}, ...gpui, panes: () => panes, spaces: () => [], machines: () => [], home: () => "/home/me", shared: () => "studio" }, "NewMenu");
     return new New().where({}, space);
   };
   const space = { machine: null, folder: "/home/me/old", tabs: [{ id: "c1", active: true }, { id: "c2" }] };
@@ -289,7 +289,7 @@ test("the New menu says where it will start before you choose", () => {
   expect(all(local).filter((n) => n?.tag === "svg").map((n) => n.args[0])).toEqual(["mods/workspace-chrome/monitor.svg", "mods/workspace-chrome/folder.svg"]);
   // With no live folder yet, the one the space was made in; a remote home is short too.
   expect(words(where({ ...space, machine: "vps", folder: "/home/me/x" }, []))).toEqual(["vps", "~/x"]);
-  expect(words(where({ ...space, machine: "vps", folder: "/srv/me" }, []))).toEqual(["vps", "/srv/me"]);
+  expect(words(where({ ...space, machine: "vps", folder: "/srv/me" }, []))).toEqual(["vps", "/srv/", "me"]);
 });
 
 test("each pane header keeps the state, and has the pane say what an Esc is doing", () => {

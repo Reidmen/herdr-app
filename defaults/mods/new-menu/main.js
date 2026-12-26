@@ -3,8 +3,10 @@
 // digit starts the agent at that place.
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, spaces, panes, knownAgents, run, openOverlay, closeOverlay, props, shared, setShared, home } from "herdr";
+import { theme, spaces, panes, knownAgents, run, openOverlay, closeOverlay, props, shared, setShared, home, machines, window } from "herdr";
 import { machineName } from "./here.js";
+import { machineLabel } from "./machine.js";
+import { linkOf, stateMark } from "./reason.js";
 import { MenuKeys, keyOf, menuRow } from "./menu-panel.js";
 import { shortcut } from "./shortcut.js";
 
@@ -24,7 +26,8 @@ export default class NewMenu extends View {
     const where = machine ?? "";
     this.agents = shared(KNOWN)?.[where] ?? [];
     this.keys = new MenuKeys(cx);
-    cx.spawn(async cx => {
+    const ask = cx => cx.spawn(async cx => {
+      this.failed = false;
       try {
         this.agents = await knownAgents({ on: machine });
         setShared(KNOWN, { ...shared(KNOWN), [where]: this.agents });
@@ -32,6 +35,19 @@ export default class NewMenu extends View {
       catch { this.failed = true; }
       cx.notify();
     });
+    ask(cx);
+    // A machine that came back while this is open is asked again.
+    let was = this.away();
+    cx.timer.every(1000, cx => {
+      const now = this.away();
+      if (was && !now && window()?.visible) ask(cx);
+      was = now;
+    });
+  }
+
+  // Why the machine this would start on can't be reached, or null.
+  away() {
+    return linkOf(spaces().find(s => s.active)?.machine, machines(), shared("machines.link"));
   }
 
   installed() {
@@ -40,7 +56,7 @@ export default class NewMenu extends View {
 
   // The two lists of the sheet: what runs in a terminal, then the places.
   lists() {
-    const space = spaces().find(s => s.active);
+    const space = spaces().find(s => s.active), away = Boolean(this.away());
     const start = agent => run("tab.new", { space: space?.id, argv: agent.run });
     const worktree = (action, size) => openOverlay({ mod: "worktree", kind: "dialog", ...size,
       props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action } });
@@ -48,13 +64,14 @@ export default class NewMenu extends View {
     // With no agent here, the first two are named, so it is clear what is missing.
     const known = installed.length ? installed : this.agents.slice(0, 2);
     return [[
-      { key: "terminal", label: "Terminal", icon: "icons/shell.svg", action: () => run("tab.new", { space: space?.id }) },
-      ...known.map(a => ({ key: `agent:${a.key}`, label: a.name, picture: a, off: !a.installed, note: a.installed ? "" : "not installed", action: () => start(a) })),
+      { key: "terminal", label: "Terminal", icon: "icons/shell.svg", off: away, action: () => run("tab.new", { space: space?.id }) },
+      ...known.map(a => ({ key: `agent:${a.key}`, label: a.name, picture: a, off: away || !a.installed, note: a.installed ? "" : "not installed", action: () => start(a) })),
     ], [
-      { key: "tab", label: "New tab", icon: "app-window", hint: shortcut("tab.new"), action: () => run("tab.new", { space: space?.id }) },
-      { key: "space", label: "New space", icon: "folder", hint: shortcut("space.new"), action: () => run("space.new") },
-      { key: "worktree", label: "New worktree", icon: "git-branch", off: !space, action: () => worktree("new", { width: 460, height: 280 }) },
-      { key: "worktree-open", label: "Open worktree", icon: "git-branch", off: !space, action: () => worktree("open", { width: 560, height: 480 }) },
+      { key: "tab", label: "New tab", icon: "app-window", off: away, hint: shortcut("tab.new"), action: () => run("tab.new", { space: space?.id }) },
+      // The one that has another place to go to: this computer.
+      { key: "space", label: "New space", icon: "folder", note: away ? `on ${machineName(null)}` : "", hint: shortcut("space.new"), action: () => run("space.new", away ? { machine: "" } : {}) },
+      { key: "worktree", label: "New worktree", icon: "git-branch", off: !space || away, action: () => worktree("new", { width: 460, height: 280 }) },
+      { key: "worktree-open", label: "Open worktree", icon: "git-branch", off: !space || away, action: () => worktree("open", { width: 560, height: 480 }) },
     ]];
   }
 
@@ -72,11 +89,17 @@ export default class NewMenu extends View {
     const shown = panes().filter(p => tabs.has(p.tab));
     const folder = fromHome((shown.find(p => p.focused) ?? shown[0])?.cwd || space?.folder || "", space?.machine, home());
     const part = (icon, text) => h_flex().gap(5).items_center().min_w(0)
-      .child(svg(`mods/workspace-chrome/${icon}.svg`).size(16).flex_none().text_color(t.muted))
-      .child(div().min_w(0).truncate().child(text));
+      .child(svg(`mods/workspace-chrome/${icon}.svg`).size(16).flex_none().text_color(t.muted)).child(text);
+    // Which folder it is stands at the end of its path: what leads there gives way.
+    const last = folder.lastIndexOf("/") + 1, cut = folder.indexOf("/") + 1 < last ? last : 0, away = this.away();
+    const path = h_flex().min_w(0).when(cut > 0, el => el.child(div().min_w(0).truncate().child(folder.slice(0, cut))))
+      .child(div().flex_none().max_w(200).truncate().child(folder.slice(cut)));
     return h_flex().id("where").flex_none().h(20).mx(20).mb(14).gap(10).min_w(0).text_size(14).line_height("20px").text_color(t.muted)
-      .child(part("monitor", machineName(space?.machine)).flex_initial())
-      .when(Boolean(folder), el => el.child(part("folder", folder).flex_initial()));
+      .tooltip([machineName(space?.machine), folder].filter(Boolean).join(" · "))
+      .child(part("monitor", machineLabel(space?.machine)).flex_none().max_w(200))
+      .when(Boolean(folder), el => el.child(part("folder", path).flex_initial()))
+      // Nothing can start there now, and this is why.
+      .when(Boolean(away), el => el.child(div().flex_1()).child(stateMark(t, away)));
   }
 
   render() {
@@ -85,7 +108,7 @@ export default class NewMenu extends View {
     const all = [...first, ...second];
     const press = item => this.choose(item);
     const draw = item => menuRow(t, item, this.keys.on(item), press, { side: 20, corner: 0 });
-    const said = this.failed ? "Could not check installed agents" : this.agents.length === 0 ? "Checking installed agents…" : null;
+    const said = this.away() ? null : this.failed ? "Could not check installed agents" : this.agents.length === 0 ? "Checking installed agents…" : null;
     return v_flex().id("new-menu").track_focus(this.keys.handle).role("menu").accessibility_label("New").min_h(0).w_full().bg(t.popover).pt(16).pb(12)
       .on_key_down((e, cx) => {
         const agent = !e.modifiers.control && !e.modifiers.platform && !e.modifiers.alt && /^[1-9]$/.test(e.key) ? this.installed()[Number(e.key) - 1] : null;

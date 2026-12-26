@@ -45,6 +45,22 @@ export function notices(seen, listed, slots, now) {
   return out;
 }
 
+// One card for everything that happened alike, however many machines it happened
+// to: { state, names, since }. What needs the person comes first.
+const ORDER = ["refused", "offline", "reconnecting", "connected"];
+export function cards(found) {
+  return ORDER.flatMap((state) => {
+    const alike = found.filter((n) => n.state === state);
+    return alike.length ? [{ state, names: alike.map((n) => n.name), since: alike[0].since }] : [];
+  });
+}
+
+// The sentence of a card for several machines, and which they are.
+export function sums({ state, names }) {
+  const said = { offline: "are offline", connected: "are connected" }[state];
+  return [said ? `${names.length} machines ${said}` : words({ state })[0], names.join(", ")];
+}
+
 // The sentence and the line under it.
 export function words(notice) {
   const { name, state, since } = notice;

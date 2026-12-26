@@ -25,11 +25,12 @@ let testSpaces: any[] = [];
 let testPanes: any[] = [];
 let testAgents: any[] = [];
 let testTerminals: any[] = [];
+let testMachines: any[] = [];
 let closed = 0;
 const values: Record<string, any> = {
   View: class {}, div: element, svg: element, v_flex: element, h_flex: element,
   Input: { new: element }, Button: { new: (id: string) => { const e: any = element(); e.id(id); return e; } }, InputState: { new: () => ({ handlers: {} as Record<string, any>, on(name: string, handler: any) { this.handlers[name] = handler; }, focus() {} }) },
-  agents: () => testAgents, spaces: () => testSpaces, terminals: () => testTerminals, panes: () => testPanes, machines: () => [],
+  agents: () => testAgents, spaces: () => testSpaces, terminals: () => testTerminals, panes: () => testPanes, machines: () => testMachines,
   image: element, pill: (_t: unknown, id: string, _icon: string, label: string, action: unknown) => { const e: any = element(); e.id(id); e.on_click(action); e.child(label); return e; },
   window: () => ({ visible: true }), theme: () => ({ raised: "raised" }),
   settings: () => ({ zoom: 1.2 }), props: () => ({}), shared: (key: string) => (key === "machine.here" ? "studio" : {}),
@@ -241,4 +242,12 @@ test("a shell and an agent that was looked at stand back in grey with their age"
   expect(texts(row("pk-t-sh"))).toEqual(["shell", "1h"]);
   expect(row("pk-t-sh").nodes[1].calls.font_medium).toBeUndefined();
   expect(row("pk-t-ask").nodes[1].calls.font_medium).toBeDefined();
+});
+
+test("a machine that went away while the list is open is not offered for a space", () => {
+  const view = picker(2);
+  const spacesOf = () => view.rows().filter((r: any) => r.kind === "space").map((r: any) => r.machine);
+  expect(spacesOf()).toEqual([null, "machine-0", "machine-1"]);
+  testMachines = [{ name: "machine-1", layout: "unavailable" }];
+  try { expect(spacesOf()).toEqual([null, "machine-0"]); } finally { testMachines = []; }
 });

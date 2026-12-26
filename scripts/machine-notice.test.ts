@@ -79,7 +79,7 @@ function block() {
     setShared: () => { throw new Error("the notice only reads"); }, run: (name: string, args: unknown) => ran.push([name, args]), hc: async (args: string[]) => { asked.push(args); return { code: 0 }; },
     pill: (_t: unknown, _id: string, _icon: string, label: string, press: () => void) => { pills[label] = press; return el("pill").child(label); },
   };
-  const View = new Function(...Object.keys(names), `${["reason.js", "notices.js", "main.js"].map((f) => strip(read(`machine-notice/${f}`)).replace(/^default /m, "")).join("\n")}\nreturn MachineNotice;`)(...Object.values(names));
+  const View = new Function(...Object.keys(names), `${["reason.js", "machine.js", "notices.js", "main.js"].map((f) => strip(read(`machine-notice/${f}`)).replace(/^default /m, "")).join("\n")}\nreturn MachineNotice;`)(...Object.values(names));
   const view = new View();
   view.init({}, { timer: { every() {} }, spawn() {}, notify() {} });
   return { view, store, world, asked, ran, pills };
@@ -118,4 +118,39 @@ test("the block says what the layout's bar found, and asks nothing itself", () =
   // Put away, the last card leaves nothing behind either.
   view.hidden.laptop = "refused";
   expect([view.render().tag, view.render().calls]).toEqual(["div", []]);
+});
+
+// Without a network every machine goes at once: one card, not one over the other.
+const lost = (names: string[], state = "unreachable") => names.map((name) => ({ name, state, since_ms: BROKE }));
+function shown(names: string[], listed = lost(names)) {
+  const b = block();
+  b.world.slots = [{ name: null, layout: "ready" }, ...names.map((name) => ({ name, layout: "unavailable" }))];
+  b.store["machines.listed"] = listed;
+  b.view.render();
+  for (const entry of Object.values(b.view.seen) as any[]) entry.at -= N.SETTLE;
+  return b;
+}
+
+test("machines that went alike share one card, and its Retry dials every one", () => {
+  const { view, asked, pills } = shown(["laptop", "vps", "cloud"]);
+  const tasks: Promise<unknown>[] = [];
+  expect(texts(view.render())).toEqual(["3 machines are offline", "laptop, vps, cloud", "Retry"]);
+  const cx = { notify() {}, spawn: (fn: any) => tasks.push(fn(cx)) };
+  (pills.Retry as any)({}, cx);
+  expect(asked.map((args) => args[2])).toEqual(["laptop", "vps", "cloud"]);
+});
+
+test("what needs the person stands first, one login at a time", () => {
+  const { view, ran, pills } = shown(["a", "b", "c"], [...lost(["a"]), ...lost(["b", "c"], "needs_login")]);
+  expect(texts(view.render())).toEqual(["Key refused", "b, c", "Log in", "a", "\u00a0is offline", expect.stringMatching(/^Since .*09:12$/), "Retry"]);
+  pills["Log in"]();
+  expect(ran[0][1]).toMatchObject({ machine: "", name: "Log in to b" });
+});
+
+test("a long name gives way before what is said of it, and keeps the part that tells it from another", () => {
+  const names = ["build-server-eu-west-1", "build-server-eu-west-2"];
+  const { view, world } = shown(names, [...lost([names[1]]), { name: names[0], state: "connected", since_ms: BROKE }]);
+  world.slots[1].layout = "ready";
+  delete view.seen[names[0]];
+  expect(texts(view.render()).slice(0, 2)).toEqual(["build-server-eu-west", "-2\u00a0is offline"]);
 });

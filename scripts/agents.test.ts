@@ -131,7 +131,7 @@ test("a failed agent check keeps cached launchable agents and shows an error ins
   for (const agents of [[], cached]) {
     const writes: unknown[] = [];
     const globals = {
-      View: class {}, spaces: () => [], shared: () => ({ "": agents }), setShared: (...args: unknown[]) => writes.push(args),
+      View: class {}, spaces: () => [], machines: () => [], shared: () => ({ "": agents }), setShared: (...args: unknown[]) => writes.push(args),
       knownAgents: async () => { throw Error("shell failed"); },
       theme: () => ({}), props: () => ({}), keys: () => [], window: () => ({ platform: "macos" }), panes: () => [], home: () => "/home/test",
       div: element, svg: element, image: element, h_flex: element, v_flex: element,
@@ -139,7 +139,7 @@ test("a failed agent check keeps cached launchable agents and shows an error ins
     const NewMenu = loadMod("defaults/mods/new-menu/main.js", "NewMenu", globals);
     const menu = new NewMenu();
     let task: Promise<void>;
-    menu.init({}, { focus_handle: () => ({ focus() {} }), spawn: (run: (cx: unknown) => Promise<void>) => { task = run({ notify() {} }); } });
+    menu.init({}, { timer: { every() {} }, focus_handle: () => ({ focus() {} }), spawn: (run: (cx: unknown) => Promise<void>) => { task = run({ notify() {} }); } });
     await task!;
     const text = textOf(menu.render().node);
     expect(text).toContain("Could not check installed agents");

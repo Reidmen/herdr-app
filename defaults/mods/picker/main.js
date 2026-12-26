@@ -8,11 +8,11 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState } from "gpui-base";
 import { agents, spaces, panes, terminals, machines, run, hc, theme, settings, props, closeOverlay, shared, window } from "herdr";
-import { age, elapsed, stateMark } from "./reason.js";
+import { age, elapsed, linkOf, stateMark } from "./reason.js";
 import { FILTERS, listRows } from "./list.js";
 import { pill } from "./button.js";
 import { finder, nothing, segmented } from "./controls.js";
-import { machineName } from "./here.js";
+import { machineLabel } from "./machine.js";
 
 const icons = "mods/workspace-chrome/";
 // A row is the sidebar's: 57.5 high, a helper's 34. The app's own actions stand under a line.
@@ -81,7 +81,8 @@ export default class Picker extends View {
     if (narrowed) return out;
     out.push({ kind: "new" });
     out.push({ kind: "space", machine: null });
-    for (const m of this.machines) out.push({ kind: "space", machine: m });
+    // One that went away while this is open has no room for a space.
+    for (const m of this.machines) if (!linkOf(m, machines(), shared("machines.link"))) out.push({ kind: "space", machine: m });
     return out;
   }
 
@@ -213,7 +214,7 @@ export default class Picker extends View {
           .when(Boolean(state), (el) => el.child(state)))
         .child(h_flex().h(17.5).flex_none().pl(30).gap(5).items_center().text_size(13).text_color(t.dim)
           .child(svg(`${icons}monitor.svg`).size(16).flex_none().text_color(t.dim))
-          .child(div().flex_none().mr(9).child(machineName(r.machine)))
+          .child(machineLabel(r.machine).flex_none().max_w(260).mr(9))
           .child(div().min_w(0).truncate().child(r.w.name))), r);
     };
 

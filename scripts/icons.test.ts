@@ -638,7 +638,7 @@ test("Changes draws the diff in its title, a file and a chevron on every file, t
 
 test("each New menu row starts with an icon from the map", () => {
   const New = load("defaults/mods/new-menu/main.js", {
-    theme: () => ({}), keys: () => [], window: () => ({}), shared: () => null, spaces: () => [{ id: "s1", active: true }], panes: () => [], props: () => ({}), home: () => "",
+    theme: () => ({}), keys: () => [], window: () => ({}), shared: () => null, spaces: () => [{ id: "s1", active: true }], machines: () => [], panes: () => [], props: () => ({}), home: () => "",
   }, "NewMenu");
   const menu = Object.assign(new New(), { agents: [], keys: { on: () => false } });
   const found = rows(menu.render(), /^menu-item-(terminal|tab|space|worktree|worktree-open)$/).map((row) => [kids(lead(row))[0].tag, kids(lead(row))[0].args[0]]);
