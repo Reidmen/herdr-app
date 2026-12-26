@@ -466,6 +466,24 @@ thread_local! {
     static DETACHED_EXECUTION: Cell<u64> = const { Cell::new(0) };
 }
 
+thread_local! {
+    /// How many times the render budget the build in flight may take.
+    static RENDER_ROOM: Cell<u32> = const { Cell::new(1) };
+    /// The build in flight was cut off for its time, not for what it did.
+    static RENDER_OVERRAN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs one view's build with `room` times the render budget, and says whether
+/// it was cut off for taking longer. The budget is wall time, so a busy machine
+/// can cut off a script that does nothing wrong.
+pub(crate) fn render_within<T>(room: u32, build: impl FnOnce() -> T) -> (T, bool) {
+    // Building can enter another view's build; each has its own answer.
+    let outer = (RENDER_ROOM.replace(room), RENDER_OVERRAN.replace(false));
+    let built = build();
+    RENDER_ROOM.set(outer.0);
+    (built, RENDER_OVERRAN.replace(outer.1))
+}
+
 /// Starts one host-initiated entry into the JavaScript context.
 ///
 /// Module evaluation and the runtime prelude execute without a GPUI call
@@ -510,13 +528,18 @@ fn deadline(budgets: Budgets) -> impl FnMut() -> bool + 'static {
             started = Instant::now();
         }
 
-        let budget = match scope::current_phase() {
-            Some(ScopePhase::Render | ScopePhase::Layout) => budgets.render,
+        let phase = scope::current_phase();
+        let budget = match phase {
+            Some(ScopePhase::Render | ScopePhase::Layout) => budgets.render * RENDER_ROOM.get(),
             Some(ScopePhase::Event | ScopePhase::Task) => budgets.event,
             None => budgets.detached,
         };
 
-        started.elapsed() > budget
+        let over = started.elapsed() > budget;
+        if over && matches!(phase, Some(ScopePhase::Render | ScopePhase::Layout)) {
+            RENDER_OVERRAN.set(true);
+        }
+        over
     }
 }
 

@@ -171,6 +171,72 @@ fn a_timer_that_stops_itself_still_redraws(cx: &mut TestAppContext) {
     assert!(app.text(&view).contains("ticks:1"));
 }
 
+/// A render that keeps the interpreter for `ms()` says which build it was.
+fn slow_view(cx: &mut TestAppContext, name: &str) -> (App, Entity<ScriptView>, Rc<Cell<i64>>) {
+    let takes = Rc::new(Cell::new(0));
+    let ms = takes.clone();
+    crate::export_module(HostModule::new("load").function("ms", move |_| Ok(HostValue::Number(ms.get() as f64)))).expect("module");
+    let source = "import { View } from \"gpui-kit\";\n\
+         import { ms } from \"load\";\n\
+         export default class Slow extends View {\n\
+           render() {\n\
+             this.built = (this.built ?? 0) + 1;\n\
+             if (ms() < 0) throw new Error(\"broken\");\n\
+             const until = Date.now() + ms();\n\
+             while (Date.now() < until) {}\n\
+             return `built:${this.built}`;\n\
+           }\n\
+         }\n";
+    let mut app = App::new(cx, name, source);
+    let view = app.copies(1).remove(0);
+    assert!(app.text(&view).contains("built:1"));
+    (app, view, takes)
+}
+
+#[gpui::test]
+fn a_render_cut_off_by_a_busy_machine_keeps_the_last_view_and_is_tried_again(cx: &mut TestAppContext) {
+    let (mut app, view, takes) = slow_view(cx, "busy-machine");
+    let error = |app: &mut App| view.read_with(&app.context, |view, _| view.build_error().map(str::to_owned));
+    let refresh = |app: &mut App| app.context.update(|_, cx| view.update(cx, |view, cx| view.refresh(cx)));
+
+    takes.set(5000);
+    refresh(&mut app);
+    assert!(app.text(&view).contains("built:1"), "the last good view stays");
+    assert_eq!(error(&mut app), None, "and nothing covers it");
+
+    // The machine is free again: the retry comes by itself.
+    takes.set(0);
+    app.context.executor().advance_clock(Duration::from_millis(150));
+    app.context.run_until_parked();
+    assert!(app.dirty(&view), "it is drawn again without anyone asking");
+    let text = app.text(&view);
+    assert!(text.contains("built:3"), "{text}");
+    assert_eq!(error(&mut app), None);
+
+    // A render that never fits is the mod's own failure, and says so.
+    takes.set(60_000);
+    refresh(&mut app);
+    for _ in 0..10 {
+        app.text(&view);
+        app.context.executor().advance_clock(Duration::from_secs(2));
+        app.context.run_until_parked();
+    }
+    let text = app.text(&view);
+    assert!(text.contains("built:3"), "{text}");
+    assert!(error(&mut app).is_some());
+    assert!(!app.dirty(&view), "and is not tried for ever");
+}
+
+#[gpui::test]
+fn a_render_that_throws_says_so_at_once(cx: &mut TestAppContext) {
+    let (mut app, view, takes) = slow_view(cx, "throws");
+    takes.set(-1);
+    app.context.update(|_, cx| view.update(cx, |view, cx| view.refresh(cx)));
+    assert!(app.text(&view).contains("built:1"));
+    let error = view.read_with(&app.context, |view, _| view.build_error().map(str::to_owned));
+    assert!(error.unwrap().contains("broken"));
+}
+
 #[gpui::test]
 fn owner_this_is_the_view_during_a_reloads_init(cx: &mut TestAppContext) {
     let source = |caption: &str| {

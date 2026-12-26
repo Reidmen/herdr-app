@@ -22,9 +22,9 @@
 //! materialization cost proportional to application activity rather than frame
 //! rate.
 
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 
-use gpui::{AnyElement, Context, EntityId, IntoElement, ParentElement as _, Render, Styled as _, Window, div};
+use gpui::{AnyElement, Context, EntityId, IntoElement, ParentElement as _, Render, Styled as _, Task, Window, div};
 
 use crate::{
     engine::{ShellRuntime, ViewObject},
@@ -70,6 +70,10 @@ pub struct ScriptView {
     /// every frame: a broken render is exactly as frame-coupled as a working one
     /// if the failure re-triggers the build.
     error: Option<String>,
+    /// Builds in a row that were cut off for their time.
+    overruns: u32,
+    /// The next try after one of those.
+    retry: Option<Task<()>>,
     /// Whose authority this view's script runs under.
     ///
     /// Captured when the view is constructed rather than read when it is used:
@@ -88,6 +92,11 @@ enum ViewOwnership {
     /// A nested view owns only work keyed to its exact GPUI entity identity.
     Nested(EntityId),
 }
+
+/// Tries after a build that was cut off for its time, each later and with twice
+/// the time of the one before, until it counts as the mod's own failure.
+const RETRIES: u32 = 4;
+const RETRY_AFTER: Duration = Duration::from_millis(100);
 
 impl ScriptView {
     /// Under the policy in force where the view was constructed.
@@ -129,6 +138,8 @@ impl ScriptView {
             policy,
             theme: None,
             error: None,
+            overruns: 0,
+            retry: None,
             ownership,
             runtime,
         }
@@ -221,8 +232,29 @@ impl ScriptView {
         self.retired = true;
         self.dirty = false;
         self.error = None;
+        self.retry = None;
         self.previous = None;
         self.current = None;
+    }
+
+    /// A build was cut off for its time. That says how busy this machine is
+    /// before it says anything about the script, so the last good interface stays
+    /// as it is and the build is tried again.
+    fn overran(&mut self, error: String, cx: &mut Context<Self>) {
+        self.overruns = self.overruns.saturating_add(1);
+        if self.overruns > RETRIES {
+            // Many times the budget was not enough either.
+            self.error = Some(error);
+            return;
+        }
+        tracing::warn!("a view's render took too long and is tried again ({} of {RETRIES})", self.overruns);
+        // With nothing to show yet, the reader is told what is missing.
+        self.error = self.current.is_none().then_some(error);
+        let wait = RETRY_AFTER * (1 << (self.overruns - 1));
+        self.retry = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |this, cx| this.refresh(cx));
+        }));
     }
 
     /// Runs the script and publishes what it produced.
@@ -243,7 +275,15 @@ impl ScriptView {
         let policy = self.policy.clone();
         let entity = cx.entity();
 
-        match runtime.build_snapshot(&object, Some(entity), policy, window, cx) {
+        let room = 1 << self.overruns.min(RETRIES - 1);
+        let (built, overran) = crate::engine::quickjs::sandbox::render_within(room, || {
+            runtime.build_snapshot(&object, Some(entity), policy, window, cx)
+        });
+        if !(overran && built.is_err()) {
+            self.overruns = 0;
+            self.retry = None;
+        }
+        match built {
             Ok(snapshot) => {
                 // Measured here rather than anywhere else because this is the
                 // only place two consecutive descriptions of one view exist at
@@ -263,6 +303,7 @@ impl ScriptView {
                 self.previous = self.current.replace(snapshot);
                 self.error = None;
             }
+            Err(error) if overran => self.overran(error.to_string(), cx),
             Err(error) => self.error = Some(error.to_string()),
         }
     }
