@@ -214,6 +214,8 @@ says Stopped, or Still working with a Send Esc again button. It never sends
 on its own. The agent count sits in the Agents heading (with how many need
 you when agents are grouped by space), and pane headers
 show their folder's git branch.
+On a Sign in row (Flat) an https address in the agent's message shows as
+"Open <host>"; nothing else a program sends can be opened from the list.
 
 Under Settings > Look, Style picks Card (the default) or Flat. Flat lists
 agents on two lines: those that ask or failed first with no title, then

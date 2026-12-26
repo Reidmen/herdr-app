@@ -2,6 +2,7 @@ import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, machines, hc, run, shared, setAgentOrder, window, layoutOptions, openOverlay, settings } from "herdr";
 import { STATES, age, asks, away, calls, descendants, elapsed, families, family, hue, machineOf, placeOf, reader, requestIcon, stateMark } from "./reason.js";
+import { signInLink } from "./link.js";
 
 // Card's groups, in the order of its list, by the place of a state: what asks,
 // what failed, what can't be reached, then as before.
@@ -330,9 +331,25 @@ export class AgentList {
         // In a narrow sidebar the machine's name gives way first.
         .when(Boolean(where), el => el.child(div().min_w(0).truncate().mr(10).child(where)))
         .child(div().flex_none().max_w(120).truncate().child(project)))
-      .when(Boolean(request), el => el.child(line(h_flex(), 17).mt(3).pl(30).gap(7).items_center().min_w(0)
-        .when(Boolean(verb), row => row.child(svg(verb).size(16).flex_none().text_color(t.muted)))
-        .child(div().flex_1().min_w(0).truncate().font_family(mono()).text_size(12).text_color(t.muted).child(request))));
+      .when(Boolean(request), el => el.child(this.requestLine(t, a, seen.state, request, verb)));
+  }
+
+  // What is asked, in one line. A Sign in request with an https address offers
+  // it, named by its host, so the person reads where it goes before going.
+  requestLine(t, a, state, request, verb) {
+    const link = state === "signin" ? signInLink(request) : null;
+    const row = line(h_flex(), 17).mt(3).pl(30).gap(7).items_center().min_w(0);
+    const text = div().min_w(0).truncate().font_family(mono()).text_size(12);
+    if (!link) {
+      return row.when(Boolean(verb), el => el.child(svg(verb).size(16).flex_none().text_color(t.muted)))
+        .child(text.flex_1().text_color(t.muted).child(request));
+    }
+    return row.child(h_flex().id(`open-link-${a.address}`).gap(7).items_center().min_w(0).cursor_pointer().role("button")
+      .tooltip(link.url).hover(s => s.opacity(0.8))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { cx.stop_propagation(); cx.open_url(link.url); })
+      .child(svg("mods/workspace-chrome/external-link.svg").size(16).flex_none().text_color(t.accent))
+      .child(text.text_color(t.accent).child(`Open ${link.host}`)));
   }
 
   // The line over an agent's helpers, then one short row for each.
