@@ -866,7 +866,8 @@ The main ones:
   image, into a terminal on another machine: copied there, its path pasted; on
   Windows, clipboard text is pasted; otherwise Ctrl+V goes to the program, which
   reads the clipboard itself). TIFF and BMP clipboard
-  images are converted to PNG before sending,
+  images are converted to PNG before sending. While files go to another
+  machine the pane says so, then "Attached", or "Not attached" with Retry,
   `terminal.send_key {keys, terminal?}` (one key in keys.json syntax, defaulting to
   the focused terminal; requires an attached view and uses the terminal's current
   keyboard mode and typing connection),

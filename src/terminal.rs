@@ -220,7 +220,11 @@ pub struct TerminalView {
     pub right_click_to_program: bool,
     /// Files on their way to this terminal's machine for over a second: what
     /// the pane says meanwhile, by send.
-    sending: Vec<(u64, &'static str)>,
+    sending: Vec<(u64, String)>,
+    /// Files that didn't get there, until they're sent again or put away.
+    not_attached: Option<NotAttached>,
+    /// The send that just arrived, while the pane says so.
+    attached: Option<u64>,
     /// How to answer the agent here, or that its machine is away.
     pub line: Option<pane_strip::Line>,
     grid: Rc<RefCell<Grid>>,
@@ -425,6 +429,8 @@ impl TerminalView {
             link_click_resolver: None,
             right_click_to_program: false,
             sending: Vec::new(),
+            not_attached: None,
+            attached: None,
             line: None,
             grid: Rc::new(RefCell::new(Grid {
                 padding: None,
@@ -923,18 +929,17 @@ impl TerminalView {
 
     /// Copies files to this terminal's machine (`hc put`) and pastes their
     /// paths there; `copies`: the local files were only for sending.
-    fn put_there(&self, paths: Vec<std::path::PathBuf>, copies: bool, cx: &mut Context<Self>) {
+    fn put_there(&mut self, paths: Vec<std::path::PathBuf>, copies: bool, cx: &mut Context<Self>) {
         if let Err(body) = drag_paths::validate_upload(&paths) {
             return drag_paths::unavailable(body);
         }
+        // A newer send replaces what an older one left to say.
+        (self.not_attached, self.attached) = (None, None);
         let addr = self.address.clone();
         static SENDS: AtomicU64 = AtomicU64::new(0);
         let send = SENDS.fetch_add(1, Ordering::Relaxed);
-        let label = match (copies, paths.len()) {
-            (true, _) => "Sending image…",
-            (false, 1) => "Sending file…",
-            _ => "Sending files…",
-        };
+        let machine = addr.split_once('/').map_or_else(String::new, |(machine, _)| machine.to_owned());
+        let label = format!("Attaching {} to {machine}\u{2026}", attachment(&paths, copies));
         let done = Rc::new(Cell::new(false));
         let shown = done.clone();
         cx.spawn(async move |this, cx| {
@@ -948,50 +953,90 @@ impl TerminalView {
         })
         .detach();
         cx.spawn(async move |this, cx| {
-            let (there, refused) = cx
-                .background_executor()
-                .spawn(async move {
-                    let (mut there, mut refused) = (Vec::new(), Vec::new());
-                    for p in &paths {
-                        let name = || if copies { "the pasted image".to_owned() } else { p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned() };
-                        if let Some(why) = drag_paths::upload_refusal(p) {
-                            refused.push((name(), why.to_owned()));
-                            continue;
-                        }
-                        let path = match crate::wsl::linux_path_if_active(p) {
-                            Ok(path) => path,
-                            Err(e) => {
-                                tracing::warn!("cannot send dropped path: {e}");
-                                refused.push((name(), e));
-                                continue;
-                            }
-                        };
-                        let out = crate::core_bin::command().args(["put", "--json", &addr]).arg(path).output();
-                        if copies {
-                            let _ = std::fs::remove_file(p);
-                        }
-                        match out.map_err(|e| e.to_string()).and_then(|o| put_answer(&o.stdout, &o.stderr)) {
-                            Ok(path) => there.push(path),
-                            Err(why) => refused.push((name(), why)),
-                        }
-                    }
-                    (there, refused)
-                })
-                .await;
+            let sent = cx.background_executor().spawn(async move { put_files(&addr, paths, copies) }).await;
             // A closed pane is gone here: its paths go nowhere.
             let _ = this.update(cx, |this, cx| {
                 done.set(true);
                 this.sending.retain(|(s, _)| *s != send);
-                cx.notify();
-                if !there.is_empty() {
-                    this.paste_paths(there);
-                }
-                if let Some((title, body)) = refusal_notice(&refused) {
-                    cx.emit(TerminalEvent::Notice { title, body });
-                }
+                this.sent(send, sent, copies, cx);
             });
         })
         .detach();
+    }
+
+    /// What a send came to: paths typed in for what arrived, a way to try again
+    /// for what didn't, and why for what can't be sent at all.
+    fn sent(&mut self, send: u64, sent: Sent, copies: bool, cx: &mut Context<Self>) {
+        cx.notify();
+        if !sent.there.is_empty() {
+            self.paste_paths(sent.there);
+        }
+        if !sent.failed.is_empty() {
+            let machine = self.address.split_once('/').map_or("The machine", |(machine, _)| machine);
+            let what = attachment(&sent.failed, copies);
+            let said = match sent.why {
+                Some(why) => format!("Not attached: {why}"),
+                None => format!("Not attached, {machine} did not answer ({what})"),
+            };
+            self.not_attached = Some(NotAttached { paths: sent.failed, copies, said });
+        } else if sent.refused.is_empty() {
+            self.attached = Some(send);
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.attached == Some(send) {
+                        this.attached = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        if let Some((title, body)) = refusal_notice(&sent.refused) {
+            cx.emit(TerminalEvent::Notice { title, body });
+        }
+    }
+
+    fn retry_attach(&mut self, cx: &mut Context<Self>) {
+        if let Some(mut failed) = self.not_attached.take() {
+            let (paths, copies) = (std::mem::take(&mut failed.paths), failed.copies);
+            self.put_there(paths, copies, cx);
+        }
+    }
+
+    /// The state of this pane's upload, as its own line.
+    fn upload_line(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::settings::{color, z};
+        let icon = |name: &str, tint: &str| {
+            gpui::svg().path(format!("mods/workspace-chrome/{name}.svg")).flex_none().size(z(14.0)).text_color(color(tint))
+        };
+        let said = |text: String| div().min_w_0().truncate().text_color(color("foreground")).child(text);
+        if let Some(failed) = &self.not_attached {
+            let danger = if crate::settings::theme().contains_key("error") { "error" } else { "blocked" };
+            let button = |id: &'static str, name: &str, label: &'static str| {
+                div().id(id).flex().flex_none().items_center().gap(z(4.0)).px(z(8.0)).h(z(24.0)).rounded_full()
+                    .bg(color("raised")).text_color(color("foreground")).font_weight(FontWeight::SEMIBOLD)
+                    .cursor_pointer().hover(|d| d.bg(color("hover")))
+                    .child(icon(name, "foreground")).child(label)
+            };
+            return Some(pane_strip::bar()
+                .debug_selector(|| "not-attached".to_owned())
+                .child(icon("alert-circle-filled", danger))
+                // The ways on sit by the words: alerts float over the pane's far corner.
+                .child(said(failed.said.clone()))
+                .child(button("retry-attach", "refresh-cw", "Retry").on_click(cx.listener(|this, _, _, cx| this.retry_attach(cx))))
+                .child(button("dismiss-attach", "x", "Dismiss").on_click(cx.listener(|this, _, _, cx| {
+                    this.not_attached = None;
+                    cx.notify();
+                })))
+                .into_any_element());
+        }
+        let (name, tint, text) = match (self.sending.last(), self.attached) {
+            (Some((_, label)), _) => ("spinner", "working", label.clone()),
+            (None, Some(_)) => ("circle-check-filled", "done", "Attached".to_owned()),
+            (None, None) => return None,
+        };
+        Some(pane_strip::bar().debug_selector(|| "attaching".to_owned()).child(icon(name, tint)).child(said(text)).into_any_element())
     }
 
     /// How far the screen moves up so a line `need` tall under it covers no
@@ -1039,7 +1084,7 @@ impl TerminalView {
     /// An agent on another machine reads that machine's clipboard, so this
     /// one's image goes there as a file, and its path is pasted. A local
     /// program reads the clipboard itself: nothing to do.
-    fn send_image(&self, cx: &mut Context<Self>) -> bool {
+    fn send_image(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.address.contains('/') {
             return false;
         }
@@ -1810,6 +1855,85 @@ fn copied_files(item: &ClipboardItem) -> Option<Vec<std::path::PathBuf>> {
 }
 
 /// The clipboard's image saved to a file of its own, for its path to be pasted.
+/// Files that didn't reach the terminal's machine. Pasted images are kept for
+/// another try, and removed with this.
+struct NotAttached {
+    paths: Vec<std::path::PathBuf>,
+    copies: bool,
+    said: String,
+}
+
+impl Drop for NotAttached {
+    fn drop(&mut self) {
+        if self.copies {
+            for path in &self.paths {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}
+
+/// What a send came to.
+#[derive(Default)]
+struct Sent {
+    /// Paths on the terminal's machine.
+    there: Vec<String>,
+    /// Local files to try again.
+    failed: Vec<std::path::PathBuf>,
+    /// Why they failed; None when the machine didn't answer.
+    why: Option<String>,
+    /// What can't be sent at all, and why.
+    refused: Vec<(String, String)>,
+}
+
+fn attachment(paths: &[std::path::PathBuf], copies: bool) -> String {
+    match paths {
+        _ if copies => "the pasted image".to_owned(),
+        [one] => one.file_name().unwrap_or(one.as_os_str()).to_string_lossy().into_owned(),
+        many => format!("{} files", many.len()),
+    }
+}
+
+fn put_files(address: &str, paths: Vec<std::path::PathBuf>, copies: bool) -> Sent {
+    let mut sent = Sent::default();
+    for p in paths {
+        let name = || if copies { "the pasted image".to_owned() } else { p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned() };
+        if let Some(why) = drag_paths::upload_refusal(&p) {
+            sent.refused.push((name(), why.to_owned()));
+            continue;
+        }
+        let path = match crate::wsl::linux_path_if_active(&p) {
+            Ok(path) => path,
+            Err(e) => {
+                tracing::warn!("cannot send dropped path: {e}");
+                sent.refused.push((name(), e));
+                continue;
+            }
+        };
+        let out = crate::core_bin::command().args(["put", "--json", address]).arg(path).output();
+        let unanswered = out.as_ref().is_ok_and(|o| put_unanswered(&o.stderr));
+        match out.map_err(|e| e.to_string()).and_then(|o| put_answer(&o.stdout, &o.stderr)) {
+            Ok(there) => {
+                if copies {
+                    let _ = std::fs::remove_file(&p);
+                }
+                sent.there.push(there);
+            }
+            Err(why) => {
+                tracing::warn!("hc put {address}: {why}");
+                sent.why = (!unanswered).then_some(why);
+                sent.failed.push(p);
+            }
+        }
+    }
+    sent
+}
+
+/// Whether a refused put is a machine that couldn't be reached.
+fn put_unanswered(stderr: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(stderr).is_ok_and(|v| v["error"]["kind"] == "unavailable")
+}
+
 /// `hc put --json`'s answer: the path there, or why it refused (on stderr).
 fn put_answer(stdout: &[u8], stderr: &[u8]) -> Result<String, String> {
     let json = |b: &[u8]| serde_json::from_slice::<serde_json::Value>(b).unwrap_or_default();
@@ -3358,7 +3482,7 @@ impl Render for TerminalView {
             format!("{} matches", search_progress.total)
         };
         let address = self.address.clone();
-        let strips: Vec<AnyElement> = self.line.as_ref().map(pane_strip::render).into_iter().collect();
+        let strips: Vec<AnyElement> = [self.line.as_ref().map(pane_strip::render), self.upload_line(cx)].into_iter().flatten().collect();
         let shift = if strips.is_empty() { px(0.0) } else { self.covered(pane_strip::height() * strips.len() as f32, cell) };
 
         div()
@@ -3727,21 +3851,6 @@ impl Render for TerminalView {
                         .text_color(hsla(vt::theme().fg))
                         .text_xs()
                         .child(format!("[{why}]")),
-                )
-            })
-            .when_some(self.sending.last(), |d, (_, label)| {
-                d.child(
-                    div()
-                        .absolute()
-                        .bottom_2()
-                        .left_3()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .bg(crate::settings::color("raised"))
-                        .text_color(hsla(vt::theme().fg))
-                        .text_xs()
-                        .child(*label),
                 )
             })
             .when(!strips.is_empty(), |d| {
@@ -4152,6 +4261,49 @@ mod tests {
             assert_eq!(root.first.read(cx).search_query, "alpha");
             assert_eq!(root.second.read(cx).search_query, "beta");
         });
+    }
+
+    #[gpui::test]
+    fn an_upload_says_how_it_went_and_can_be_sent_again(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+
+        struct Root(Entity<super::TerminalView>);
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.0.clone())
+            }
+        }
+
+        assert!(super::put_unanswered(br#"{"error":{"kind":"unavailable","message":"vps is unreachable"}}"#));
+        assert!(!super::put_unanswered(br#"{"error":{"kind":"invalid_params","message":"file over 8 MB"}}"#));
+        let image = std::env::temp_dir().join(format!("herdr-attach-test-{}.png", std::process::id()));
+        std::fs::write(&image, b"png").unwrap();
+
+        cx.update(gpui_base::init);
+        let (root, cx) = cx.add_window_view(|_, cx| Root(cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "vps/t1".into(), (40, 6), cx))));
+        let view = root.read_with(cx, |root, _| root.0.clone());
+        let sent = |cx: &mut VisualTestContext, sent: super::Sent, copies: bool| {
+            view.update(cx, |view, cx| view.sent(7, sent, copies, cx));
+            cx.run_until_parked();
+        };
+        sent(cx, super::Sent { failed: vec![image.clone()], ..Default::default() }, true);
+        view.read_with(cx, |view, _| assert_eq!(view.not_attached.as_ref().unwrap().said, "Not attached, vps did not answer (the pasted image)"));
+        assert!(cx.debug_bounds("not-attached").is_some(), "the pane says so");
+        assert!(image.exists(), "kept for another try");
+        // Putting it away removes the copy made for sending.
+        view.update(cx, |view, _| view.not_attached = None);
+        assert!(!image.exists());
+
+        sent(cx, super::Sent { failed: vec!["/w/photo.jpg".into()], why: Some("file over 8 MB".into()), ..Default::default() }, false);
+        view.read_with(cx, |view, _| assert_eq!(view.not_attached.as_ref().unwrap().said, "Not attached: file over 8 MB"));
+
+        sent(cx, super::Sent { there: vec!["/tmp/photo.jpg".into()], ..Default::default() }, false);
+        view.update(cx, |view, _| view.not_attached = None);
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| assert_eq!(view.attached, Some(7)));
+        cx.executor().advance_clock(std::time::Duration::from_secs(4));
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| assert_eq!(view.attached, None, "the good news leaves on its own"));
     }
 
     #[gpui::test]
