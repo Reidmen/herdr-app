@@ -23,11 +23,20 @@ export class ListKeys {
   }
 
   end(first = null) {
+    this.first = first;
+    // Asked twice: a frame given up for being slow takes its request with it.
+    if (this.follow > 0) { this.follow -= 1; this.item()?.show?.(); }
     if (this.items.some(item => item.id === this.at)) return;
     // The row went (its agent ended, its shelf closed): the next one stands there.
     const next = this.before >= 0 ? this.items[Math.min(this.before, this.items.length - 1)] : null;
     this.at = (next ?? this.items.find(item => item.id === first) ?? this.items[0])?.id ?? null;
     if (this.at !== null && this.focused()) this.timer?.after?.(1, cx => cx.notify());
+  }
+
+  // The list around the rows. It holds the keyboard too, so a row that is
+  // scrolled out of sight for a frame doesn't lose it.
+  list(el) {
+    return (this.handle ? el.track_focus(this.handle) : el).on_key_down((e, cx) => this.press(e, cx));
   }
 
   // A row as drawn. item: { id, press, menu(at), open (a fold: true, false), show() }.
@@ -39,9 +48,10 @@ export class ListKeys {
     return el.track_focus(this.handle).tab_index(0).focus_ring(t.ring, -3).when(this.focused(), row => row.rounded(corner >= 10 ? 12 : corner));
   }
 
-  focus(id = null) {
-    if (id && this.items.some(item => item.id === id)) this.at = id;
-    this.item()?.show?.();
+  // The keyboard comes in at the row on screen, where there is one.
+  focus(id = this.first) {
+    if (this.items.some(item => item.id === id)) this.at = id;
+    this.follow = 2;
     this.handle?.focus();
   }
 
@@ -56,7 +66,7 @@ export class ListKeys {
     const to = { down: from + 1, up: from - 1, home: 0, end: this.items.length - 1 }[e.key];
     if (to !== undefined) {
       const next = this.items[Math.max(0, Math.min(this.items.length - 1, to))];
-      if (next) { this.at = next.id; next.show?.(); }
+      if (next) { this.at = next.id; this.follow = 2; }
     } else if (e.key === "right" && item?.open === false) item.press(cx);
     else if (e.key === "left" && item?.open === true) item.press(cx);
     else if (e.key === "right" || e.key === "escape") run("pane.go", { direction: "right" });

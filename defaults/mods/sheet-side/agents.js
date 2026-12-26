@@ -683,8 +683,11 @@ export class AgentList {
     // What is on screen comes into view when it changes or its part does.
     const parts = [{ id: "rows", ...main }, ...shelves];
     const seat = parts.map(p => (p.active >= 0 ? `${p.id} ${p.active} ${p.rows.length}` : "")).join() + given.join();
-    if (seat !== this.seat) {
-      this.seat = seat;
+    // Asked twice: a frame given up for being slow takes its request with it.
+    if (seat !== this.seat) this.follow = 2;
+    this.seat = seat;
+    if (this.follow > 0) {
+      this.follow -= 1;
       for (const p of parts) if (p.active >= 0) this.scrolls[p.id].scroll_to_item(p.active);
     }
     // Where the shelves' rows are, for `beside`.
@@ -695,13 +698,12 @@ export class AgentList {
       this.tops[s.id] = y;
       if (s.header) y -= SHELF_ROW;
     });
-    return v_flex().id("flat-list").size_full().min_h(0).pb(8)
+    return this.keys.list(v_flex().id("flat-list")).size_full().min_h(0).pb(8)
       .on_size_change(({ height }, cx) => {
         if (height === this.height) return;
         this.height = height;
         cx.notify();
       })
-      .on_key_down((e, cx) => this.keys.press(e, cx))
       .child(v_flex().id("sheet-agents").flex_1().min_h(0).px(8).overflow_y_scrollbar().mode("hover").track_scroll(this.scrolls.rows)
         .children(main.rows.map(row => row.el)))
       .children(shelves.flatMap(({ id, header, open, rows }, i) => [

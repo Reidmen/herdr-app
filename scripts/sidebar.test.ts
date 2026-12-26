@@ -343,7 +343,9 @@ test("flat: the agent on screen is brought into view when it changes, in the par
   s.draw();
   expect(s.reveals).toEqual([25]);
   s.draw();
-  expect(s.reveals).toEqual([25]);
+  s.draw();
+  // Then it leaves the person's own scrolling alone.
+  expect(s.reveals).toEqual([25, 25]);
 });
 
 test("flat: a shell is a quiet row in Idle with its age, and the last mark on the rail", () => {

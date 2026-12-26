@@ -332,7 +332,7 @@ export default class Tabs extends View {
 
     const isFlat = flat();
     const stop = (_e, cx) => cx.stop_propagation();
-    const button = (id, icon, label, action, round = false, size = round ? 22 : 28) => div().id(id).size(size).flex_none().flex().items_center().justify_center()
+    const caption = (id, icon, label, action, round = false, size = round ? 22 : 28) => div().id(id).size(size).flex_none().flex().items_center().justify_center()
       .rounded(round ? size / 2 : 6).when(round, el => el.bg(t.raised)).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
       .accessibility_label(label).tooltip(label).on_mouse_down("left", stop).on_click(action).child(icon);
     // A full-screen program that paints its own background (black, say) fills the sheet under the
@@ -454,9 +454,9 @@ export default class Tabs extends View {
       const toggle = (_e, cx) => this.choosePanel(space, open ? null : "changes", cx);
       const round = (id, icon, name, action, on = false) => circle(t, id, icon, name, action, { on }).on_mouse_down("left", stop);
       const captionButtons = w?.buttons ? h_flex().ml(8).gap(compact ? 4 : 8).flex_none()
-        .child(button("minimize", windowIcon("min"), "Minimize", () => run("window.minimize"), !windows, captionSize))
-        .child(button("maximize", windowIcon(w.maximized ? "restore" : "max"), w.maximized ? "Restore" : "Maximize", () => run("window.maximize"), !windows, captionSize))
-        .child(button("close-window", windowIcon("close"), "Close window", () => run("window.close"), !windows, captionSize)) : null;
+        .child(caption("minimize", windowIcon("min"), "Minimize", () => run("window.minimize"), !windows, captionSize))
+        .child(caption("maximize", windowIcon(w.maximized ? "restore" : "max"), w.maximized ? "Restore" : "Maximize", () => run("window.maximize"), !windows, captionSize))
+        .child(caption("close-window", windowIcon("close"), "Close window", () => run("window.close"), !windows, captionSize)) : null;
       // An open panel starts at the top: its head is on this line, over it, and
       // the window's own buttons stay in the corner.
       const view = shownPanel(panel, body);
@@ -529,14 +529,14 @@ export default class Tabs extends View {
         .when(hiddenRight.length > 0, el => el.child(fade("right"))))
       .when(hiddenRight.length > 0, el => el.child(more("right", hiddenRight)))
       .child(div().h(TAB_HEIGHT).self_end().flex_none().flex().items_center()
-        .child(button("tab-new", svg("mods/workspace-chrome/plus.svg").size(16), "New tab", () => run("mod.open", { name: "new-menu" }))))
+        .child(caption("tab-new", svg("mods/workspace-chrome/plus.svg").size(16), "New tab", () => run("mod.open", { name: "new-menu" }))))
       .child(div().flex_1())
       .child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
         .when(panelIcons && enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/workspace-chrome/files.svg")))
         .when(panelIcons && enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
         .when(w?.buttons, el => el.child(h_flex().ml(compact ? 0 : 16).gap(compact ? 4 : 8).flex_none()
-          .child(button("minimize", windowIcon("min"), "Minimize", () => run("window.minimize"), !windows, captionSize))
-          .child(button("maximize", windowIcon(w.maximized ? "restore" : "max"), w.maximized ? "Restore" : "Maximize", () => run("window.maximize"), !windows, captionSize))
-          .child(button("close-window", windowIcon("close"), "Close window", () => run("window.close"), !windows, captionSize)))));
+          .child(caption("minimize", windowIcon("min"), "Minimize", () => run("window.minimize"), !windows, captionSize))
+          .child(caption("maximize", windowIcon(w.maximized ? "restore" : "max"), w.maximized ? "Restore" : "Maximize", () => run("window.maximize"), !windows, captionSize))
+          .child(caption("close-window", windowIcon("close"), "Close window", () => run("window.close"), !windows, captionSize)))));
   }
 }

@@ -198,7 +198,7 @@ export default class SheetSide extends View {
       this.narrow = narrow;
       this.revealSpace();
     }
-    return v_flex().size_full().min_h(0).text_size(13).on_key_down((e, cx) => this.spaces.keys.press(e, cx))
+    return this.spaces.keys.list(v_flex().id("spaces-part")).size_full().min_h(0).text_size(13)
       .on_window_mouse_move((e, cx) => {
         if (e.pressed_button !== "left") this.cancelSpaceDrag(cx);
       })
@@ -248,8 +248,7 @@ export default class SheetSide extends View {
         .tooltip("Older versions and agents inside tmux may not report it.")
         .child("Agents show up here once they report their status.")))
       .when(list, el => el.child(div().flex_1().min_h(0).child(this.agents.flatList(t, of => this.shelved.flatShelf(t, of)))))
-      .when(!list, el => el.child(v_flex().id("sheet-agents").flex_1().min_h(0).px(narrow ? 0 : 8).when(isFlat, rail => rail.pt(2))
-        .on_key_down((e, cx) => this.agents.keys.press(e, cx))
+      .when(!list, el => el.child(this.agents.keys.list(v_flex().id("sheet-agents")).flex_1().min_h(0).px(narrow ? 0 : 8).when(isFlat, rail => rail.pt(2))
         .overflow_y_scrollbar().mode("hover")
         .children(this.agents.rows(t, narrow))))
       .when(!narrow && this.unpaired && !shared("herd.discoveryDismissed"), el => el.child(this.herdDiscovery(t)))
