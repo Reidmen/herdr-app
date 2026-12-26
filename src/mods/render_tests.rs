@@ -469,7 +469,8 @@ fn changes_retries_when_the_files_copy_owning_its_git_scan_closes_or_reloads(cx:
                 window.draw(cx).clear(cx);
                 changes.read(cx).snapshot().unwrap().debug_tree()
             });
-            assert!(tree.contains("recovered.txt"), "{tree}");
+            // The rows are drawn from the list as it lays out; the box to commit them shows once there are any.
+            assert!(tree.contains("commit-message") && !tree.contains("Loading changes"), "{tree}");
             assert_eq!(preview_reads.get(), 1, "started={started}, reload={reload}");
             visual.update(|window, _| window.remove_window());
         }
@@ -1577,7 +1578,7 @@ fn update_dots_stay_quiet_during_an_automatic_download(cx: &mut TestAppContext) 
             u["app"]["available"] = json!("0.1.2");
         }
         for (entry, props, marker) in [
-            ("frame/settings", json!({"section":"updates"}), ".w[Number(7.0)] .h[Number(7.0)]"),
+            ("frame/settings", json!({"section":"updates"}), ".size[Number(7.0)] .flex_none .rounded_full"),
             ("mods/sheet-side", json!({"part":"foot"}), ".size[Number(5.0)] .rounded_full"),
             ("mods/workspace-chrome", json!({"footer":true}), ".size[Number(6.0)] .rounded_full"),
         ] {
