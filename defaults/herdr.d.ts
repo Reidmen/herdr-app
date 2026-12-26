@@ -387,7 +387,14 @@ export function placement(): {
  *  paper, paper on ink), selection, working, blocked, done, idle, unknown, ansi0..ansi15.
  *  Light and dark themes name the same colors, so a mod that uses them follows both.
  *  A theme may also name ask (an agent has a question) and error; not every theme does, so
- *  read them as `t.ask ?? t.blocked` and `t.error ?? t.blocked`. */
+ *  read them as `t.ask ?? t.blocked` and `t.error ?? t.blocked`.
+ *  Finer names, always there (a theme that leaves one out gets the color in brackets):
+ *  hairline (the line between the sidebar, the work area and split panes [border]),
+ *  control and control_hover (a neutral button, a chosen segment [raised]), disabled (the
+ *  words of a control that is off [dim]), ring (the keyboard's focus), error_surface (behind a
+ *  button that ends something [error, or blocked, at 16%]), float and float_border (what lies
+ *  over everything: a toast, a find field, the note over a pane [popover, border]).
+ *  A theme read by an older Herdr lacks them: `t.control ?? t.raised`. */
 export function theme(): Record<string, string>;
 
 /** Every theme `app.theme` can use (presets, then `themes/*.json`), each with its colors and
@@ -477,6 +484,10 @@ export interface OverlaySpec {
   modal?: boolean;
   /** "none": no border, rounded corners, shadow or background around it; the mod draws its own. */
   frame?: "none";
+  /** The corner of the frame Herdr draws, px. Default: 14 for a popup, 24 for a dialog. */
+  radius?: number;
+  /** Whether the window behind is dimmed (black at 45%). Default: only for a dialog. */
+  dim?: boolean;
   /** A window's name: it remembers where it was dropped and opens there next time; opening the
    *  same key again replaces the open one, in its place. */
   key?: string;
@@ -548,6 +559,24 @@ export function shared(key: string): unknown;
 
 /** Sets a shared value; the copies that read that key re-render so they can react. */
 export function setShared(key: string, value: unknown): null;
+
+/** Leaves a note over the bottom of the pane that shows `terminal`: what became of something
+ *  the person did there, and one way on. Herdr draws it (34 high, centered) and lifts the last
+ *  lines above it; the terminal keeps its size and the keyboard. One per terminal: a new one
+ *  takes the old one's place, `null` takes it down. It goes by itself when the terminal reports
+ *  another state, after `ms` (default 10000, at most 60000), or with the view that left it.
+ *  Resolves "pressed" when the person presses the action, else "gone". `icon`s are drawings'
+ *  paths, `color` a theme color's name (default "muted"); `spin` turns the icon. With `since`
+ *  (ms since the epoch) the time since then is drawn in place of the text, as 1:02. */
+export function paneNote(terminal: string, note: {
+  text?: string;
+  since?: number;
+  icon: string;
+  color?: string;
+  spin?: boolean;
+  action?: { icon: string; label: string };
+  ms?: number;
+} | null): Promise<"pressed" | "gone">;
 
 /**
  * Waits for the next key command for this mod ("alt-s": "<mod>:<command>" in keys.json).

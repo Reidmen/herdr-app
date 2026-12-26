@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::task::Poll;
 use crate::links;
+use crate::pane_note;
 use crate::pane_strip;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -114,6 +115,8 @@ pub enum TerminalEvent {
     ContextMenu(Point<Pixels>),
     /// Something the person asked for failed: an error toast.
     Notice { title: String, body: String },
+    /// The person pressed the action of the note over this pane.
+    NotePressed,
 }
 
 /// Rows of scrollback history as Ghostty's scrollbar reports them. `from_bottom`
@@ -227,6 +230,8 @@ pub struct TerminalView {
     attached: Option<u64>,
     /// How to answer the agent here, or that its machine is away.
     pub line: Option<pane_strip::Line>,
+    /// What a mod left over the bottom of this pane.
+    pub note: Option<pane_note::Note>,
     grid: Rc<RefCell<Grid>>,
     focus: FocusHandle,
     was_focused: bool,
@@ -432,6 +437,7 @@ impl TerminalView {
             not_attached: None,
             attached: None,
             line: None,
+            note: None,
             grid: Rc::new(RefCell::new(Grid {
                 padding: None,
                 vt: Vt::new(size_hint.0.max(2), size_hint.1.max(1)),
@@ -1006,19 +1012,13 @@ impl TerminalView {
 
     /// The state of this pane's upload, as its own line.
     fn upload_line(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        use crate::settings::{color, z};
-        let icon = |name: &str, tint: &str| {
-            gpui::svg().path(format!("mods/workspace-chrome/{name}.svg")).flex_none().size(z(14.0)).text_color(color(tint))
-        };
+        use crate::settings::color;
+        let icon = |name: &str, tint: &str| pane_strip::glyph(format!("mods/workspace-chrome/{name}.svg"), tint);
         let said = |text: String| div().min_w_0().truncate().text_color(color("foreground")).child(text);
         if let Some(failed) = &self.not_attached {
             let danger = if crate::settings::theme().contains_key("error") { "error" } else { "blocked" };
-            let button = |id: &'static str, name: &str, label: &'static str| {
-                div().id(id).flex().flex_none().items_center().gap(z(4.0)).px(z(8.0)).h(z(24.0)).rounded_full()
-                    .bg(color("raised")).text_color(color("foreground")).font_weight(FontWeight::SEMIBOLD)
-                    .cursor_pointer().hover(|d| d.bg(color("hover")))
-                    .child(icon(name, "foreground")).child(label)
-            };
+            // The terminal keeps the keyboard: Tab is its program's.
+            let button = |id: &'static str, name: &str, label: &'static str| crate::ui::pill(id, name, label).small().passive();
             return Some(pane_strip::bar()
                 .debug_selector(|| "not-attached".to_owned())
                 .child(icon("alert-circle-filled", danger))
@@ -1031,12 +1031,12 @@ impl TerminalView {
                 })))
                 .into_any_element());
         }
-        let (name, tint, text) = match (self.sending.last(), self.attached) {
-            (Some((_, label)), _) => ("spinner", "working", label.clone()),
-            (None, Some(_)) => ("circle-check-filled", "done", "Attached".to_owned()),
+        let (glyph, text) = match (self.sending.last(), self.attached) {
+            (Some((_, label)), _) => (crate::ui::spinning(icon("spinner", "working")), label.clone()),
+            (None, Some(_)) => (icon("circle-check-filled", "done"), "Attached".to_owned()),
             (None, None) => return None,
         };
-        Some(pane_strip::bar().debug_selector(|| "attaching".to_owned()).child(icon(name, tint)).child(said(text)).into_any_element())
+        Some(pane_strip::bar().debug_selector(|| "attaching".to_owned()).child(glyph).child(said(text)).into_any_element())
     }
 
     /// How far the screen moves up so a line `need` tall under it covers no
@@ -3483,7 +3483,10 @@ impl Render for TerminalView {
         };
         let address = self.address.clone();
         let strips: Vec<AnyElement> = [self.line.as_ref().map(pane_strip::render), self.upload_line(cx)].into_iter().flatten().collect();
-        let shift = if strips.is_empty() { px(0.0) } else { self.covered(pane_strip::height() * strips.len() as f32, cell) };
+        let under = pane_strip::height() * strips.len() as f32;
+        let note = self.note.as_ref().map(|note| pane_note::render(note, under, cx.listener(|_, _, _, cx| cx.emit(TerminalEvent::NotePressed))));
+        let need = under + crate::settings::z(if note.is_some() { pane_note::ROOM } else { 0.0 });
+        let shift = if need == px(0.0) { px(0.0) } else { self.covered(need, cell) };
 
         div()
             .id(SharedString::from(format!("term-{}", self.address)))
@@ -3858,6 +3861,7 @@ impl Render for TerminalView {
                     .bg(hsla(vt::theme().bg))
                     .children(strips))
             })
+            .children(note)
     }
 }
 

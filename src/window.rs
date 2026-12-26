@@ -16,6 +16,7 @@ mod titlebar;
 use crate::layout::{Axis, Background as Paint, Content, Divider, Fit, HeaderContent, Kind, Line, Node, PaneFrame, Size as Span};
 use crate::model::{self, Tab, Model};
 use crate::pane_strip;
+use crate::ui;
 use crate::mods::{self, Found, Instance, Request};
 use crate::settings;
 use crate::layout_sync;
@@ -416,6 +417,10 @@ struct Overlay {
     modal: bool,
     /// `frame: "none"`: no border, corners, shadow or background; the mod draws its own.
     bare: bool,
+    /// Another corner than its kind's, px at zoom 1.
+    radius: Option<f32>,
+    /// The window behind it is dimmed: a dialog's always, unless it says otherwise.
+    dim: bool,
     /// A window: where its top left is (None: centered) and its name (`key`).
     place: Option<Point<Pixels>>,
     key: Option<String>,
@@ -596,6 +601,8 @@ pub struct AppWindow {
     changing_terminals: HashSet<String>,
     /// Machines that can't be reached, and since when.
     away: HashMap<String, (pane_strip::AwayState, u64)>,
+    /// What mods left over panes.
+    notes: crate::pane_note::Notes,
     /// Closed terminals stay excluded until kill completes and a listing drops them.
     closing_terminals: HashMap<String, bool>,
     pending_terminals: std::collections::BTreeMap<String, PendingTerminalChange>,
@@ -719,6 +726,7 @@ impl AppWindow {
             navigation_revision: 0,
             checking_closed: false,
             away: HashMap::new(),
+            notes: Default::default(),
             checking_adoptions: HashSet::new(),
             documents_watching: false,
             draining: false,
@@ -1880,6 +1888,10 @@ impl AppWindow {
                     this.open_menu("pane", json!({ "pane": block.trim_end_matches(SWAP), "terminal": addr }), Some(*at), window, cx)
                 }
                 TerminalEvent::Notice { title, body } => this.error_notice(title, body, window, cx),
+                TerminalEvent::NotePressed => {
+                    this.notes.press(&addr);
+                    this.tell_note(&addr, cx);
+                }
             });
             let focus = view.read(cx).focus_handle().clone();
             if let Some(previous) = self.terms.insert(id, Term { view, address, focus, _sub: sub }) {
@@ -2587,16 +2599,23 @@ impl AppWindow {
         let cwd = self.cwds.get(addr).map(std::path::PathBuf::from);
         let record = self.live.get(addr);
         let to_program = record.and_then(|r| r.pointer("/labels/herdr.right-click")).and_then(Value::as_str) == Some("program");
-        let line = self.pane_line(addr);
+        let (line, note) = (self.pane_line(addr), self.notes.of(addr).cloned());
         view.update(cx, |v, cx| {
-            if v.line != line {
-                v.line = line;
+            if v.line != line || v.note != note {
+                (v.line, v.note) = (line, note);
                 cx.notify();
             }
             v.cwd = cwd;
             v.link_handlers = self.link_handlers.clone();
             v.right_click_to_program = to_program;
         });
+    }
+
+    /// Shows a terminal's note, or that it is gone, wherever the terminal is on screen.
+    fn tell_note(&self, addr: &str, cx: &mut Context<Self>) {
+        for t in self.terms.values().filter(|t| t.address == addr) {
+            self.tell_term(&t.view, addr, cx);
+        }
     }
 
     /// The line under a terminal: that its machine is away, else how to answer
@@ -2706,6 +2725,8 @@ impl AppWindow {
             self.withdraw_alert(&addr, window, cx);
         }
         self.track_folders(cx);
+        let away = &self.away;
+        self.notes.settle(&self.live, |addr| addr.split_once('/').is_some_and(|(machine, _)| away.contains_key(machine)));
         for t in self.terms.values() {
             if self.live.get(&t.address).is_some_and(|r| r["pid"].as_u64().is_some()) {
                 t.view.update(cx, |v, cx| v.reattach_if_needed(self.core.clone(), cx));
@@ -4326,7 +4347,7 @@ impl AppWindow {
                 if self.overlays.iter().any(|o| o.id == "palette") {
                     self.close_overlay("palette", window, cx);
                 } else {
-                    let spec = json!({ "mod": "frame-palette", "kind": "popup", "at": "top", "offset": 60, "width": 620, "height": 0.85 });
+                    let spec = json!({ "mod": "frame-palette", "kind": "popup", "at": "top", "offset": 60, "width": 620, "height": 0.85, "radius": 24, "dim": true });
                     self.open_overlay("palette".into(), spec, window, cx);
                 }
                 return;
@@ -4723,6 +4744,8 @@ impl AppWindow {
             fit,
             modal: spec.get("modal").and_then(Value::as_bool).unwrap_or(false),
             bare: spec.get("frame").and_then(Value::as_str) == Some("none"),
+            radius: spec.get("radius").and_then(Value::as_f64).map(|v| (v as f32).clamp(0.0, 64.0)),
+            dim: spec.get("dim").and_then(Value::as_bool).unwrap_or(kind == OverlayKind::Dialog),
             place,
             key: key.clone(),
             frame: spec.get("mod").and_then(Value::as_str).is_some_and(|m| m.starts_with("frame-")),
@@ -4852,6 +4875,40 @@ impl AppWindow {
             Request::SetBadge(text) => crate::badge::set(text.as_deref()),
             Request::SystemNotify(notification) => cx.show_system_notification(notification),
             Request::WithdrawSystemNotification(tag) => cx.dismiss_system_notification(&tag).detach(),
+            Request::PaneNote { terminal, note, pressed } => {
+                match note {
+                    // Nothing to be over: the caller hears that it went.
+                    Some(_) if !self.live.contains_key(&terminal) => {}
+                    Some((note, stays)) => {
+                        let id = self.notes.leave(&terminal, note, self.live.get(&terminal), pressed);
+                        if self.notes.counts(&terminal, id) {
+                            let terminal = terminal.clone();
+                            cx.spawn(async move |this, cx| loop {
+                                cx.background_executor().timer(Duration::from_secs(1)).await;
+                                let up = this.update(cx, |this, cx| {
+                                    for t in this.terms.values().filter(|t| t.address == terminal) {
+                                        t.view.update(cx, |_, cx| cx.notify());
+                                    }
+                                    this.notes.counts(&terminal, id)
+                                });
+                                if !matches!(up, Ok(true)) { break; }
+                            })
+                            .detach();
+                        }
+                        let terminal = terminal.clone();
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(stays).await;
+                            let _ = this.update(cx, |this, cx| {
+                                this.notes.expire(&terminal, id);
+                                this.tell_note(&terminal, cx);
+                            });
+                        })
+                        .detach();
+                    }
+                    None => self.notes.take_down(&terminal),
+                }
+                self.tell_note(&terminal, cx);
+            }
             Request::Refresh => self.refresh_mods(cx),
             Request::Changed => self.refresh_snapshot_mods(cx),
             Request::Control { cmd, reply } => {
@@ -5801,7 +5858,7 @@ impl AppWindow {
         let mut windows = Vec::new();
         let mut overlays = Vec::new();
         let mut toasts = Vec::new();
-        let inset = settings::z(16.0);
+        let inset = settings::z(ui::EDGE);
         let gap = settings::z(8.0);
         for o in &self.overlays {
             let id = o.id.clone();
@@ -5821,7 +5878,15 @@ impl AppWindow {
                 .when(o.layout.is_none() && o.kind.modal_keys(), |d| d.key_context("Overlay"))
                 .when(sized(o.size.width), |d| d.w(w))
                 .when(sized(o.size.height), |d| if o.fit { d.max_h(h) } else { d.h(h) })
-                .when(!o.bare, |d| d.bg(c("popover")).border_1().border_color(c("border")).rounded(settings::z(8.0)).shadow_lg())
+                .when(!o.bare, |d| {
+                    let over = match o.kind {
+                        OverlayKind::Popup => ui::Over::Menu,
+                        OverlayKind::Dialog => ui::Over::Dialog,
+                        OverlayKind::Toast => ui::Over::Toast,
+                        OverlayKind::Window => ui::Over::Window,
+                    };
+                    ui::frame(d, over, None, o.radius, o.dim)
+                })
                 .overflow_hidden()
                 .when(o.kind == OverlayKind::Toast && !fit_toast, |d| d.flex_none())
                 .when(fit_toast, |d| {
@@ -5852,14 +5917,13 @@ impl AppWindow {
                     div()
                         .absolute()
                         .inset_0()
-                        .bg(hsla(0.0, 0.0, 0.0, 0.35))
                         .occlude()
                         .flex()
                         .items_center()
                         .justify_center()
                         .when(!o.modal, |d| d.on_mouse_down(MouseButton::Left, cx.listener(move |this, _, w, cx| this.close_overlay(&id, w, cx))))
                         .child(body)
-                        .into_any_element(),
+                        .map(|d| if o.dim { ui::dimmed(d, &o.id) } else { d.into_any_element() }),
                 ),
                 OverlayKind::Popup => {
                     let at = match o.top {
@@ -5877,7 +5941,7 @@ impl AppWindow {
                                 move |this, _, w, cx| this.close_overlay(&id, w, cx)
                             }))
                             .child(position_popup(at, body))
-                            .into_any_element(),
+                            .map(|d| if o.dim { ui::dimmed(d, &o.id) } else { d.into_any_element() }),
                     );
                 }
                 OverlayKind::Toast => {

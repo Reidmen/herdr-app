@@ -24,6 +24,7 @@ mod macos;
 #[cfg(target_os = "macos")]
 mod macos_check;
 mod mods;
+mod pane_note;
 mod pane_strip;
 mod mod_files;
 mod process_cwd;
@@ -37,6 +38,7 @@ mod sprites;
 mod telemetry;
 mod feedback;
 mod terminal;
+mod ui;
 mod update;
 mod update_notes;
 mod vt;

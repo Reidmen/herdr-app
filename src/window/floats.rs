@@ -11,7 +11,7 @@ use super::*;
 use crate::layout::{Align, Edge, Float, snap};
 
 /// Space between a floating block and its node's edge, in px at zoom 1.
-const MARGIN: f32 = 12.0;
+const MARGIN: f32 = ui::EDGE;
 /// How far the pointer moves before a press becomes a drag.
 const DRAG_START: f32 = 4.0;
 const SNAP_MS: f32 = 360.0;
@@ -197,11 +197,7 @@ impl AppWindow {
             .relative()
             .when(!empty, |b| {
                 b.py(pad)
-                    .bg(c("popover"))
-                    .border_1()
-                    .border_color(c(if drag.is_some() { "accent" } else { "border" }))
-                    .rounded(settings::z(12.0))
-                    .shadow_lg()
+                    .map(|b| ui::frame(b, ui::Over::Float, drag.is_some().then_some("accent"), None, false))
             })
             .when_some(cut.zip(natural), |b, (c, n)| {
                 b.w(c.width + border * 2.0).h(n.height + pad * 2.0 + border * 2.0).overflow_hidden()

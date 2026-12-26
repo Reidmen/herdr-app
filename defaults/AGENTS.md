@@ -204,7 +204,7 @@ in. Right-click an agent row for Pin, Mark read and, while it works, Send
 Esc; the row then says Esc sent, Still working or Stopped. Every shipped
 mod that shows a state reads it from `reason.js`, the other layouts' too.
 A changed state, a shelf's rows, a toast and the close question move into
-place once (`motion.js`: opacity, left and top only). The app's badge
+place once (`motion.js`: opacity, left and top, and a new glyph grows in). The app's badge
 (macOS) counts the rows that ask or failed, set by `sheet-tabs`, also while
 the sidebar is hidden.
 `sheet-tabs` shows tabs, opens the new-tab menu and remembers the Files or
@@ -214,8 +214,8 @@ status row; each pane header ends in a More button that opens the pane menu
 (`terminal_menu`: rename, split, zoom, close), where a row that would end a
 working or asking agent says so ("Close pane, ends Codex"). While an agent
 works and its machine can be reached, the menu also has Send Esc: it sends
-that one key, and the header then says Stopped, or Still working with a Send
-Esc again button. It never sends on its own, says nothing about a later turn,
+that one key, and a note over the bottom of the pane (`paneNote()`) shows the
+turn's time, then Still working, each with Send Esc to press again. It never sends on its own, says nothing about a later turn,
 and gives way to Offline and to a state that needs you. The agent count sits in the Agents heading (with how many need
 you when agents are grouped by space), and pane headers
 show their folder's git branch.
@@ -535,7 +535,14 @@ layout's look and a block can differ:
   `"theme": { "light": "chalk", "dark": "onyx" }` follows the appearance.
   They also name `ask` (an agent has a question) and `error`; a mod reads
   them as `t.ask ?? t.blocked` and `t.error ?? t.blocked`, because the other
-  themes don't. The original unedited Atom One Dark and Win98 theme files
+  themes don't. They name a few parts more finely, and any theme or `colors`
+  may: `hairline` (the line at the sidebar's edge and between split panes; else
+  `border`), `control` and `control_hover` (a neutral button; else `raised`),
+  `disabled` (a control that is off; else `dim`), `ring` (the keyboard's
+  focus), `error_surface` (behind a button that ends something; else `error`
+  or `blocked` at 16%), `float` and `float_border` (what lies over everything,
+  such as a toast; else `popover` and `border`). `theme()` always has these,
+  filled in as said. The original unedited Atom One Dark and Win98 theme files
   are upgraded to readable terminal colors; edited theme files are kept.
   A theme named like a layout (`themes/win98.json`) is
   that layout's own: Settings offers it only there.
@@ -574,6 +581,9 @@ layout's look and a block can differ:
   with a slim thumb and track. Drag the thumb or click the track to jump there.
   With little or no terminal padding, the hit lane overlays the last 8px;
   terminal columns do not change. Hidden in alternate-screen programs.
+- `pane_line`: how the line under a pane (how to answer an agent, or that a
+  machine is away) is drawn: `"card"` (default) or `"flat"`, larger and from
+  where the terminal's text starts. Main's Flat style sets it.
 - `terminal_opacity` (0..1): below 1, the background behind a terminal
   (a pane frame's, the layout's gradient) shows through its text.
 - Switching layouts switches the look. The theme menu changes the shown
@@ -662,7 +672,7 @@ The tab block says how each pane of the shown tab is wrapped:
 ```
 
 A floating block sits over its node, `edge` (`top`, `right`, `bottom`,
-`left`) and `align` along it (`start`, `center`, `end`), 12 px in. It sizes
+`left`) and `align` along it (`start`, `center`, `end`), 16 px in. It sizes
 to its content (render nothing to hide it). People drag it anywhere; on
 release it springs to the nearest edge and third, and Herdr saves the new
 spot. Clicks and hovers on it never reach what's underneath.
@@ -1409,8 +1419,14 @@ Rules:
   each string in turn as the element's text), `svg(arc).spin(900)` (turns
   an icon once every 900 ms: a ring spinner, e.g.
   `mods/workspace-chrome/spinner.svg`), or `.loop("opacity", { from:
+- A control people reach with the keyboard shows it with
+  `.focus_ring(t.ring)`: 2 px, 2 outside the edge (`.focus_ring(t.ring, -3)`:
+  inside a row), not drawn after a click. On a plain element add
+  `.tab_index(0)`; Enter and Space then press its `on_click`.
   0.4, to: 1, period: 1200 })` (also width, height, left, top), and
-  `.transition(...)` for changes. These animations run without your script
+  `.transition(...)` for changes: `opacity` and `background` also move a
+  `hover` or `active` look, and an `svg`'s `.scale(0.6)` and `.rotate(90)`
+  move too. These animations run without your script
   and stop when hidden. An SVG spin or an opacity loop on a plain SVG can
   reuse the window's rendered scene. Other loops and active transitions can
   rebuild the native view every frame, so keep those animated views small.
@@ -1523,8 +1539,9 @@ All of it is in `herdr.d.ts`. In short:
   (sidebars, bars), surface, popover, raised, hover, selected, border,
   input (a stronger border), foreground, muted, dim, accent,
   accent_foreground, solid and solid_foreground (a primary button),
-  selection, working, blocked, done, idle, unknown, ansi0..15; light and
-  dark themes name the same ones), `settings()` (with `dark`: the
+  selection, working, blocked, done, idle, unknown, ansi0..15, and the finer
+  hairline, control, control_hover, disabled, ring, error_surface, float,
+  float_border; light and dark themes name the same ones), `settings()` (with `dark`: the
   appearance now), `keys()`, `commands()` (every app
   command, its arguments and what it does), `layouts()` (the layout names).
   `focused().agent` is the agent an agent block shows.
@@ -1551,6 +1568,9 @@ All of it is in `herdr.d.ts`. In short:
   under dialogs; a press the mod doesn't stop drags it (stop it on your
   controls, like a title bar's buttons), it stays where dropped, and the one
   pressed last is on top. Sized by content unless `width`/`height`; at `at`
+  `paneNote(terminal, { text, icon, action: { icon, label } })` leaves a small
+  note over the bottom of a terminal's pane and resolves `"pressed"` or
+  `"gone"`; it goes when the terminal's state changes.
   or centered. `key: "name"` remembers its spot (opening that key again
   replaces it); `keep: true` with a key reopens it on the next start. A
   layout switch closes windows; kept ones come back with their layout.

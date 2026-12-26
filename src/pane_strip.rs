@@ -3,12 +3,30 @@
 //! anything, and names only keys that go to the program exactly as written.
 
 use crate::model::Kind;
-use crate::settings::{color, z};
+use crate::settings::{self, color, z};
+use crate::ui;
 use gpui::prelude::*;
-use gpui::{AnyElement, FontWeight, MouseButton, Pixels, div, svg};
+use gpui::{AnyElement, FontWeight, MouseButton, Pixels, Svg, div, svg};
 
-/// The line's height as designed, at zoom 1.
-const HEIGHT: f32 = 32.0;
+/// The line's measures as designed, at zoom 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Measures {
+    height: f32,
+    /// Above and below the words.
+    pad: [f32; 2],
+    /// From the pane's right edge.
+    right: f32,
+    gap: f32,
+    text: f32,
+    glyph: f32,
+}
+
+const CARD: Measures = Measures { height: 32.0, pad: [0.0, 0.0], right: 12.0, gap: 6.0, text: 12.0, glyph: 14.0 };
+const FLAT: Measures = Measures { height: 40.0, pad: [8.0, 14.0], right: 16.0, gap: 4.0, text: 13.0, glyph: 16.0 };
+
+fn measures() -> Measures {
+    if ui::flat() { FLAT } else { CARD }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Line {
@@ -49,7 +67,16 @@ impl AwayState {
         match self {
             AwayState::Offline => "mods/workspace-chrome/wifi-off.svg",
             AwayState::Reconnecting => "mods/workspace-chrome/refresh-cw.svg",
-            AwayState::KeyRefused => "mods/workspace-chrome/lock.svg",
+            AwayState::KeyRefused => "mods/workspace-chrome/key-filled.svg",
+        }
+    }
+
+    /// The glyph's color: a refused key asks for the person, the others are only away.
+    fn tint(self) -> &'static str {
+        match self {
+            AwayState::KeyRefused if settings::theme().contains_key("ask") => "ask",
+            AwayState::KeyRefused => "blocked",
+            AwayState::Offline | AwayState::Reconnecting => "muted",
         }
     }
 }
@@ -98,19 +125,28 @@ pub fn clock(ms: u64) -> String {
 }
 
 pub fn height() -> Pixels {
-    z(HEIGHT)
+    z(measures().height)
+}
+
+/// A state's glyph in a line.
+pub fn glyph(path: impl Into<gpui::SharedString>, tint: &str) -> Svg {
+    svg().path(path).flex_none().size(z(measures().glyph)).text_color(color(tint))
 }
 
 pub fn render(line: &Line) -> AnyElement {
-    let icon = match line {
-        Line::Away { state, .. } => Some(state.icon()),
+    let glyph = match line {
+        Line::Away { state, .. } => {
+            let glyph = glyph(state.icon(), state.tint());
+            Some(if *state == AwayState::Reconnecting { ui::spinning(glyph) } else { glyph })
+        }
         Line::Asking(_) => None,
     };
     bar()
         .debug_selector(|| "pane-line".to_owned())
-        .when_some(icon, |d, path| d.child(svg().path(path).flex_none().size(z(14.0)).text_color(color("muted"))))
+        .children(glyph.map(|glyph| glyph.mr(z(if ui::flat() { 3.0 } else { 0.0 }))))
         .children(parts(line).into_iter().map(|part| match part {
             Part::Text(text) => div().min_w_0().truncate().child(text).into_any_element(),
+            Part::Key(key) if ui::flat() => ui::keycap(key).into_any_element(),
             Part::Key(key) => div()
                 .flex_none()
                 .px(z(6.0))
@@ -130,17 +166,23 @@ pub fn render(line: &Line) -> AnyElement {
 /// The row both this line and an upload's state are written in. A click on it
 /// is not a click in the terminal.
 pub fn bar() -> gpui::Div {
+    let m = measures();
+    // In the flat style it starts where the terminal's text does.
+    let left = if ui::flat() { settings::get().terminal_padding[0] } else { 12.0 };
     div()
         .flex()
         .flex_none()
         .items_center()
-        .gap(z(6.0))
+        .gap(z(m.gap))
         .h(height())
         .w_full()
-        .px(z(12.0))
+        .pl(z(left))
+        .pr(z(m.right))
+        .pt(z(m.pad[0]))
+        .pb(z(m.pad[1]))
         .overflow_hidden()
         .whitespace_nowrap()
-        .text_size(z(12.0))
+        .text_size(z(m.text))
         .text_color(color("muted"))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
@@ -148,6 +190,15 @@ pub fn bar() -> gpui::Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The guide's line (`.fx2-type`): 13 in 40, a key cap of 21, state glyphs 16. Card keeps its own.
+    #[test]
+    fn the_flat_line_has_the_guides_measures_and_a_refused_key_asks() {
+        assert_eq!(FLAT, Measures { height: 40.0, pad: [8.0, 14.0], right: 16.0, gap: 4.0, text: 13.0, glyph: 16.0 });
+        assert_eq!((CARD.height, CARD.text, CARD.glyph), (32.0, 12.0, 14.0));
+        assert!(AwayState::KeyRefused.icon().ends_with("/key-filled.svg"));
+        assert_eq!((AwayState::KeyRefused.tint(), AwayState::Offline.tint()), ("blocked", "muted"));
+    }
 
     fn read(line: &Line) -> String {
         parts(line).iter().map(|p| match p {

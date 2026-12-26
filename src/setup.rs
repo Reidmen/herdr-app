@@ -246,29 +246,10 @@ fn choose_core(bin: PathBuf) -> Result<(PathBuf, Option<String>), String> {
     Ok((bin, warning))
 }
 
-/// The mods' pill, drawn natively: an icon then a verb, 32 high.
-fn button(id: &'static str, icon: &'static str, label: &'static str, primary: bool) -> Stateful<Div> {
-    let (fill, ink) = if primary { (c("solid"), c("solid_foreground")) } else { (c("raised"), c("foreground")) };
-    div()
-        .id(id)
-        .debug_selector(move || id.to_owned())
-        .flex()
-        .flex_none()
-        .items_center()
-        .h(px(32.0))
-        .pl(px(14.0))
-        .pr(px(18.0))
-        .gap(px(8.0))
-        .rounded(px(16.0))
-        .bg(fill)
-        .text_color(ink)
-        .text_size(px(13.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .cursor_pointer()
-        .hover(|s| s.opacity(0.88))
-        .active(|s| s.opacity(0.7))
-        .child(svg().path(format!("mods/workspace-chrome/{icon}.svg")).flex_none().size(px(16.0)).text_color(ink))
-        .child(label)
+/// An action of these screens, which aren't zoomed.
+fn button(id: &'static str, icon: &'static str, label: &'static str, primary: bool) -> crate::ui::Pill {
+    let pill = crate::ui::pill(id, icon, label).unzoomed();
+    if primary { pill.main() } else { pill }
 }
 
 /// A picture of one step and its two words.
@@ -327,14 +308,14 @@ impl Render for Setup {
             Need::Install => div()
                 .flex()
                 .gap(px(10.0))
-                .child(button("install", "download", "Install it for me", true).when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.install(w, cx)))))
-                .child(button("choose", "check", "I have it…", false).when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.choose(w, cx)))))
-                .when(wsl, |d| d.child(button("use-windows", "arrow-right", "Continue without WSL", false).when(!busy, |d| d.on_click(cx.listener(|this, _, _, cx| this.use_windows(cx)))))),
+                .child(button("install", "download", "Install it for me", true).off(busy).on_click(cx.listener(|this, _, w, cx| this.install(w, cx))))
+                .child(button("choose", "check", "I have it…", false).off(busy).on_click(cx.listener(|this, _, w, cx| this.choose(w, cx))))
+                .when(wsl, |d| d.child(button("use-windows", "arrow-right", "Continue without WSL", false).off(busy).on_click(cx.listener(|this, _, _, cx| this.use_windows(cx))))),
             Need::Connect(_) => div()
                 .flex()
                 .gap(px(10.0))
-                .child(button("retry", "refresh-cw", "Retry", true).when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.start(w, cx)))))
-                .when(wsl, |d| d.child(button("use-windows", "arrow-right", "Continue without WSL", false).when(!busy, |d| d.on_click(cx.listener(|this, _, _, cx| this.use_windows(cx)))))),
+                .child(button("retry", "refresh-cw", "Retry", true).off(busy).on_click(cx.listener(|this, _, w, cx| this.start(w, cx))))
+                .when(wsl, |d| d.child(button("use-windows", "arrow-right", "Continue without WSL", false).off(busy).on_click(cx.listener(|this, _, _, cx| this.use_windows(cx))))),
             Need::Fix(Mismatch::Newer { .. }) => div()
                 .flex()
                 .gap(px(10.0))
@@ -343,8 +324,8 @@ impl Render for Setup {
             Need::Fix(_) => div()
                 .flex()
                 .gap(px(10.0))
-                .child(button("update", "download", "Update herdr-core", true).when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.update(w, cx)))))
-                .when(wsl, |d| d.child(button("use-windows", "arrow-right", "Continue without WSL", false).when(!busy, |d| d.on_click(cx.listener(|this, _, _, cx| this.use_windows(cx)))))),
+                .child(button("update", "download", "Update herdr-core", true).off(busy).on_click(cx.listener(|this, _, w, cx| this.update(w, cx))))
+                .when(wsl, |d| d.child(button("use-windows", "arrow-right", "Continue without WSL", false).off(busy).on_click(cx.listener(|this, _, _, cx| this.use_windows(cx))))),
         };
         let first_run = matches!(self.need, Need::Install);
         let header = if first_run {

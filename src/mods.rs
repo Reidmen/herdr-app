@@ -560,6 +560,9 @@ pub enum Request {
     Refresh,
     /// Copies whose reads changed re-render (`snapshot_changed`).
     Changed,
+    /// A note over the bottom of a terminal's pane (None: take it down), how
+    /// long it may stay, and where a press on its action goes (pane_note.rs).
+    PaneNote { terminal: String, note: Option<(crate::pane_note::Note, Duration)>, pressed: async_channel::Sender<()> },
     /// From `herdr-app do` / `herdr-app status` (control.rs); answer on `reply`.
     Control { cmd: Value, reply: std::sync::mpsc::Sender<Value> },
 }
@@ -1672,6 +1675,19 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                     None => watch.await,
                 };
                 result.map(|v| to_host(&json!(v))).map_err(HostError::new)
+            })
+        })
+        .async_function("paneNote", |a| {
+            let terminal = a.string(0)?.to_owned();
+            let note = match a.get(1).map(from_host).filter(|v| !v.is_null()) {
+                Some(note) => Some(crate::pane_note::Note::parse(&note).map_err(HostError::new)?),
+                None => None,
+            };
+            let (pressed, answer) = async_channel::bounded(1);
+            request(Request::PaneNote { terminal, note, pressed });
+            Ok(async move {
+                let word = if answer.recv().await.is_ok() { "pressed" } else { "gone" };
+                Ok(HostValue::Str(word.into()))
             })
         })
         .async_function("nextCommand", move |_| {
