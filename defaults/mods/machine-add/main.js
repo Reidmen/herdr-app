@@ -104,7 +104,7 @@ export function surfaces(t) {
   const foreground = readable(t.foreground);
   const muted = readable(t.muted);
   const dim = readable(tint(dark ? 0.55 : 0.61));
-  const danger = readable(t.blocked);
+  const danger = readable(t.error ?? t.blocked);
   const control = tint(dark ? 0.11 : 0.055);
   const controlHover = tint(dark ? 0.17 : 0.095);
   return { canvas, card, control, controlHover, foreground, muted, dim, danger };

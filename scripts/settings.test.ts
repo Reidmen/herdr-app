@@ -174,6 +174,20 @@ test.each([
   }
 });
 
+test.each(["onyx", "chalk"])("%s draws danger in its error red, not in the amber of a permission", async (name) => {
+  const file = await Bun.file(new URL(`../defaults/themes/${name}.json`, import.meta.url)).json();
+  const theme = { background: file.background, ...file.colors };
+  const settingsColors = palette(theme);
+  expect(settingsColors.danger).toBe(theme.error);
+  expect(surfaces(theme).danger).toBe(theme.error);
+  expect(settingsColors.dangerWash).toBe(`${theme.error}16`);
+  for (const surface of [settingsColors.canvas, settingsColors.card]) {
+    for (const text of [settingsColors.foreground, settingsColors.muted, settingsColors.dim, settingsColors.danger]) {
+      expect(contrastRatio(text, surface)).toBeGreaterThanOrEqual(4.5);
+    }
+  }
+});
+
 function settled(invoke: (cx: unknown) => void) {
   return new Promise<void>((done) => {
     invoke({ spawn: (task: (cx: unknown) => Promise<void>) => task({ notify: done }) });

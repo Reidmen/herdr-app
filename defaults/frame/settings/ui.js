@@ -57,7 +57,9 @@ export function palette(t) {
   const foreground = readable(t.foreground);
   const muted = readable(t.muted);
   const dim = readable(tint(dark ? 0.55 : 0.61));
-  const danger = readable(t.blocked);
+  // Red for danger; amber stays for what waits on the person.
+  const red = t.error ?? t.blocked;
+  const danger = readable(red);
   const control = tint(dark ? 0.11 : 0.055);
   const controlHover = tint(dark ? 0.17 : 0.095);
   const rail = dark ? mix(base, "#000000", 0.18) : mix(tint(0.045), "#b8ad9b", 0.04);
@@ -70,7 +72,8 @@ export function palette(t) {
     navHover: tint(dark ? 0.065 : 0.08),
     switchOff: tint(dark ? 0.2 : 0.32),
     switchOffHover: tint(dark ? 0.25 : 0.37),
-    dangerFill: mix(t.blocked, "#000000", 0.38),
+    dangerFill: mix(red, "#000000", 0.38),
+    dangerWash: red + "16",
   };
 }
 
@@ -148,7 +151,7 @@ export const ui = {
       .when(kind === "secondary", el => el.border_1().border_color(t.border).bg(t.control).text_color(t.foreground))
       .when(Boolean(onClick), el => el.role("button").cursor_pointer()
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .hover(s => primary || confirm ? s.opacity(0.88) : s.bg(danger ? t.blocked + "16" : t.controlHover))
+        .hover(s => primary || confirm ? s.opacity(0.88) : s.bg(danger ? t.dangerWash : t.controlHover))
         .on_click(onClick))
       .when(!onClick, el => el.opacity(0.6))
       .child(label);
