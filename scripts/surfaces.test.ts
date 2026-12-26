@@ -140,7 +140,7 @@ test("Herdr 98 names a failure as one, in words and in its badge", () => {
 });
 
 test("the picker's Needs you filter holds requests only; a failed agent leads All under Error", () => {
-  const listRows = load("picker", "list.js", {}, "listRows");
+  const listRows = load("picker", "list.js", {}, "listRows", ["defaults/mods/picker/name.js"]);
   const draw = (state: string, filter: string) => {
     const w = world({ state });
     return listRows({ spaces: [w.space], panes: w.globals.panes(), agents: w.globals.agents(), terminals: w.globals.terminals(), slots: [], links: null, filter, now: Date.now() })

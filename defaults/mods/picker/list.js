@@ -1,6 +1,7 @@
 // What the picker lists: every terminal of every tab, the helpers under the
 // agent that started them, those that call the person first, then by recency.
 import { STATES, asks, calls, descendants, families, family, placeOf, reader } from "./reason.js";
+import { telling } from "./name.js";
 
 export const FILTERS = [
   ["all", "All", null],
@@ -8,17 +9,6 @@ export const FILTERS = [
   ["working", "Working", "mods/workspace-chrome/spinner.svg"],
   ["shells", "Shells", "icons/shell.svg"],
 ];
-
-// An agent's title without the status mark programs put before it.
-const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
-
-// What the agent says it is doing, when that says more than its name.
-function telling(t) {
-  const live = clean(t.title);
-  const path = /^[~/]|^[A-Za-z]:\\/.test((t.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
-  return live && !path && !live.includes("@") && live !== (t.terminal ?? t.address)
-    && live !== t.program?.name && live.toLowerCase() !== t.program?.key ? live : "";
-}
 
 const nameOf = (pane, tab) => pane.name || (pane.program?.agent ? telling(pane) : "")
   || (tab.named === false ? pane.program?.name || tab.name : tab.name);

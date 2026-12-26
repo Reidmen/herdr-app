@@ -6,7 +6,8 @@ import ts from "typescript";
 
 const root = join(import.meta.dir, "..");
 const read = (path: string) => readFileSync(join(root, path), "utf8");
-const MODS = ["machine-add", "confirm", "prompt", "changes", "toast", "peek", "picker"];
+// Every mod that carries button.js (scripts/copies.test.ts keeps the copies identical).
+const MODS = [...new Bun.Glob("*/button.js").scanSync(join(root, "defaults/mods"))].map((path) => path.split("/")[0]).sort();
 // The app's own screens carry the same pill (scripts/settings.test.ts checks their actions).
 const FRAME = ["settings", "welcome", "feedback", "whatsnew"];
 const copy = (mod: string) => `defaults/mods/${mod}/button.js`;
@@ -15,6 +16,7 @@ const sources = (mod: string) => [...new Bun.Glob("*.js").scanSync(join(root, "d
 
 test("every copy of button.js is the same file", () => {
   const first = read(copy(MODS[0]));
+  expect(MODS).toEqual(expect.arrayContaining(["changes", "confirm", "machine-add", "machine-notice", "pane", "peek", "picker", "prompt", "sheet-pane", "terminals-pane", "toast"]));
   for (const mod of MODS) expect(read(copy(mod)), mod).toBe(first);
   for (const screen of FRAME) expect(read(`defaults/frame/${screen}/button.js`), screen).toBe(first);
 });

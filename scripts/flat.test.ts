@@ -270,7 +270,9 @@ test("card: the pane header keeps the program's name", () => {
   expect(names({ title: "✳ Flaky test", style: "card" }).header).toBe("Claude Code");
 });
 
-test("the four surfaces carry the same naming rule", () => {
-  const copy = (mod: string) => readFileSync(join(import.meta.dir, "..", `defaults/mods/${mod}/name.js`), "utf8");
-  for (const mod of ["sheet-pane", "sheet-tabs", "peek"]) expect(copy(mod)).toBe(copy("sheet-side"));
+test("flat's rail is as wide from the tab bar as from the sidebar", () => {
+  for (const mod of ["sheet-side", "sheet-tabs"]) {
+    const rail = (style: string, platform = "linux") => load(strip(`defaults/mods/${mod}/sidebar.js`), "railWidth", { layoutOptions: () => ({ style }), window: () => ({ platform }) })();
+    expect([rail("flat"), rail("card"), rail("flat", "macos")], mod).toEqual([56, 44, 76]);
+  }
 });

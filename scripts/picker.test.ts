@@ -22,6 +22,8 @@ class Element {
 const source = await readFile(new URL("../defaults/mods/picker/main.js", import.meta.url), "utf8");
 const reason = (await readFile(new URL("../defaults/mods/picker/reason.js", import.meta.url), "utf8"))
   .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
+const name = (await readFile(new URL("../defaults/mods/picker/name.js", import.meta.url), "utf8"))
+  .replace(/^export /gm, "");
 const list = (await readFile(new URL("../defaults/mods/picker/list.js", import.meta.url), "utf8"))
   .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
 const element = () => new Element();
@@ -40,7 +42,7 @@ const values: Record<string, any> = {
   settings: () => ({ zoom: 1.2 }), props: () => ({}), shared: () => ({}),
   setShared() {}, closeOverlay() { closed++; }, openOverlay() {}, run(...args: unknown[]) { commands.push(args); }, hc() {},
 };
-const Picker = new Function(...Object.keys(values), reason + list + source.replace(/^import .*;\n/gm, "").replace("export default class Picker", "return class Picker"))(...Object.values(values));
+const Picker = new Function(...Object.keys(values), reason + name + list + source.replace(/^import .*;\n/gm, "").replace("export default class Picker", "return class Picker"))(...Object.values(values));
 const cx = { notify() {}, stop_propagation() {}, timer: { after() {}, every() {} }, focus_handle() {}, spawn() {} };
 function picker(machines = 12) {
   testSpaces = [];
@@ -134,6 +136,15 @@ test("picker lists the agent that asks first, then by recency, helpers under the
   view.input.handlers.submit({}, cx);
   expect(commands).toEqual([["agent.focus", { terminal: "q" }]]);
   expect(closed).toBe(1);
+});
+
+test("picker calls an agent what its row and header do", () => {
+  const view = scene();
+  // The shared rule keeps an emoji a title starts with; a status mark goes.
+  testPanes[1].title = "\u2733 Flaky test";
+  testPanes[0].title = "\u{1F680} Ship it";
+  const name = (id: string) => texts(find(view.render(), id))[0];
+  expect([name("pk-t-ask"), name("pk-t-work")]).toEqual(["Flaky test", "\u{1F680} Ship it"]);
 });
 
 test("picker chips narrow to those that need you, work or are shells, each a button", () => {

@@ -1,5 +1,5 @@
 // What a terminal is called, one rule for every surface. The sidebar, the pane
-// header, the breadcrumb and the peek carry identical copies of this file (a mod
+// header, the breadcrumb, the peek and the jump list carry identical copies of this file (a mod
 // can't import another's).
 
 // Drops the status mark programs put before a title. Stops at a bracket or
