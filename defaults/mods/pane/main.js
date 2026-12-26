@@ -10,6 +10,7 @@ import { panes, props, run, theme, home, layout, openOverlay, agents, terminals,
 import { pill } from "./button.js";
 import { NARROW, note, tick, watch } from "./esc.js";
 import { elapsed, reader, stateMark } from "./reason.js";
+import { Entrances, GLYPH } from "./motion.js";
 
 // Match the first visible tab frame, including the active child of a stack.
 function paneFrame(node) {
@@ -40,6 +41,7 @@ function folder(cwd) {
 
 export default class Pane extends View {
   init(_props, cx) {
+    this.motion = new Entrances(cx.timer);
     // A working pane counts its turn to the second.
     cx.timer.every(1000, (cx) => { if (this.counting && window()?.visible) cx.notify(); });
     tick(this, cx);
@@ -81,7 +83,11 @@ export default class Pane extends View {
     this.counting = seen.state === "working";
     if (!seen.state || seen.state === "seen" || seen.state === "idle") return null;
     const word = seen.state === "working" && seen.since ? elapsed(Date.now() - seen.since) : undefined;
-    return stateMark(t, seen.state, word ? { word } : {});
+    const mark = stateMark(t, seen.state, word ? { word } : {});
+    // A state that changed fades its new glyph and word in, where they stand.
+    const entry = this.motion?.of("state", seen.state);
+    if (!entry?.n) return mark;
+    return div().id(`turned-${terminal}-${entry.n}`).flex_none().opacity(entry.here ? 1 : 0).transition("opacity", GLYPH).child(mark);
   }
 
   render(cx) {

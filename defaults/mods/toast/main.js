@@ -7,8 +7,10 @@ import { v_flex, h_flex } from "gpui-base";
 import { props, closeOverlay, run, theme } from "herdr";
 import { pill } from "./button.js";
 import { stateMark } from "./reason.js";
+import { Entrances, TOAST } from "./motion.js";
 
-const DOT = { error: "blocked", warning: "working", success: "done", info: "accent" };
+// A failed notice is red where the theme tells it from a request.
+const DOT = { error: "error", warning: "working", success: "done", info: "accent" };
 
 // Herdr's own alerts carry a state: the agent's mark, its name, the glyph and
 // word its row shows, what it asks, and Review, which only opens the terminal.
@@ -50,7 +52,17 @@ function alert(t, p) {
 }
 
 export default class Toast extends View {
+  init(_props, cx) {
+    this.arrival = new Entrances(cx?.timer).arrive();
+  }
+
+  // It slides in from the edge once.
   render(cx) {
+    const here = this.arrival?.here ?? true;
+    return this.draw(cx).relative().left(here ? 0 : 24).opacity(here ? 1 : 0).transition("left", TOAST).transition("opacity", TOAST);
+  }
+
+  draw(cx) {
     const t = theme();
     const p = props() ?? {};
     if (p.state) return alert(t, p);
@@ -73,7 +85,7 @@ export default class Toast extends View {
         if (p.action?.name) run(p.action.name, p.action.args ?? {});
         closeOverlay(p.overlay);
       })
-      .child(p.icon ? image(p.icon).w(16).h(16).flex_none() : div().size(8).rounded(4).flex_none().bg(t[DOT[p.level] ?? "accent"]))
+      .child(p.icon ? image(p.icon).w(16).h(16).flex_none() : div().size(8).rounded(4).flex_none().bg(t[DOT[p.level] ?? "accent"] ?? t.blocked))
       .child(
         v_flex()
           .flex_1()

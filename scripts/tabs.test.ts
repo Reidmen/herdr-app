@@ -27,6 +27,9 @@ class Element {
   }
 }
 const source = await readFile(new URL("../defaults/mods/tabs/main.js", import.meta.url), "utf8");
+// The state table the mod carries beside it.
+const tableSource = (await readFile(new URL("../defaults/mods/tabs/reason.js", import.meta.url), "utf8"))
+  .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
 const element = () => new Element();
 const commands: string[] = [];
 const store: Record<string, string> = {};
@@ -34,11 +37,11 @@ const values: Record<string, unknown> = {
   View: class {}, div: element, svg: element, image: element, h_flex: element,
   ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
   spaces: () => [{ id: "s1", active: true, tabs: [{ id: "t1", name: "a" }, { id: "t2", name: "b", active: true }, { id: "t3", name: "c" }] }],
-  panes: () => [], run(command: string) { commands.push(command); }, openOverlay() {}, theme: () => ({}),
+  panes: () => [], agents: () => [], terminals: () => [], machines: () => [], run(command: string) { commands.push(command); }, openOverlay() {}, theme: () => ({}),
   window: () => null, shared: () => null, layout: () => null, settings: () => ({ zoom: 1 }),
   localStorage: { getItem: (key: string) => store[key] ?? null, setItem(key: string, value: string) { store[key] = value; } },
 };
-const Tabs = new Function(...Object.keys(values), source.replace(/^import .*;\n/gm, "").replace("export default class Tabs", "return class Tabs"))(...Object.values(values));
+const Tabs = new Function(...Object.keys(values), tableSource + source.replace(/^import .*;\n/gm, "").replace("export default class Tabs", "return class Tabs"))(...Object.values(values));
 
 let now = 1_000_000;
 function wheel() {
@@ -202,7 +205,7 @@ function sheetTabs(tabIds: string[], hidden?: string[]) {
     PathBuilder: { fill: () => path }, Background: { linear_gradient() {} },
     globalThis: { window: { paint_path: element } },
     SIDEBAR: { id: "sidebar" }, findNode: () => null, rememberWidth() {}, sidebarMode: () => "rail",
-    checking: () => false, agents: () => [], terminals: () => [], machines: () => [], setBadge() {}, shared: () => null,
+    checking: () => false, agents: () => [], terminals: () => [], machines: () => [], setBadge() {}, shared: () => null, layoutOptions: () => ({}), focused: () => null,
   };
   const SheetTabs = new Function(...Object.keys(globals), reasonSource + sheetSource.replace(/^import .*;\n/gm, "").replace("export default class Tabs", "return class Tabs"))(...Object.values(globals));
   const view = new SheetTabs();

@@ -6,7 +6,8 @@ import { join } from "node:path";
 
 const strip = (path: string) => readFileSync(join(import.meta.dir, "..", path), "utf8")
   .replace(/^import [\s\S]*?;\n/gm, "").replace(/^export /gm, "");
-const source = strip("defaults/mods/sheet-side/reason.js") + strip("defaults/mods/sheet-side/agents.js");
+const esc = strip("defaults/mods/sheet-side/esc.js");
+const source = strip("defaults/mods/sheet-side/reason.js") + esc + strip("defaults/mods/sheet-side/motion.js") + strip("defaults/mods/sheet-side/agents.js");
 
 type Node = { tag: string; args: unknown[]; nid?: string; calls: [string, any[]][]; kids: any[] };
 function el(tag: string, ...args: unknown[]): any {
@@ -34,7 +35,7 @@ const NOW = Date.now();
 const HOUR = 3600000;
 type Agent = { key: string; state: string; kind?: string; msg?: string; seen?: boolean; old?: boolean; parent?: string; pane?: boolean; pinned?: boolean; machine?: string };
 
-function scene(spec: Agent[], { style = "flat", focused = "", stored = {} as Record<string, string>, width = 268, down = [] as string[] } = {}) {
+function scene(spec: Agent[], { style = "flat", focused = "", stored = {} as Record<string, string>, width = 268, down = [] as string[], sent = {} as Record<string, number> } = {}) {
   const program = { name: "Claude Code", key: "claude", agent: true, icon: "icons/claude.svg", tint: true };
   const terminals = spec.map(a => ({
     address: a.key, parent: a.parent ?? null, state: "live", program, labels: {}, turn: a.state === "idle" && !a.seen ? 0 : 1,
@@ -54,7 +55,7 @@ function scene(spec: Agent[], { style = "flat", focused = "", stored = {} as Rec
     panes: () => agents.map(a => ({ tab: a.tab, terminal: a.address, program, title: a.title })),
     spaces: () => [{ tabs: agents.map(a => ({ id: a.tab, name: "1", named: false })) }],
     machines: () => [{ name: null, layout: "ready" }, ...down.map(name => ({ name, layout: "unavailable" }))],
-    focused: () => null, shared: () => null, layoutOptions: () => ({ style }), settings: () => ({}),
+    focused: () => null, shared: (key: string) => (key === "esc.sent" ? sent : null), layoutOptions: () => ({ style }), settings: () => ({}),
     setAgentOrder: (order: string[]) => orders.push(order), run() {}, hc() {}, window: () => ({ visible: true }),
     openOverlay: (o: unknown) => opened.push(o),
     localStorage: { getItem: (k: string) => storage.get(k) ?? null, setItem: (k: string, v: string) => storage.set(k, v) },
@@ -62,7 +63,8 @@ function scene(spec: Agent[], { style = "flat", focused = "", stored = {} as Rec
   const AgentList = new Function(...Object.keys(globals), `${source}\nreturn AgentList;`)(...Object.values(globals));
   const list = new AgentList({ timer: { every() {} } }, false);
   const draw = (rail = false) => list.rows({ selected: "sel" }, rail || width < 160);
-  const names = (rows: any[]) => rows.map(r => r.nid).filter(Boolean);
+  // A row just dropped from a shelf sits in the box that moves it.
+  const names = (rows: any[]) => rows.map(r => (r.nid?.startsWith("enter-") ? r.kids[0] : r).nid).filter(Boolean);
   return { list, draw, names, storage, orders, opened };
 }
 
@@ -174,6 +176,33 @@ test("card: errors are never under Needs you, and each row names what calls", ()
   expect(texts(rows[3])).toContain("Error");
   // Seen and idle agents still share a group.
   expect(texts(rows.at(-1))).toEqual(["Idle", "2"]);
+});
+
+test("a row says what became of the Esc its menu sent", () => {
+  for (const style of ["flat", "card"]) {
+    const row = (sentAgo: number) => {
+      const s = scene([{ key: "a", state: "working" }], { style, sent: { a: Date.now() - sentAgo }, stored: { "shelf.working": "true" } });
+      return texts(s.draw().find((r: any) => r.nid === "agent-a"));
+    };
+    expect(row(100)).toContain("Esc sent");
+    expect(row(5000)).toContain("Still working");
+    expect(row(5000)).not.toContain("40:00");
+  }
+});
+
+test("the row menu's Send Esc sends the key once and records it for the row and the header", () => {
+  const sent: unknown[] = [];
+  const stored: [string, any][] = [];
+  const code = esc + readFileSync(join(import.meta.dir, "../defaults/mods/sheet-side/menus.js"), "utf8").replace(/^import [\s\S]*?;\n/gm, "").replace(/^export /gm, "");
+  const names = {
+    agents: () => [{ address: "t1", status: "working" }], terminals: () => [], props: () => ({ overlay: "o" }), closeOverlay() {},
+    run: (...a: unknown[]) => sent.push(a), shared: () => ({}), setShared: (k: string, v: unknown) => stored.push([k, v]),
+  };
+  const Menu = new Function(...Object.keys(names), `${code}\nreturn SidebarMenu;`)(...Object.values(names));
+  const items = Menu.prototype.agentItems.call({ options: { agent: "t1" } });
+  items.find((i: any) => i.label === "Send Esc").action();
+  expect(sent).toEqual([["terminal.send_key", { keys: "escape", terminal: "t1" }]]);
+  expect(Object.keys(stored[0][1])).toEqual(["t1"]);
 });
 
 test("right-click opens the row's menu", () => {

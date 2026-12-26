@@ -170,3 +170,13 @@ test("a tab shows its most urgent news, and nothing for agents at rest", () => {
   expect(R.tabState(look, terminals, ["done", "work"])).toBe("question");
   expect(R.tabState(look, terminals, [])).toBeNull();
 });
+
+test("an agent whose record is not listed yet is read from its status, with no kind", () => {
+  const look = R.reader([{ address: "t1", status: "blocked", since: NOW }, { address: "t2", status: "done", since: NOW }], [], [], {}, NOW);
+  expect(["t1", "t2", "t3"].map(a => look(a).state)).toEqual(["needs", "done", null]);
+});
+
+test("an agent whose record has no state yet is still read from its status", () => {
+  const look = R.reader([{ address: "t1", status: "blocked", since: NOW }], [{ address: "t1", state: "live", report: { app: "pi" } }], [], {}, NOW);
+  expect(look("t1").state).toBe("needs");
+});

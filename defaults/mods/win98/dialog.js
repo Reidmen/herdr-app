@@ -19,7 +19,7 @@ import {
 } from "herdr";
 import {
   C, ASSETS, FONT, DOS, unit, root, win, bevel, button, field, well, label, plain, icon, programIcon, sfx, perform, etch,
-  scale, gradient, openDialog, dosPath, setApp,
+  scale, gradient, openDialog, dosPath, setApp, lookAgents, wordOf,
 } from "./kit.js";
 import { userName } from "./taskbar.js";
 
@@ -245,9 +245,10 @@ export default class Dialog {
   }
 
   tasks() {
+    const look = lookAgents();
     return terminals()
       .filter((t) => t.state !== "finished")
-      .map((t) => ({ address: t.address, name: t.program?.name ?? t.name ?? t.address, program: t.program, status: t.status }));
+      .map((t) => ({ address: t.address, name: t.program?.name ?? t.name ?? t.address, program: t.program, status: wordOf(look(t.address).state) }));
   }
 
   endTask() {

@@ -1,6 +1,6 @@
 // What the picker lists: every terminal of every tab, the helpers under the
 // agent that started them, those that call the person first, then by recency.
-import { STATES, calls, descendants, families, family, placeOf, reader } from "./reason.js";
+import { STATES, asks, calls, descendants, families, family, placeOf, reader } from "./reason.js";
 
 export const FILTERS = [
   ["all", "All", null],
@@ -28,7 +28,8 @@ const matches = (row, f) => !f || [row.name, row.ctx.name, row.w.name, row.progr
 
 const wanted = {
   all: () => true,
-  needs: (row, kids) => calls(row.state) || kids.some((k) => calls(k.state)),
+  // Requests only: a failed agent is not one that needs you (it still leads "All").
+  needs: (row, kids) => asks(row.state) || kids.some((k) => asks(k.state)),
   working: (row, kids) => row.state === "working" || kids.some((k) => k.state === "working"),
   shells: (row) => !row.program?.agent,
 };

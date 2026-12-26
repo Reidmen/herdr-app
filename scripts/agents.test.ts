@@ -1,13 +1,17 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 
-const source = (await readFile(new URL("../defaults/mods/agents/main.js", import.meta.url), "utf8"))
-  .replace(/^import .*;\n/gm, "").replace("export default class Agents", "class Agents");
+const strip = async (file: string) => (await readFile(new URL(`../defaults/mods/agents/${file}`, import.meta.url), "utf8"))
+  .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
+// The mod and the state table it carries.
+const source = (await strip("reason.js")) + (await strip("main.js")).replace("default class Agents", "class Agents");
 
 function harness(pins: string[], globals: Record<string, unknown> = {}) {
   const data = new Map([["pins", JSON.stringify(pins)]]);
   const writes: unknown[] = [];
   const storage = { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => data.set(k, v), removeItem: (k: string) => data.delete(k) };
+  // One computer, nothing shared, unless a test says otherwise.
+  globals = { machines: () => [], shared: () => null, ...globals };
   const Agents = new Function("View", "localStorage", "props", "run", ...Object.keys(globals), `${source}; return Agents;`)(
     class {}, storage, () => ({}), (...args: unknown[]) => writes.push(args),
     ...Object.values(globals),
@@ -273,13 +277,12 @@ test("a kept sub-agent's done doesn't pull its working parent above other workin
   expect(texts.get("sub-t3")).toBeDefined();
 });
 
-test("a kept sub-agent keeps its own done status; a pane-less one stays idle", () => {
-  const kidStatus = new Function("View", `${source}; return kidStatus;`)(class {});
-  const listed = new Map([["t3", "done"]]);
-  expect(kidStatus({ address: "t3", status: "done" }, listed)).toBe("done");
-  expect(kidStatus({ address: "t4", status: "done" }, listed)).toBe("idle");
-  expect(kidStatus({ address: "t4", status: "error" }, listed)).toBe("blocked");
-  expect(kidStatus({ address: "t4", status: "working" }, listed)).toBe("working");
+test("a kept sub-agent keeps its own done; a pane-less one stays idle", () => {
+  const kidState = new Function("View", `${source}; return kidState;`)(class {});
+  expect(kidState("done", true)).toBe("done");
+  expect(kidState("done", false)).toBe("idle");
+  expect(kidState("error", false)).toBe("error");
+  expect(kidState("working", false)).toBe("working");
 });
 
 for (const width of [268, 44]) test(`the focused agent's row is marked as selected ${width < 160 ? "in the rail" : "in the wide list"}`, () => {

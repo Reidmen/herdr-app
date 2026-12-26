@@ -50,7 +50,7 @@ export function tick(view, cx) {
   });
 }
 
-const SAYS = {
+export const SAYS = {
   sent: ["square", "Esc sent"],
   still: ["spinner", "Still working"],
   stopped: ["circle", "Stopped"],

@@ -2,7 +2,8 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, panes, run, theme, home, openOverlay, window as win } from "herdr";
+import { spaces, panes, agents, terminals, machines, shared, run, theme, home, openOverlay, window as win } from "herdr";
+import { STATES, reader, stateMark, tabState } from "./reason.js";
 
 const C = {
   tray: "#1d1f22",
@@ -29,9 +30,8 @@ function lead(all, id) {
 }
 
 // The program's tile from the app's table: its color, its glyph (or logo) on it.
-function tile(t, p) {
+function tile(t, p, state) {
   const g = p?.program;
-  const dot = p?.status && p.status !== "idle" ? t[p.status] : null;
   return div()
     .relative()
     .flex_none()
@@ -47,8 +47,9 @@ function tile(t, p) {
     .when(Boolean(g?.icon), (el) =>
       el.child(g.tint ? svg(g.icon).size(16).text_color(g.color ?? C.text) : image(g.icon).w(16).h(16)),
     )
-    .when(Boolean(dot), (el) =>
-      el.child(div().absolute().top(-4).right(-4).w(11).h(11).rounded_full().border_2().border_color(C.tray).bg(dot)),
+    // The tab's state glyph on the tile's corner.
+    .when(Boolean(state), (el) =>
+      el.child(div().absolute().top(-4).right(-5).rounded_full().bg(C.tray).child(stateMark(t, state, { word: null }))),
     );
 }
 
@@ -102,10 +103,13 @@ export default class TerminalsBar extends View {
     if (!space) return div();
     const all = panes();
     const w = win() ?? {};
+    const known = terminals();
+    const look = reader(agents(), known, machines(), shared("machines.link"), Date.now());
 
     const tab = (c) => {
       const p = lead(all, c.id);
       const where = folder(p?.cwd);
+      const state = tabState(look, known, all.filter((x) => x.tab === c.id && x.terminal).map((x) => x.terminal));
       return own(h_flex())
         .id(`tm-${c.id}`)
         .flex_shrink(1)
@@ -126,7 +130,8 @@ export default class TerminalsBar extends View {
         .on_mouse_down("right", () =>
           openOverlay({ mod: "menu", kind: "popup", width: 260, props: { tab: "tab", target: { id: c.id, space: space.id } } }),
         )
-        .child(tile(t, p))
+        .when(Boolean(state), (el) => el.tooltip(STATES[state].word))
+        .child(tile(t, p, state))
         .child(
           h_flex()
             .min_w(0)

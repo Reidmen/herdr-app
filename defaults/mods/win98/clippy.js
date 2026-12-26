@@ -6,7 +6,8 @@
 import { div, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, run, shared, setShared, placement } from "herdr";
-import { C, ASSETS, unit, root, button, label, sfx, own } from "./kit.js";
+import { C, ASSETS, unit, root, button, label, sfx, own, lookAgents } from "./kit.js";
+import { calls } from "./reason.js";
 
 const TIPS = [
   "It looks like you're herding agents.\n\nDid you know? Ctrl+Esc opens the Start menu.",
@@ -26,11 +27,17 @@ export default class Clippy {
     this.tip = null;
   }
 
+  // Agents with their state as reason.js reads it.
+  known() {
+    const look = lookAgents();
+    return agents().map((a) => ({ ...a, state: look(a.address).state }));
+  }
+
   news() {
-    const list = agents()
-      .filter((a) => (a.status === "blocked" || a.status === "done") && !a.focused)
-      .filter((a) => !this.dismissed.has(`${a.address}:${a.status}`))
-      .sort((a, b) => (a.status === "blocked") - (b.status === "blocked") || a.seq - b.seq);
+    const list = this.known()
+      .filter((a) => (calls(a.state) || a.state === "done") && !a.focused)
+      .filter((a) => !this.dismissed.has(`${a.address}:${a.state}`))
+      .sort((a, b) => calls(a.state) - calls(b.state) || a.seq - b.seq);
     return list.pop() ?? null;
   }
 
@@ -44,15 +51,17 @@ export default class Clippy {
       const name = a.program?.name ?? a.app ?? "Your agent";
       const where = `'${a.space_name} \\ ${a.tab_name}'`;
       const text =
-        a.status === "blocked"
-          ? `It looks like ${name} in\n${where} is waiting for you.\n\nWould you like help?`
-          : `It looks like ${name} finished\nin ${where}.\n\nWant to see what it did?`;
+        a.state === "error"
+          ? `It looks like ${name} in\n${where} ran into an error.\n\nWant to see it?`
+          : calls(a.state)
+            ? `It looks like ${name} in\n${where} is waiting for you.\n\nWould you like help?`
+            : `It looks like ${name} finished\nin ${where}.\n\nWant to see what it did?`;
       balloon = this.balloon(u, text, [
         ["Take me there", () => {
           run("agent.focus", { terminal: a.address });
-          this.dismissed.add(`${a.address}:${a.status}`);
+          this.dismissed.add(`${a.address}:${a.state}`);
         }],
-        ["Not now", () => this.dismissed.add(`${a.address}:${a.status}`)],
+        ["Not now", () => this.dismissed.add(`${a.address}:${a.state}`)],
       ]);
     } else if (this.tip !== null) {
       balloon = this.balloon(u, TIPS[this.tip % TIPS.length], [
@@ -62,9 +71,10 @@ export default class Clippy {
       ]);
     }
     // Clean the dismissed list once their agents moved on.
+    const now = this.dismissed.size ? this.known() : [];
     for (const k of [...this.dismissed]) {
       const [addr, st] = k.split(":");
-      if (!agents().some((x) => x.address === addr && x.status === st)) this.dismissed.delete(k);
+      if (!now.some((x) => x.address === addr && x.state === st)) this.dismissed.delete(k);
     }
     const clip = own(
       div()

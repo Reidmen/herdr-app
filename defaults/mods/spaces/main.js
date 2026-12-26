@@ -5,7 +5,8 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout } from "herdr";
+import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, agents, terminals } from "herdr";
+import { calls, reader, stateMark, tabState } from "./reason.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -68,13 +69,13 @@ function spaceAvatar(name) {
   return EMOJI.exec(name)?.[0] ?? ([...name][0]?.toUpperCase() ?? "?");
 }
 
-// A space speaks up only when something in it needs you.
-export function glyph(status) {
-  return status === "blocked" || status === "done" ? "●" : "·";
-}
-
-export function tone(t, status) {
-  return t[status] ?? t.unknown;
+// A space speaks up only when something in it needs you or finished.
+export function spaceState(space) {
+  const tabs = new Set(space.tabs.map(tab => tab.id));
+  const addresses = panes().filter(p => tabs.has(p.tab) && p.terminal).map(p => p.terminal);
+  const all = terminals();
+  const state = tabState(reader(agents(), all, machines(), shared("machines.link"), Date.now()), all, addresses);
+  return calls(state) || state === "done" ? state : null;
 }
 
 export default class Spaces extends View {
@@ -526,6 +527,7 @@ export default class Spaces extends View {
   }
 
   compact({ w, i }, t) {
+    const state = spaceState(w);
     return railCell(h_flex()
       .id(`space-${w.id}`)
       .relative()
@@ -538,7 +540,8 @@ export default class Spaces extends View {
       .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))
       .on_click(() => run("space.select", { id: w.id }))
       .child(div().text_color(w.active ? t.foreground : t.muted).child(String(i + 1)))
-      .child(div().absolute().right(5).text_color(tone(t, w.status)).child(glyph(w.status))));
+      .when(Boolean(state), el => el.child(div().absolute().right(-2).bottom(0).rounded_full().bg(t.chrome)
+        .child(stateMark(t, state, { word: null })))));
   }
 
   render() {

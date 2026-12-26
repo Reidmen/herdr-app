@@ -7,7 +7,8 @@
 
 import { div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { settings, shared, setShared, playSound, run, layout, openOverlay, closeOverlay, exec, window as appWindow } from "herdr";
+import { settings, shared, setShared, playSound, run, layout, openOverlay, closeOverlay, exec, window as appWindow, agents, terminals, machines, panes } from "herdr";
+import { STATES, asks, reader, tabState } from "./reason.js";
 
 export const C = {
   face: "#c0c0c0",
@@ -197,6 +198,21 @@ export function gradient(from, to, angle = 90) {
 /** A layer that fills its parent with a 1 px dither (Win98's checked buttons). */
 export function dither(u, color = C.hi) {
   return window.paint_path(RECT(), Background.checkerboard(color, Math.max(1, u(1) * (Number(settings()?.zoom) || 1)))).absolute().top(0).left(0).size_full();
+}
+
+// ---- agent states
+
+// What reason.js reads now: of one terminal, of the terminals in some tabs, a
+// state's word, and the 9 px badge that stands for it.
+export const lookAgents = () => reader(agents(), terminals(), machines(), shared("machines.link"), Date.now());
+export function stateOfTabs(ids) {
+  const addresses = panes().filter((p) => ids.includes(p.tab) && p.terminal).map((p) => p.terminal);
+  return tabState(lookAgents(), terminals(), addresses);
+}
+export const wordOf = (state) => STATES[state]?.word ?? "";
+export function badgeFor(state) {
+  if (asks(state)) return "warn-badge";
+  return { error: "error-badge", working: "hourglass", done: "check-badge" }[state] ?? null;
 }
 
 // ---- icons

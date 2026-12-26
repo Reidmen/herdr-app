@@ -42,7 +42,7 @@ function harness() {
 
 test("the menu and the headers carry the same file", () => {
   const first = read("defaults/mods/sheet-pane/esc.js");
-  for (const mod of ["pane", "terminals-pane", "menu"]) expect(read(`defaults/mods/${mod}/esc.js`), mod).toBe(first);
+  for (const mod of ["pane", "terminals-pane", "menu", "sheet-side"]) expect(read(`defaults/mods/${mod}/esc.js`), mod).toBe(first);
 });
 
 test("one press sends one literal Esc to that terminal, and nothing repeats by itself", () => {
@@ -181,8 +181,9 @@ test("each pane header says what became of its terminal's Esc", () => {
     let every: (cx: any) => void = () => {};
     // The two pane headers read their state from reason.js; here no terminal reports one.
     const reason = load("defaults/mods/sheet-pane/reason.js", { ...gpui }, "{ elapsed, reader, stateMark }");
+    const motion = load("defaults/mods/sheet-pane/motion.js", {}, "{ Entrances, GLYPH }");
     const View = load(`defaults/mods/${mod}/main.js`, {
-      ...reason, agents: () => [], terminals: () => [], machines: () => [], shared: () => null, window: () => ({ visible: true }),
+      ...reason, ...motion, layoutOptions: () => ({}), agents: () => [], terminals: () => [], machines: () => [], shared: () => null, window: () => ({ visible: true }),
       View: class {}, ...gpui, image: (p: string) => el("image", p), ...esc, NARROW: 420, pill: () => el("pill"), theme: () => ({ background: "#000000" }),
       layout: () => ({}), home: () => "/home/me", openOverlay: () => {}, run: () => {}, props: () => ({ pane: "p1" }),
       panes: () => [{ pane: "p1", tab: "c1", terminal: "t1", status, title: "codex", program: { name: "Codex" }, cwd: "/x" }],

@@ -101,7 +101,10 @@ export function reader(agents, terminals, slots, links, now) {
   const listed = new Map(agents.map(a => [a.address, a]));
   const records = new Map(terminals.map(t => [t.address, t]));
   return address => {
-    const t = records.get(address);
+    // A listing can be a step behind agents(): then all that is known of an
+    // agent is its status, with no kind.
+    let t = records.get(address);
+    if (listed.has(address) && !(t && report(t))) t = { ...t, report: { state: listed.get(address).status } };
     if (!t) return { address, state: null, request: "", since: null };
     const a = listed.get(address) ?? unlisted(t);
     const link = linkOf(machineOf(address), slots, links);
@@ -142,13 +145,23 @@ export function family(look, helpers) {
   return { ...shown, place };
 }
 
-// How many rows need the person: the number on the app's badge. A helper counts
-// on its parent's row, unless it is pinned as a row of its own.
-export function badgeCount(agents, terminals, look) {
+// How many rows ask and how many failed, a helper counted on its parent's row
+// unless it is pinned as a row of its own.
+export function countCallers(agents, terminals, look) {
   const found = families(terminals);
   const nested = new Set(agents.flatMap(a => descendants(found, a.address)));
-  return agents.filter(a => (a.pinned || !nested.has(a.address))
-    && calls(family(look, [a.address, ...descendants(found, a.address)]).state)).length;
+  const places = agents.filter(a => a.pinned || !nested.has(a.address))
+    .map(a => family(look, [a.address, ...descendants(found, a.address)]).place);
+  return { asks: places.filter(p => p === 1).length, errors: places.filter(p => p === 2).length };
+}
+
+// How urgent a state is in a list sorted most urgent first.
+export const urgency = state => ({ 1: 6, 2: 5, 3: 4, 4: 3, 6: 2 })[placeOf(state)] ?? 1;
+
+// How many rows need the person: the number on the app's badge.
+export function badgeCount(agents, terminals, look) {
+  const { asks, errors } = countCallers(agents, terminals, look);
+  return asks + errors;
 }
 
 // What a tab says for the terminals in it: its most urgent state that is news.

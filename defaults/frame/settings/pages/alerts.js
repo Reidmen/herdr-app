@@ -17,7 +17,7 @@ export const alertsPage = {
           this.toggle(t, "st-sounds", on, (_e, cx) => this.change((p) => (p.sounds = { ...(p.sounds ?? {}), enabled: !on }), cx, "sounds")),
           "sounds",
         ),
-        this.row(t, "An agent needs you", file(sounds.blocked), this.button(t, "st-play-blocked", "Play", () => playSound("blocked"), "secondary", "play")),
+        this.row(t, "An agent needs you or failed", file(sounds.blocked), this.button(t, "st-play-blocked", "Play", () => playSound("blocked"), "secondary", "play")),
       ], "Want your own sound? Ask your agent to set sounds.blocked in settings.json to an MP3."))
       .child(this.group(t, "Notifications", [
         this.row(

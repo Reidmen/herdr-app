@@ -201,8 +201,12 @@ tabs, pane headers and the peek use one glyph and word per state; the
 `reason.js` file those mods carry (identical copies) is the only place that
 maps it. A theme's `ask` and `error` colors are optional: `blocked` stands
 in. Right-click an agent row for Pin, Mark read and, while it works, Send
-Esc. The app's badge (macOS) counts the rows that ask or failed, set by
-`sheet-tabs`, also while the sidebar is hidden.
+Esc; the row then says Esc sent, Still working or Stopped. Every shipped
+mod that shows a state reads it from `reason.js`, the other layouts' too.
+A changed state, a shelf's rows, a toast and the close question move into
+place once (`motion.js`: opacity, left and top only). The app's badge
+(macOS) counts the rows that ask or failed, set by `sheet-tabs`, also while
+the sidebar is hidden.
 `sheet-tabs` shows tabs, opens the new-tab menu and remembers the Files or
 Changes panel per space. The welcome sets which panels are available in
 shared `"workspace.panels"`. `sheet-pane` draws pane headers. There is no
@@ -220,7 +224,17 @@ On a Sign in row (Flat) an https address in the agent's message shows as
 Under Settings > Look, Style picks Card (the default) or Flat. Flat lists
 agents on two lines: those that ask or failed first with no title, then
 unreachable, finished and looked-at ones, with Working and Idle folded at
-the bottom (the agent on screen still shows). Pane gaps sets the space between split panes
+the bottom (the agent on screen still shows).
+Flat also drops the card: one hairline splits the sidebar (290 wide until
+you resize it) from the panes. The sidebar's top row is Search, More
+(settings, keys, fold or hide the sidebar, machines) and New; there is no
+footer. Spaces is a shelf under the agents: each row has the state that
+matters most, the machine, the branch and one count, spaces without an
+agent fold under Empty spaces, and only a machine that needs a hand gets a
+header. The tab row is a breadcrumb (project, then the tab or tabs, then
+New) with Changes and Files at the right; with changed files the Changes
+button reads "2 files +24 -6" (lines of new, untracked files not counted).
+Pane headers leave out folder and branch. Pane gaps sets the space between split panes
 (off, 4, 8 or 12), and Sidebar button chooses whether the button folds
 the sidebar to a rail or hides it. Space marks shows each space as a
 color dot or as a colored square with its first letter or leading emoji,
@@ -450,6 +464,9 @@ Values with no entry use the layout and its saved clicks.
   }
 }
 ```
+
+`default_size` (`{ "px": 290 }`) is the node's size only while nobody has
+changed it: unlike `size`, a saved resize wins and the edge stays draggable.
 
 A patch can change visibility, size and limits, gap, padding, divider,
 background, border, focus, shadow, radius, corners, and font and terminal

@@ -12,6 +12,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { run, props, closeOverlay, agents, terminals, machines, theme } from "herdr";
 import { pill } from "./button.js";
 import { reader, stateMark } from "./reason.js";
+import { CONFIRM, Entrances } from "./motion.js";
 
 // What a program does now, in the state its row shows; what was true when the
 // question was asked, for one that is gone.
@@ -37,6 +38,7 @@ const SENTENCES = {
 
 export default class Confirm extends View {
   init(_props, cx) {
+    this.arrival = new Entrances(cx.timer).arrive();
     this.handle = cx.focus_handle();
     this.handle.focus();
     this.at = "keep";
@@ -123,8 +125,15 @@ export default class Confirm extends View {
   render(_cx) {
     const t = theme();
     const p = props() ?? {};
+    // The question slides up into place once; the dimmed ground is the app's own.
+    const here = this.arrival?.here ?? true;
     return v_flex()
       .id("confirm")
+      .relative()
+      .top(here ? 0 : 8)
+      .opacity(here ? 1 : 0)
+      .transition("top", CONFIRM)
+      .transition("opacity", CONFIRM)
       .track_focus(this.handle)
       .key_context("HerdrConfirm")
       .on_action("confirm-other", (_e, cx) => this.move(this.at === "keep" && p.ends ? "end" : "keep", cx))

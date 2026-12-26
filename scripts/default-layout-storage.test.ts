@@ -5,6 +5,13 @@ async function load(mod: string, file: string, name: string, bindings = {}) {
   const url = new URL("../defaults/mods/" + mod + "/" + file, import.meta.url);
   const strip = (text: string) => text.replace(/^import .*;\n/gm, "").replace(/^export (default )?/gm, "");
   let source = strip(await readFile(url, "utf8"));
+  // What the mods import from beside them.
+  if ((await readFile(url, "utf8")).includes('from "./motion.js"')) {
+    source = strip(await readFile(new URL("../defaults/mods/" + mod + "/motion.js", import.meta.url), "utf8")) + source;
+  }
+  if ((await readFile(url, "utf8")).includes('from "./esc.js"')) {
+    source = strip((await readFile(new URL("../defaults/mods/" + mod + "/esc.js", import.meta.url), "utf8")).replace(/^import .*;\n/gm, "")) + source;
+  }
   // The mods that draw a state carry its table beside them.
   if ((await readFile(url, "utf8")).includes('from "./reason.js"')) {
     source = strip(await readFile(new URL("../defaults/mods/" + mod + "/reason.js", import.meta.url), "utf8")) + source;

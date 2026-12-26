@@ -1,6 +1,7 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { agents, closeOverlay, exec, hc, keys, machines, openOverlay, panes, props, run, setShared, shared, spaces, terminals, window } from "herdr";
+import { sendEsc } from "./esc.js";
 import { coreMachines, DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";
 
 export function formatShortcut(keys, mac) {
@@ -132,8 +133,8 @@ export class SidebarMenu {
         action: () => { close(); run("terminal.pin", { terminal: address, pinned: !agent.pinned }); } },
       // The label every Herdr client reads (docs/labels.md).
       { label: "Mark read", icon: "mail-open", action: () => { close(); hc(["label", address, `herdr.seen=${turn}`]); } },
-      // Only a working row, and it sends that one key.
-      ...(agent.status === "working" ? [{ label: "Send Esc", icon: "square", action: () => { close(); hc(["keys", address, "esc"]); } }] : []),
+      // Only a working row, and it sends that one key. The row then says what became of it.
+      ...(agent.status === "working" ? [{ label: "Send Esc", icon: "square", action: () => { close(); sendEsc(address); } }] : []),
     ];
   }
 

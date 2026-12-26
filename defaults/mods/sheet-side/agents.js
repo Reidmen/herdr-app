@@ -1,8 +1,10 @@
 import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, machines, hc, run, shared, setAgentOrder, window, layoutOptions, openOverlay, settings } from "herdr";
-import { STATES, age, asks, away, calls, descendants, elapsed, families, family, hue, machineOf, placeOf, reader, requestIcon, stateMark } from "./reason.js";
+import { STATES, age, asks, away, countCallers, calls, descendants, elapsed, families, family, hue, machineOf, placeOf, reader, requestIcon, stateMark } from "./reason.js";
 import { signInLink } from "./link.js";
+import { SAYS, watch } from "./esc.js";
+import { Entrances, GLYPH, SHELF } from "./motion.js";
 
 // Card's groups, in the order of its list, by the place of a state: what asks,
 // what failed, what can't be reached, then as before.
@@ -29,14 +31,8 @@ export const flat = () => layoutOptions().style === "flat";
 export function look(now = Date.now()) {
   return reader(agents(), terminals(), machines(), shared("machines.link"), now);
 }
-// How many agents ask and how many failed, helpers counted on their parents.
-export function callers(list = agents()) {
-  const read = look(), found = families(terminals());
-  const nested = new Set(list.flatMap(a => descendants(found, a.address)));
-  const places = list.filter(a => !nested.has(a.address))
-    .map(a => family(read, [a.address, ...descendants(found, a.address)]).place);
-  return { asks: places.filter(p => p === 1).length, errors: places.filter(p => p === 2).length };
-}
+// How many agents ask and how many failed, for the heading.
+export const callers = (list = agents()) => countCallers(list, terminals(), look());
 
 // Keep the same title rules as the shipped Agents list.
 const clean = s => (s ?? "").replace(/^(?:\[ [!.] \] |[✋⏳]\uFE0F?(?=\s)|(?!(?:\p{Emoji}\uFE0F|[#*]\u20E3))[^\p{L}\p{N}\p{Ps}\p{Pi}\p{Emoji_Presentation}])+/u, "").trim();
@@ -120,8 +116,12 @@ export class AgentList {
     this.persist = persist;
     this.idleOpen = localStorage.getItem("idle.open") === "true";
     // Flat's shelves start closed and stay as they were left.
-    this.shelves = Object.fromEntries(SHELVES.map(s => [s.id, localStorage.getItem(`shelf.${s.id}`) === "true"]));
+    this.shelves = Object.fromEntries([...SHELVES.map(s => s.id), "spaces", "empty"].map(id => [id, localStorage.getItem(`shelf.${id}`) === "true"]));
     this.folded = new Set();
+    // Each row watches the Esc its menu sent (esc.js).
+    this.presses = {};
+    this.motion = new Entrances(cx.timer);
+    this.arriving = {};
     this.pendingPins = new Map();
     this.writingPins = new Set();
     this.restoringPins = new Set();
@@ -228,7 +228,36 @@ export class AgentList {
     if (this.persist) localStorage.setItem("agents.changed", JSON.stringify(this.changed));
   }
 
+  // A state that changed fades its new glyph and word in, where they stand.
+  turned(address, state, shown) {
+    const entry = this.motion.of(`state-${address}`, state);
+    if (!entry.n || !shown) return shown;
+    return div().id(`turned-${address}-${entry.n}`).flex_none().opacity(entry.here ? 1 : 0).transition("opacity", GLYPH).child(shown);
+  }
+
+  // The rows of a shelf just opened fade in and drop into place.
+  dropped(id, rows) {
+    const entry = this.arriving[id];
+    if (!entry) return rows;
+    return rows.map((row, i) => div().id(`enter-${id}-${entry.count}-${i}`).flex_none().relative().top(entry.here ? 0 : -6)
+      .opacity(entry.here ? 1 : 0).transition("top", SHELF).transition("opacity", SHELF).child(row));
+  }
+
+  // What became of an Esc sent from this row's menu, or null.
+  escSaid(t, a, size) {
+    const word = watch(this.presses[a.address] ??= {}, a.address, a.status);
+    if (!word) return null;
+    this.counting = true;
+    const [glyph, text] = SAYS[word];
+    const still = word === "still";
+    const ink = still ? t.working : t.muted;
+    const picture = svg(`mods/workspace-chrome/${glyph}.svg`).size(16).flex_none().text_color(ink);
+    return h_flex().flex_none().gap(5).items_center().text_size(size).text_color(ink)
+      .child(still ? picture.spin(1600) : picture).child(text);
+  }
+
   row(t, a, { label, detail }, state, members, now, byPriority, folded, forced) {
+    const said = this.escSaid(t, a, 11.5);
     const toggle = (_e, cx) => {
       cx.stop_propagation();
       saveHelperChoices({ ...helperChoices(), [a.address]: !folded });
@@ -275,8 +304,8 @@ export class AgentList {
           })
           .child(svg(`mods/workspace-chrome/${a.pinned ? "pin-off" : "pin"}.svg`).size(16))))
       // A named state takes the age's place, so the title keeps its room.
-      .when(this.hovered !== a.address && !calls(state) && !away(state), el => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(duration)))
-      .child(mark(t, state));
+      .when(this.hovered !== a.address && !said && !calls(state) && !away(state), el => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(duration)))
+      .child(said ?? this.turned(a.address, state, mark(t, state)));
   }
 
   subRow(t, parent, { terminal: k, state, lines }, shown, listed) {
@@ -310,12 +339,15 @@ export class AgentList {
     const request = seen.request;
     const verb = request ? requestIcon(request) : null;
     const since = seen.since ?? this.changed[a.address]?.at ?? now;
+    const said = this.escSaid(t, a, 13);
     let right;
-    if (seen.state === "seen") right = line(div(), 18).flex_none().text_size(13).text_color(meta).child(age(now - since));
+    if (said) right = said;
+    else if (seen.state === "seen") right = line(div(), 18).flex_none().text_size(13).text_color(meta).child(age(now - since));
     else if (seen.state === "working") {
       this.counting = true;
       right = stateMark(t, "working", { word: seen.since ? elapsed(now - seen.since) : STATES.working.word });
     } else right = stateMark(t, seen.state, quiet ? { ink: meta } : {});
+    if (!said) right = this.turned(a.address, seen.state, right);
     return v_flex().id(`agent-${a.address}`).flex_none().px(12).py(9).gap(2).rounded(10).cursor_pointer()
       .when(on, el => el.bg(t.selected))
       .when(!on, el => el.hover(s => s.bg(t.hover)))
@@ -382,17 +414,21 @@ export class AgentList {
       .when(Boolean(state) && state !== "seen", el => el.child(stateMark(t, state)));
   }
 
-  shelf(t, { id, state }, count, open) {
+  // A shelf: its icon, word and count. Working and Idle take both from their state.
+  shelf(t, { id, state, icon = STATES[state].icon, word = STATES[state].word }, count, open) {
     return h_flex().id(`agent-shelf-${id}`).h(32).flex_none().px(12).gap(10).items_center().rounded(10)
       .text_size(13).text_color(t.dim).cursor_pointer().hover(s => s.bg(t.hover))
       .on_click((_e, cx) => {
+        this.opens = (this.opens ?? 0) + 1;
+        if (open) delete this.arriving[id];
+        else this.arriving[id] = Object.assign(this.motion.arrive(), { count: this.opens });
         this.shelves[id] = !open;
         if (this.persist) localStorage.setItem(`shelf.${id}`, String(!open));
         cx.notify();
       })
       .child(h_flex().w(20).flex_none().justify_center()
-        .child(svg(STATES[state].icon).size(16).flex_none().text_color(t.dim)))
-      .child(div().flex_1().child(STATES[state].word))
+        .child(svg(icon).size(16).flex_none().text_color(t.dim)))
+      .child(div().flex_1().child(word))
       .child(div().flex_none().child(String(count)))
       .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(16).flex_none().text_color(t.dim));
   }
@@ -412,7 +448,8 @@ export class AgentList {
     return h_flex().flex_none().justify_center().when(tall, el => el.py(4)).child(cell);
   }
 
-  rows(t, rail) {
+  // `below`: what Flat puts under its shelves (the Spaces shelf).
+  rows(t, rail, below = []) {
     const all = terminals();
     if (this.persist) this.restorePins(all);
     const list = agents().map(agent => {
@@ -484,10 +521,12 @@ export class AgentList {
         const open = this.shelves[shelf.id];
         // A closed shelf still shows the agent that is on screen.
         const visible = open ? members : members.filter(item => item.agent.focused);
-        return [this.shelf(t, shelf, members.length, open), ...visible.flatMap(draw)];
+        const drawn = visible.flatMap(draw);
+        return [this.shelf(t, shelf, members.length, open), ...(open ? this.dropped(shelf.id, drawn) : drawn)];
       });
       // The shelves sit at the bottom of a short list.
-      return shelves.length ? [...rows, div().flex_1().min_h(8), ...shelves] : rows;
+      const bottom = [...shelves, ...below];
+      return bottom.length ? [...rows, div().flex_1().min_h(8), ...bottom] : rows;
     }
 
     const groups = pinned.length ? [{ id: "pinned", label: "Pinned", members: pinned }] : [];
