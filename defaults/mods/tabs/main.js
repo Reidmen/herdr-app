@@ -2,6 +2,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, agents, terminals, machines, run, openOverlay, theme, window, shared, layout, settings } from "herdr";
 import { STATES, reader, stateMark, tabState } from "./reason.js";
+import { Keeper } from "./keeper.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -29,7 +30,9 @@ function label(tab, lead) {
 }
 
 export default class Tabs extends View {
-  init() {
+  init(_props, cx) {
+    // Where this is the layout's bar, it keeps the badge and why a machine is away.
+    this.keeper = new Keeper(cx);
     this.pressed = null;
     this.scroll = ScrollHandle.new();
     try { this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}"); } catch { this.panels = {}; }
@@ -99,8 +102,9 @@ export default class Tabs extends View {
       this.selectedIndex = active;
       if (active >= 0) this.scroll.scroll_to_item(active);
     }
-    const all = terminals();
-    const look = reader(agents(), all, machines(), shared("machines.link"), Date.now());
+    const listed = agents(), all = terminals();
+    const look = reader(listed, all, machines(), shared("machines.link"), Date.now());
+    this.keeper?.count(listed, all, look);
     const stop = (_e, cx) => cx.stop_propagation();
     const button = (id, label, action) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
       .on_mouse_down("left", stop).on_click(action).child(label);

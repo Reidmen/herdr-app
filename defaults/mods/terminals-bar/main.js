@@ -4,6 +4,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { spaces, panes, agents, terminals, machines, shared, run, theme, home, openOverlay, window as win } from "herdr";
 import { STATES, reader, stateMark, tabState } from "./reason.js";
+import { Keeper } from "./keeper.js";
 
 const C = {
   tray: "#1d1f22",
@@ -97,14 +98,21 @@ function iconButton(id, icon, label, onClick) {
 }
 
 export default class TerminalsBar extends View {
+  init(_props, cx) {
+    // The one bar of this layout keeps the badge and why a machine is away.
+    this.keeper = new Keeper(cx);
+  }
+
   render() {
     const t = theme();
+    const listed = agents();
+    const known = terminals();
+    const look = reader(listed, known, machines(), shared("machines.link"), Date.now());
+    this.keeper?.count(listed, known, look);
     const space = spaces().find((p) => p.active);
     if (!space) return div();
     const all = panes();
     const w = win() ?? {};
-    const known = terminals();
-    const look = reader(agents(), known, machines(), shared("machines.link"), Date.now());
 
     const tab = (c) => {
       const p = lead(all, c.id);

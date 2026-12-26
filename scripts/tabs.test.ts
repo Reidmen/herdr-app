@@ -34,7 +34,7 @@ const element = () => new Element();
 const commands: string[] = [];
 const store: Record<string, string> = {};
 const values: Record<string, unknown> = {
-  View: class {}, div: element, svg: element, image: element, h_flex: element,
+  View: class {}, Keeper: class { count() {} }, div: element, svg: element, image: element, h_flex: element,
   ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
   spaces: () => [{ id: "s1", active: true, tabs: [{ id: "t1", name: "a" }, { id: "t2", name: "b", active: true }, { id: "t3", name: "c" }] }],
   panes: () => [], agents: () => [], terminals: () => [], machines: () => [], run(command: string) { commands.push(command); }, openOverlay() {}, theme: () => ({}),
@@ -205,7 +205,7 @@ function sheetTabs(tabIds: string[], hidden?: string[]) {
     PathBuilder: { fill: () => path }, Background: { linear_gradient() {} },
     globalThis: { window: { paint_path: element } },
     SIDEBAR: { id: "sidebar" }, findNode: () => null, rememberWidth() {}, sidebarMode: () => "rail",
-    checking: () => false, agents: () => [], terminals: () => [], machines: () => [], setBadge() {}, shared: () => null, layoutOptions: () => ({}), focused: () => null,
+    checking: () => false, agents: () => [], terminals: () => [], machines: () => [], shared: () => null, layoutOptions: () => ({}), focused: () => null,
   };
   const SheetTabs = new Function(...Object.keys(globals), reasonSource + sheetSource.replace(/^import .*;\n/gm, "").replace("export default class Tabs", "return class Tabs"))(...Object.values(globals));
   const view = new SheetTabs();

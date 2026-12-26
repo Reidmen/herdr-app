@@ -50,7 +50,60 @@ test("short-lived and removed machines get no notice", () => {
   expect(seen).toEqual({});
 });
 
-test("the notice carries the same reason.js and button.js as the other surfaces", () => {
-  expect(read("machine-notice/reason.js")).toBe(read("sheet-side/reason.js"));
-  expect(read("machine-notice/button.js")).toBe(read("machine-add/button.js"));
+type El = { tag: string; args: unknown[]; calls: [string, any[]][]; kids: any[] };
+function el(tag: string, ...args: unknown[]): any {
+  const node: El = { tag, args, calls: [], kids: [] };
+  const proxy: any = new Proxy(node, {
+    get(target, key: string) {
+      if (key in target) return (target as any)[key];
+      return (...a: any[]) => {
+        if (key === "when") { if (a[0]) a[1](proxy); return proxy; }
+        if (key === "child") target.kids.push(a[0]);
+        else if (key === "children") target.kids.push(...a[0]);
+        else target.calls.push([key, a]);
+        return proxy;
+      };
+    },
+  });
+  return proxy;
+}
+const texts = (n: any): string[] => (typeof n === "string" ? [n] : n?.kids?.flatMap(texts) ?? []);
+
+// The block itself, over what the layout's bar keeps in "machines.listed".
+function block() {
+  const store: Record<string, any> = {}, asked: string[][] = [];
+  const world = { slots: up as any[] };
+  const names = {
+    View: class {}, div: () => el("div"), h_flex: () => el("h_flex"), v_flex: () => el("v_flex"), svg: (p: string) => el("svg", p),
+    theme: () => ({}), checking: () => false, window: () => ({ visible: true }), machines: () => world.slots, shared: (k: string) => store[k],
+    setShared: () => { throw new Error("the notice only reads"); }, run() {}, hc: async (args: string[]) => { asked.push(args); return { code: 0 }; },
+    pill: (_t: unknown, _id: string, _icon: string, label: string) => el("pill").child(label),
+  };
+  const View = new Function(...Object.keys(names), `${["reason.js", "notices.js", "main.js"].map((f) => strip(read(`machine-notice/${f}`)).replace(/^default /m, "")).join("\n")}\nreturn MachineNotice;`)(...Object.values(names));
+  const view = new View();
+  view.init({}, { timer: { every() {} }, spawn() {}, notify() {} });
+  return { view, store, world, asked };
+}
+
+test("with nothing to say the block draws nothing at all: no box, no padding", () => {
+  const { view, store } = block();
+  for (const listed of [undefined, [], machine("connected")]) {
+    store["machines.listed"] = listed;
+    const drawn = view.render();
+    expect([drawn.tag, drawn.calls, drawn.kids]).toEqual(["div", [], []]);
+  }
+});
+
+test("the block says what the layout's bar found, and asks nothing itself", () => {
+  const { view, store, world, asked } = block();
+  world.slots = gone;
+  store["machines.listed"] = machine("needs_login");
+  // Not at once: it may just be dialing.
+  expect(view.render().kids).toEqual([]);
+  view.seen.laptop.at -= N.SETTLE;
+  expect(texts(view.render())).toEqual(["Key refused", "laptop", "Log in"]);
+  expect(asked).toEqual([]);
+  // Put away, the last card leaves nothing behind either.
+  view.hidden.laptop = "refused";
+  expect([view.render().tag, view.render().calls]).toEqual(["div", []]);
 });

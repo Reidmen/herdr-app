@@ -304,22 +304,3 @@ test("right-click opens the row's menu", () => {
   call(draw().find((r: any) => r.nid === "agent-a"), "on_mouse_down")[1]();
   expect(opened[0]).toMatchObject({ mod: "sheet-side", kind: "popup", props: { menu: "agent", agent: "a" } });
 });
-
-test("the tab bar sets the app's badge to the rows that need you, once per change, and clears it at zero", () => {
-  const code = strip("defaults/mods/sheet-tabs/reason.js") + readFileSync(join(import.meta.dir, "..", "defaults/mods/sheet-tabs/main.js"), "utf8")
-    .replace(/^import [\s\S]*?;\n/gm, "").replace("export default class Tabs", "class Tabs");
-  let list = [{ address: "a", status: "blocked" }, { address: "b", status: "blocked" }, { address: "c", status: "done" }];
-  const badges: (string | null)[] = [];
-  const records = [{ state: "blocked" }, { state: "error" }, { state: "done" }].map((report, i) => ({ address: "abc"[i], state: "live", report }));
-  const globals = {
-    View: class {}, agents: () => list, terminals: () => records, machines: () => [], shared: () => null,
-    checking: () => false, setBadge: (text: string | null) => badges.push(text),
-  };
-  const Tabs = new Function(...Object.keys(globals), `${code}\nreturn Tabs;`)(...Object.values(globals));
-  const view = new Tabs();
-  view.states();
-  view.states();
-  list = [];
-  view.states();
-  expect(badges).toEqual(["2", null]);
-});

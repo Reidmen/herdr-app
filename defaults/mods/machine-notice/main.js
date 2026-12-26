@@ -1,10 +1,11 @@
 // The notice at the lower right when a machine can't be reached: the machine
 // with what broke, one sentence, one pill. It floats over the work area and
-// draws nothing while every machine answers.
+// draws nothing while every machine answers. What it knows of the machines is
+// what the layout's bar keeps in shared "machines.listed" (keeper.js).
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { hc, machines, run, setShared, shared, theme, window, checking } from "herdr";
-import { STATES, hue, linksOf } from "./reason.js";
+import { hc, machines, run, shared, theme, window, checking } from "herdr";
+import { STATES, hue } from "./reason.js";
 import { pill } from "./button.js";
 import { notices, words } from "./notices.js";
 
@@ -12,38 +13,12 @@ const icons = "mods/workspace-chrome/";
 
 export default class MachineNotice extends View {
   init(_props, cx) {
-    this.listed = [];
     this.seen = {};
     this.retrying = {}; // name -> true while a Retry is in flight
     this.hidden = {}; // name -> the state whose notice was put away
     if (checking()) return;
-    this.look(cx);
-    cx.timer.every(1000, (cx) => {
-      this.ticks = (this.ticks ?? 0) + 1;
-      // While something is wrong, look often; else now and then.
-      const often = Object.keys(this.seen).length > 0 || machines().some((m) => m.name && m.layout !== "ready");
-      if (window()?.visible && this.ticks % (often ? 2 : 10) === 0) this.look(cx);
-      if (Object.keys(this.seen).length) cx.notify();
-    });
-  }
-
-  look(cx) {
-    if (this.looking) return;
-    this.looking = true;
-    cx.spawn(async (cx) => {
-      try {
-        const r = await hc(["machine", "ls", "--json"]);
-        if (r.code === 0) {
-          this.listed = JSON.parse(r.stdout).machines ?? [];
-          // The rows and pane headers say why a machine is away from this.
-          const links = linksOf({ machines: this.listed });
-          if (JSON.stringify(links) !== JSON.stringify(shared("machines.link") ?? {})) setShared("machines.link", links);
-          cx.notify();
-        }
-      } catch {} finally {
-        this.looking = false;
-      }
-    });
+    // A notice comes and goes with time too.
+    cx.timer.every(1000, (cx) => { if (window()?.visible && Object.keys(this.seen).length) cx.notify(); });
   }
 
   // Dial now, without waiting for the core's next try.
@@ -56,7 +31,6 @@ export default class MachineNotice extends View {
         await hc(["exec", "--on", name, "true"]);
       } catch {} finally {
         delete this.retrying[name];
-        this.look(cx);
         cx.notify();
       }
     });
@@ -95,7 +69,7 @@ export default class MachineNotice extends View {
 
   render() {
     const t = theme();
-    const all = notices(this.seen, this.listed, machines(), Date.now());
+    const all = notices(this.seen, shared("machines.listed") ?? [], machines(), Date.now());
     // A notice put away returns when something else is wrong.
     for (const name of Object.keys(this.hidden)) {
       if (all.find((n) => n.name === name)?.state !== this.hidden[name]) delete this.hidden[name];

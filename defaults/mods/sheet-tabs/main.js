@@ -1,7 +1,8 @@
 import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { Button, h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, focused, agents, terminals, machines, hc, setBadge, checking, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, layoutOptions, settings } from "herdr";
-import { STATES, badgeCount, linksOf, reader, stateMark, tabState } from "./reason.js";
+import { spaces, panes, focused, agents, terminals, machines, checking, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, layoutOptions, settings } from "herdr";
+import { STATES, reader, stateMark, tabState } from "./reason.js";
+import { Keeper } from "./keeper.js";
 import { readTotals } from "./totals.js";
 import { telling as titleSays } from "./name.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
@@ -77,8 +78,8 @@ export default class Tabs extends View {
     this.shown = [];
     this.widths = new Map();
     this.edges = { left: [], right: [] };
-    // This bar is always there, so it asks why a machine is away, for every surface.
-    if (!checking()) cx.timer.every(3000, cx => this.askLinks(cx));
+    // This bar is drawn also while the sidebar is hidden, so it keeps these for every surface.
+    this.keeper = new Keeper(cx);
     if (!checking()) cx.timer.every(1000, cx => this.countChanges(cx));
   }
 
@@ -108,35 +109,12 @@ export default class Tabs extends View {
     });
   }
 
-  // `hc machine ls` names the reason (reconnecting, needs a login) that machines() doesn't.
-  askLinks(cx) {
-    const known = shared("machines.link");
-    if (!machines().some(m => m.name && m.layout === "unavailable")) {
-      if (known && Object.keys(known).length) setShared("machines.link", {});
-      return;
-    }
-    if (this.asking) return;
-    this.asking = true;
-    cx.spawn(async () => {
-      try {
-        const result = await hc(["machine", "ls", "--json"]);
-        const next = result.code === 0 ? linksOf(JSON.parse(result.stdout)) : null;
-        if (next && JSON.stringify(next) !== JSON.stringify(shared("machines.link"))) setShared("machines.link", next);
-      } catch {}
-      this.asking = false;
-    });
-  }
-
-  // What each surface of this bar reads a tab's state from. The app's badge is
-  // set here too: the bar is drawn also while the sidebar is hidden.
+  // What each surface of this bar reads a tab's state from. The app's badge
+  // counts the same read (not in the popup of hidden tabs, which has no keeper).
   states() {
     const listed = agents(), all = terminals();
     const look = reader(listed, all, machines(), shared("machines.link"), Date.now());
-    const need = badgeCount(listed, all, look);
-    if (need !== this.badge && !checking()) {
-      this.badge = need;
-      setBadge(need ? String(need) : null);
-    }
+    this.keeper?.count(listed, all, look);
     return (tabId, inTabs) => tabState(look, all, inTabs.filter(p => p.tab === tabId && p.terminal).map(p => p.terminal));
   }
 

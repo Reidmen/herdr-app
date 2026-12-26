@@ -11,6 +11,7 @@ import {
   fitLayout, openMenu, openDialog, dither, perform, badgeFor, lookAgents, stateOfTabs, wordOf,
 } from "./kit.js";
 import { asks, calls } from "./reason.js";
+import { Keeper } from "./keeper.js";
 
 // Agents the Start menu offers when installed: [command, name, icon].
 const AGENTS = [
@@ -71,6 +72,8 @@ export default class Taskbar {
     this.installed = [];
     this.zoom = null;
     this.scale = null;
+    // The taskbar is always there: it keeps the badge and why a machine is away.
+    this.keeper = new Keeper(cx);
     const tick = (cx) => {
       this.now = new Date();
       cx.notify();
@@ -451,6 +454,7 @@ export default class Taskbar {
 
   render(cx) {
     const u = unit();
+    this.keeper?.count();
     // Keep the bars whole Win98 pixels when the zoom or the scale changes.
     const z = settings()?.zoom;
     const sc = shared("win98.scale");

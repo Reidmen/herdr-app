@@ -93,7 +93,7 @@ const SURFACES: [string, (w: ReturnType<typeof world>) => any][] = [
   }],
   ["mods/tabs", w => {
     const ScrollHandle = { new: () => ({ scroll_to_item() {} }) };
-    const Tabs = load("tabs", "main.js", { ...w.globals, ScrollHandle }, "Tabs");
+    const Tabs = load("tabs", "main.js", { ...w.globals, ScrollHandle, Keeper: class { count() {} } }, "Tabs");
     const view = new Tabs();
     view.init();
     return view.render();

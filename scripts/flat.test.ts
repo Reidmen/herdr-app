@@ -141,7 +141,7 @@ function tabs(style: string, names: string[], changes: unknown = null) {
   const code = naming() + strip("defaults/mods/sheet-tabs/reason.js") + strip("defaults/mods/sheet-tabs/sidebar.js")
     + strip("defaults/mods/sheet-tabs/totals.js") + strip("defaults/mods/sheet-tabs/main.js");
   const Tabs = load(code, "Tabs", {
-    ...elements, View: class {}, ScrollHandle: { new: () => ({ scroll_to_item() {}, offset: () => ({ x: 0 }), viewport_size: () => ({ width: 0 }) }) },
+    ...elements, View: class {}, Keeper: class { count() {} }, ScrollHandle: { new: () => ({ scroll_to_item() {}, offset: () => ({ x: 0 }), viewport_size: () => ({ width: 0 }) }) },
     PathBuilder: { fill: () => el("path") }, Background: { linear_gradient: () => null }, Button: { new: (id: string) => el("button").id(id) },
     window: () => null, props: () => null, theme: () => ({}), layout: () => null, layoutOptions: () => ({ style }), settings: () => ({ zoom: 1 }),
     spaces: () => [{ id: "s1", name: "lumen-api", active: true, tabs: names.map((name, i) => ({ id: `t${i}`, name, named: true, active: i === 0 })) }],

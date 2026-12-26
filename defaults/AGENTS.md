@@ -974,9 +974,12 @@ The main ones:
   When an added machine can't be reached, `mods/machine-notice` floats a notice
   at the lower right of the default layout ("vps is offline / Since 09:12" with
   Retry, Reconnecting, or Key refused with Log in), then "vps is connected" for
-  a moment. It also publishes shared `"machines.link"` (name to hc's state),
-  which the lists and headers read. A layout of your own adds it as a floating
-  block.
+  a moment. A layout of your own adds it as a floating block. It reads shared
+  `"machines.listed"` (`[{ name, state, since_ms, temporary, network }]`), and
+  the lists and headers read `"machines.link"` (name to hc's state). The bar of
+  each shipped layout keeps both, and the app's badge (`keeper.js` in
+  `sheet-tabs`, `terminals-bar`, `win98` and `tabs`): a layout without one of
+  these gives its own bar a copy, and no other mod writes them.
   If a Linux server reports that programs stop at logout, its
   added card warns that agents stop when you disconnect and offers the administrator's
   `sudo loginctl enable-linger -- <user>` command with Copy. A warning mark in
