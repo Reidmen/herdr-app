@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { readFile } from "node:fs/promises";
+import { loadMod } from "./mods.ts";
 
 // Exercise the shipped view and its event handlers without a window or a core.
 // Size callbacks use physical pixels, while element dimensions use zoomed units.
@@ -19,13 +19,6 @@ class Element {
     return proxy;
   }
 }
-const source = await readFile(new URL("../defaults/mods/picker/main.js", import.meta.url), "utf8");
-const reason = (await readFile(new URL("../defaults/mods/picker/reason.js", import.meta.url), "utf8"))
-  .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
-const name = (await readFile(new URL("../defaults/mods/picker/name.js", import.meta.url), "utf8"))
-  .replace(/^export /gm, "");
-const list = (await readFile(new URL("../defaults/mods/picker/list.js", import.meta.url), "utf8"))
-  .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
 const element = () => new Element();
 const commands: unknown[][] = [];
 let testSpaces: any[] = [];
@@ -38,11 +31,11 @@ const values: Record<string, any> = {
   Input: { new: element }, Button: { new: (id: string) => { const e: any = element(); e.id(id); return e; } }, InputState: { new: () => ({ handlers: {} as Record<string, any>, on(name: string, handler: any) { this.handlers[name] = handler; }, focus() {} }) },
   agents: () => testAgents, spaces: () => testSpaces, terminals: () => testTerminals, panes: () => testPanes, machines: () => [],
   image: element, pill: (_t: unknown, id: string, _icon: string, label: string, action: unknown) => { const e: any = element(); e.id(id); e.on_click(action); e.child(label); return e; },
-  window: () => ({ visible: true }), theme: () => ({ hover: "hover" }),
-  settings: () => ({ zoom: 1.2 }), props: () => ({}), shared: () => ({}),
+  window: () => ({ visible: true }), theme: () => ({ raised: "raised" }),
+  settings: () => ({ zoom: 1.2 }), props: () => ({}), shared: (key: string) => (key === "machine.here" ? "studio" : {}),
   setShared() {}, closeOverlay() { closed++; }, openOverlay() {}, run(...args: unknown[]) { commands.push(args); }, hc() {},
 };
-const Picker = new Function(...Object.keys(values), reason + name + list + source.replace(/^import .*;\n/gm, "").replace("export default class Picker", "return class Picker"))(...Object.values(values));
+const Picker = loadMod("defaults/mods/picker/main.js", "Picker", values);
 const cx = { notify() {}, stop_propagation() {}, timer: { after() {}, every() {} }, focus_handle() {}, spawn() {} };
 function picker(machines = 12) {
   testSpaces = [];
@@ -70,7 +63,7 @@ function measure(view: any, height: number) {
 }
 
 test("picker reveals keyboard selection in its measured, constrained list", () => {
-  for (const [machines, height] of [[12, 144], [0, 48]]) {
+  for (const [machines, height] of [[20, 144], [0, 48]]) {
     const view = picker(machines);
     measure(view, height);
     let tree = view.render();
@@ -80,11 +73,11 @@ test("picker reveals keyboard selection in its measured, constrained list", () =
     expect(selected.calls.top[0]).toBe(height - 32);
     expect(selected.calls.bottom[0]).toBe(0);
     const list = find(tree, "pk-list");
-    expect(list.calls.h[0]).toBeLessThanOrEqual(320);
-    list.calls.on_scroll_wheel[0]({ delta: { y: -1000 } }, cx);
+    expect(list.calls.h[0]).toBeLessThanOrEqual(460);
+    list.calls.on_scroll_wheel?.[0]({ delta: { y: -1000 } }, cx);
     expect(find(view.render(), selected.calls.id[0])).toBeDefined();
     tree.calls.on_key_down[0]({ key: "down" }, cx);
-    const first = find(view.render(), "pk-new");
+    const first = find(view.render(), "pk-actions");
     expect(first.calls.top[0]).toBeGreaterThanOrEqual(0);
     expect(first.calls.bottom[0]).toBeGreaterThanOrEqual(0);
   }
@@ -126,12 +119,12 @@ const texts = (root: any): string[] => typeof root === "string" ? [root] : (root
 test("picker lists the agent that asks first, then by recency, helpers under their agent", () => {
   const view = scene();
   const tree = view.render();
-  expect(ids(tree)).toEqual(["pk-t-ask", "pk-t-done", "pk-t-done-k", "pk-t-work", "pk-t-sh", "pk-new", "pk-space-here"]);
+  expect(ids(tree)).toEqual(["pk-t-ask", "pk-t-done", "pk-t-done-k", "pk-t-work", "pk-t-sh", "pk-actions", "pk-space-here"]);
   const asking = texts(find(tree, "pk-t-ask"));
-  expect(asking).toEqual(["Flaky test", "Permission", "This computer", "lumen-api"]);
+  expect(asking).toEqual(["Flaky test", "Permission", "studio", "lumen-api"]);
   expect(texts(find(tree, "pk-t-work"))).toContain("1:02");
   expect(texts(find(tree, "pk-t-done"))).toContain("vps");
-  expect(find(tree, "pk-t-ask").calls.bg).toEqual(["hover"]);
+  expect(find(tree, "pk-t-ask").calls.bg).toEqual(["raised"]);
   commands.length = 0;
   view.input.handlers.submit({}, cx);
   expect(commands).toEqual([["agent.focus", { terminal: "q" }]]);
@@ -150,12 +143,12 @@ test("picker calls an agent what its row and header do", () => {
 test("picker chips narrow to those that need you, work or are shells, each a button", () => {
   const view = scene();
   let tree = view.render();
-  find(tree, "pk-chip-needs").calls.on_click[0]({}, cx);
+  find(tree, "pk-chip-1").calls.on_click[0]({}, cx);
   expect(ids(view.render())).toEqual(["pk-t-ask"]);
-  find(view.render(), "pk-chip-working").calls.on_click[0]({}, cx);
+  find(view.render(), "pk-chip-2").calls.on_click[0]({}, cx);
   // A finished agent whose helper still works is work in progress.
   expect(ids(view.render())).toEqual(["pk-t-done", "pk-t-done-k", "pk-t-work"]);
-  find(view.render(), "pk-chip-shells").calls.on_click[0]({}, cx);
+  find(view.render(), "pk-chip-3").calls.on_click[0]({}, cx);
   tree = view.render();
   expect(ids(tree)).toEqual(["pk-t-sh"]);
   commands.length = 0;
@@ -174,7 +167,7 @@ test("picker search matches names, projects, machines and state words", () => {
     view.input.handlers.change({}, cx);
     const tree = view.render();
     expect(ids(tree), query).toEqual(expected);
-    expect(find(tree, `${expected[0]}`).calls.bg).toEqual(["hover"]);
+    expect(find(tree, `${expected[0]}`).calls.bg).toEqual(["raised"]);
   }
 });
 
@@ -185,7 +178,7 @@ test("picker with no results says so and offers the way back", () => {
   view.input.handlers.change({}, cx);
   let tree = view.render();
   expect(ids(tree)).toEqual(["pk-empty"]);
-  expect(texts(tree)).toContain('Nothing matches "zebra".');
+  expect(texts(tree)).toEqual(expect.arrayContaining(["No results", 'Nothing matches "zebra".']));
   // Enter and the arrows have nothing to act on.
   commands.length = 0;
   tree.calls.on_key_down[0]({ key: "down" }, cx);
@@ -198,7 +191,7 @@ test("picker with no results says so and offers the way back", () => {
 });
 
 test("picker preserves small pixel touchpad deltas", () => {
-  const view = picker();
+  const view = picker(20);
   const list = find(view.render(), "pk-list");
   for (const delta of [-1, -3.9, -4]) {
     view.scroll = 0;
@@ -220,11 +213,32 @@ test("the highlight and Enter stay on the agent that was drawn when the list sor
   expect(commands).toEqual([["agent.focus", { terminal: "d" }]]);
   const tree = view.render();
   expect(ids(tree).indexOf("pk-t-done")).toBe(2);
-  expect(find(tree, "pk-t-done").calls.bg).toEqual(["hover"]);
+  expect(find(tree, "pk-t-done").calls.bg).toEqual(["raised"]);
   // Its tab is gone before the list is drawn again: Enter goes nowhere.
   testSpaces[1].tabs = testSpaces[1].tabs.filter((tab: any) => tab.id !== "t-done");
   testPanes = testPanes.filter((pane) => pane.tab !== "t-done");
   commands.length = 0;
   view.input.handlers.submit({}, cx);
   expect(commands).toEqual([]);
+});
+
+test("the list is as tall as whole rows, so none is cut in half", () => {
+  const view = scene();
+  // Twelve more tabs: more than fits.
+  testSpaces[0].tabs.push(...Array.from({ length: 12 }, (_, i) => ({ id: `n${i}`, name: `tab ${i}` })));
+  testPanes.push(...Array.from({ length: 12 }, (_, i) => ({ tab: `n${i}`, terminal: `n${i}`, program: null, title: "", name: null })));
+  const list = find(view.render(), "pk-list");
+  const height = list.calls.h[0];
+  expect(height).toBeLessThanOrEqual(460);
+  const drawn = list.nodes.map((n) => n.calls.top[0]).filter((top) => top < height);
+  expect(Math.max(...drawn) + 57.5).toBe(height);
+});
+
+test("a shell and an agent that was looked at stand back in grey with their age", () => {
+  const view = scene();
+  testTerminals[3].created_ms = Date.now() - 3600_000;
+  const row = (id: string) => find(view.render(), id).nodes[0];
+  expect(texts(row("pk-t-sh"))).toEqual(["shell", "1h"]);
+  expect(row("pk-t-sh").nodes[1].calls.font_medium).toBeUndefined();
+  expect(row("pk-t-ask").nodes[1].calls.font_medium).toBeDefined();
 });

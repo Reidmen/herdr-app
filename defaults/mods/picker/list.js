@@ -2,6 +2,7 @@
 // agent that started them, those that call the person first, then by recency.
 import { STATES, asks, calls, descendants, families, family, placeOf, reader } from "./reason.js";
 import { telling } from "./name.js";
+import { machineName } from "./here.js";
 
 export const FILTERS = [
   ["all", "All", null],
@@ -13,7 +14,7 @@ export const FILTERS = [
 const nameOf = (pane, tab) => pane.name || (pane.program?.agent ? telling(pane) : "")
   || (tab.named === false ? pane.program?.name || tab.name : tab.name);
 
-const matches = (row, f) => !f || [row.name, row.ctx.name, row.w.name, row.program?.name, row.machine, STATES[row.state]?.word]
+const matches = (row, f) => !f || [row.name, row.ctx.name, row.w.name, row.program?.name, machineName(row.machine), STATES[row.state]?.word]
   .join(" ").toLowerCase().includes(f);
 
 const wanted = {
@@ -41,10 +42,12 @@ export function listRows({ spaces, panes, agents, terminals, slots, links, filte
         const address = pane?.terminal ?? null;
         const kids = address ? descendants(found, address).filter((a) => !paned.has(a)) : [];
         const seen = address ? family(look, [address, ...kids]) : { state: null, since: null };
-        const base = { w, ctx, machine: w.machine || "This computer" };
+        const base = { w, ctx, machine: w.machine || null };
         const row = {
           ...base, kind: "term", address, program: pane?.program ?? null, order: order++,
-          name: pane ? nameOf(pane, ctx) : ctx.name, state: seen.state, since: seen.since,
+          name: pane ? nameOf(pane, ctx) : ctx.name, state: seen.state,
+          // A shell reports no turn: since its program changed, or it started.
+          since: seen.since ?? records.get(address)?.status_ms ?? records.get(address)?.created_ms ?? null,
           many: mine.length > 1,
         };
         const helpers = kids.map((a) => {

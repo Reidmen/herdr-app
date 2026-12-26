@@ -483,16 +483,16 @@ test("every command the palette lists has the drawing of its action", () => {
   const commands = [...read("src/commands.rs").matchAll(/cmd\("([^"]+)",\s*&\[([^\]]*)\]/g)]
     .map(([, name, args]) => ({ name, about: "", args: [...args.matchAll(/(req|opt)\("([^"]+)"/g)].map((a) => ({ name: a[2], required: a[1] === "req" })) }));
   expect(commands.length).toBeGreaterThan(80);
-  const { entries, paletteIcon } = load("defaults/frame/palette/main.js", {
+  const { entries, commandIcon } = load("defaults/frame/palette/main.js", {
     commands: () => commands, layouts: () => ["main"], themes: () => [{ name: "graphite", light: false }], settings: () => ({ dark: true }),
     shared: () => "main", window: () => ({}), win: () => ({ platform: "linux" }),
-  }, "{ entries, paletteIcon }");
+  }, "{ entries, commandIcon }");
   const puzzle = icon("mod-command");
   const listed = entries();
   expect(listed.length).toBeGreaterThan(50);
-  expect(listed.filter((e: any) => paletteIcon(e.name, e.args) === puzzle).map((e: any) => e.name)).toEqual([]);
-  for (const e of listed) expect(byFile.has(`defaults/${paletteIcon(e.name, e.args)}`), e.name).toBe(true);
-  expect(paletteIcon("notes.open")).toBe(puzzle);
+  expect(listed.filter((e: any) => commandIcon(e.name, e.args) === puzzle).map((e: any) => e.name)).toEqual([]);
+  for (const e of listed) expect(byFile.has(`defaults/${commandIcon(e.name, e.args)}`), e.name).toBe(true);
+  expect(commandIcon("notes.open")).toBe(puzzle);
 });
 
 // ---- sizes
@@ -508,6 +508,8 @@ test("icons are 16, 20 or 24", () => {
       if (!ICON_HEADS.has(head) || n.getText().includes("herdr.png") || n.getText().includes("foot-")) return;
       // A done pill's tick is a mark after the word, 11 as drawn (guide.test.ts).
       if (path.endsWith("/button.js") && n.getText().includes('"tick"')) return;
+      // What is missing, in an empty place: 32 as drawn (guide.test.ts).
+      if (path.endsWith("/controls.js") && n.getText().endsWith("size(32)")) return;
       // Screenshots and layout previews are pictures, not icons.
       if (head === "image" && /^image\((path|preview)\)/.test(n.getText())) return;
       const value = n.arguments[0].getText();

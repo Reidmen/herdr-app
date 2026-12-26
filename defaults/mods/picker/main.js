@@ -6,14 +6,20 @@
 // connected machine).
 
 import { View, div, image, svg } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, Button } from "gpui-base";
+import { v_flex, h_flex, InputState } from "gpui-base";
 import { agents, spaces, panes, terminals, machines, run, hc, theme, settings, props, closeOverlay, shared, window } from "herdr";
-import { age, elapsed, hue, stateMark } from "./reason.js";
+import { age, elapsed, stateMark } from "./reason.js";
 import { FILTERS, listRows } from "./list.js";
 import { pill } from "./button.js";
+import { finder, nothing, segmented } from "./controls.js";
+import { machineName } from "./here.js";
 
 const icons = "mods/workspace-chrome/";
-const HEIGHTS = { term: 52, helper: 32, empty: 148, new: 32, space: 32 };
+// A row is the sidebar's: 57.5 high, a helper's 34. The app's own actions stand under a line.
+const HEIGHTS = { term: 57.5, helper: 34, empty: 196, new: 43, space: 32 };
+// The most of the list that shows at once, the share of the window the whole
+// may take (mod.json's height), and what stands around the list.
+const LIST = 460, MOST = 0.85, AROUND = 112;
 const heightOf = (r) => HEIGHTS[r.kind];
 // A row's own name: the list sorts itself again as agents change, so a place
 // can hold another row a moment later.
@@ -107,19 +113,7 @@ export default class Picker extends View {
   }
 
   chips(t) {
-    return h_flex().flex_none().h(34).p(2).gap(2).rounded(10).border_1().border_color(t.border)
-      .children(FILTERS.map(([id, label, icon]) => {
-        const on = this.chip === id;
-        return Button.new(`pk-chip-${id}`).flex().flex_1().h(28).gap(6).items_center().justify_center().rounded(8)
-          .cursor_pointer().aria_selected(on).accessibility_label(label).border_1().border_color("#00000000")
-          .focus((s) => s.border_color(t.ring))
-          .text_color(on ? t.foreground : t.muted)
-          .when(on, (el) => el.bg(t.selected))
-          .when(!on, (el) => el.hover((s) => s.bg(t.hover)))
-          .on_click((_e, cx) => this.show(id, cx))
-          .when(Boolean(icon), (el) => el.child(svg(icon).size(16).flex_none().text_color(on ? t.foreground : t.muted)))
-          .child(label);
-      }));
+    return segmented(t, "pk-chip", FILTERS, this.chip, (id, cx) => this.show(id, cx), { wide: true });
   }
 
   mark(t, program, size) {
@@ -129,14 +123,14 @@ export default class Picker extends View {
       : image(program.icon).size(size).flex_none();
   }
 
-  // The state at a row's end: a working one shows its time, a seen one its age.
+  // The state at a row's end: a working one shows its time, a seen one and a shell their age.
   state(t, r, now) {
-    if (!r.state) return null;
     const since = r.since ? now - r.since : null;
-    if (r.state === "seen") return since === null ? null : div().flex_none().text_size(12).text_color(t.dim).child(age(since));
-    if (r.state !== "working" || r.kind === "helper" || since === null) return stateMark(t, r.state, { size: 13 });
+    if (r.state === "seen" || (!r.state && r.kind === "term")) return since === null ? null : div().flex_none().text_size(13).text_color(t.dim).child(age(since));
+    if (!r.state) return null;
+    if (r.state !== "working" || r.kind === "helper" || since === null) return stateMark(t, r.state);
     this.counting = true;
-    return stateMark(t, r.state, { size: 13, word: elapsed(since) });
+    return stateMark(t, r.state, { word: elapsed(since) });
   }
 
   render() {
@@ -158,7 +152,11 @@ export default class Picker extends View {
     let y = 0;
     rows.forEach((r) => { tops.push(y); y += heightOf(r); });
     const total = y;
-    const height = Math.min(320, this.listHeight ?? 320);
+    // As tall as whole rows: none is cut in half at the end.
+    const window = globalThis.window?.viewport_size?.().height / settings().zoom;
+    const room = Math.min(LIST, Math.max(HEIGHTS.term, (window || Infinity) * MOST - AROUND));
+    const shown = total <= room ? total : tops.findLast((top) => top > 0 && top <= room) ?? room;
+    const height = Math.min(shown, this.listHeight ?? shown);
     const fixed = total > height;
     const maxScroll = Math.max(0, total - height);
     this.scroll = Math.max(0, Math.min(this.scroll, maxScroll));
@@ -172,44 +170,50 @@ export default class Picker extends View {
         ? el.absolute().left(0).right(0).top(tops[i] - this.scroll).bottom(height - (tops[i] + heightOf(rows[i]) - this.scroll))
         : el;
     const visible = (i) => !fixed || (tops[i] + heightOf(rows[i]) > this.scroll && tops[i] < this.scroll + height);
-    const pick = (el, r) => el.cursor_pointer().when(r === sel, (e) => e.bg(t.hover)).hover((s) => s.bg(t.hover)).on_click(() => this.go(r));
+    const pick = (el, r) => el.cursor_pointer().when(r === sel, (e) => e.bg(t.raised)).on_click(() => this.go(r));
 
     const row = (r, i) => {
       if (r.kind === "empty") {
-        const word = FILTERS.find(([id]) => id === this.chip)[1].toLowerCase();
-        const sentence = this.filter.trim() ? `Nothing matches "${this.filter.trim()}".`
-          : this.chip === "needs" ? "No agent needs you." : this.chip === "shells" ? "No shells are open." : `No agent is ${word}.`;
-        return v_flex().id("pk-empty").h(148).items_center().justify_center().gap(10)
-          .child(svg(`${icons}search.svg`).size(24).text_color(t.dim))
-          .child(div().max_w(240).text_center().text_color(t.muted).child(sentence))
-          .child(pill(t, "pk-clear", "x", this.filter.trim() ? "Clear search" : "Show all", (_e, cx) => this.clear(cx), { small: true }));
+        const query = this.filter.trim();
+        const [, label, icon] = FILTERS.find(([id]) => id === this.chip);
+        const [title, text] = query ? ["No results", `Nothing matches "${query}".`] : {
+          needs: ["Nobody needs you", "Agents that wait for you show here."],
+          working: ["Nothing is working", "Agents at work show here."],
+          shells: ["No shells", "Terminals without an agent show here."],
+        }[this.chip] ?? [label, ""];
+        return nothing(t, "pk-empty", { icon: query ? "search" : icon, title, text,
+          action: pill(t, "pk-clear", "x", query ? "Clear search" : "Show all", (_e, cx) => this.clear(cx)) });
       }
       if (r.kind === "new" || r.kind === "space") {
         const label = r.kind === "new" ? "New tab" : r.machine ? `New space on ${r.machine}` : "New space";
-        return pick(h_flex()
+        const line = pick(h_flex()
           .id(r.kind === "new" ? "pk-new" : `pk-space-${r.machine ?? "here"}`)
-          .h(32).px(12).gap(12).items_center().rounded(8).text_color(t.muted)
-          .when(r.kind === "new" && i > 0, (el) => el.border_t(1).border_color(t.border))
-          .child(svg(`${icons}${r.kind === "new" ? "app-window" : "folder"}.svg`).size(16).flex_none().text_color(t.muted))
+          .h(32).px(12).gap(10).items_center().rounded(9).text_size(13.5).text_color(t.foreground)
+          .child(h_flex().w(20).flex_none().justify_center().child(svg(`${icons}${r.kind === "new" ? "app-window" : "folder"}.svg`).size(16).flex_none().text_color(t.muted)))
           .child(label), r);
+        // The app's own actions, apart from what is open.
+        return r.kind === "space" ? line : v_flex().id("pk-actions").h(HEIGHTS.new)
+          .child(div().h(1).mx(12).my(5).flex_none().bg(i > 0 ? t.border : "#00000000")).child(line);
       }
       // A tab's only row is called by the tab's id; a split tab's rows add the terminal.
       const id = r.kind === "helper" || r.many ? `pk-${r.ctx.id}-${r.address}` : `pk-${r.ctx.id}`;
       if (r.kind === "helper") {
-        return pick(h_flex().id(id).h(32).pl(40).pr(12).gap(10).items_center().rounded(8)
-          .child(this.mark(t, r.program, 16))
-          .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.muted).child(r.name))
+        return pick(h_flex().id(id).h(HEIGHTS.helper).pl(40).pr(12).gap(10).items_center().rounded(10)
+          .child(h_flex().w(20).flex_none().justify_center().child(this.mark(t, r.program, 16)))
+          .child(div().flex_1().min_w(0).truncate().text_size(13.5).text_color(t.muted).child(r.name))
           .when(Boolean(r.state), (el) => el.child(this.state(t, r, now))), r);
       }
       const state = this.state(t, r, now);
-      return pick(v_flex().id(id).h(52).px(12).justify_center().gap(2).rounded(10)
-        .child(h_flex().gap(10).items_center()
-          .child(h_flex().w(20).flex_none().justify_center().when(r.state === "seen", (el) => el.opacity(0.55)).child(this.mark(t, r.program, 20)))
-          .child(div().flex_1().min_w(0).truncate().text_size(14).text_color(t.foreground).child(r.name))
+      // One that was looked at, and a shell, stand back in grey.
+      const quiet = r.state === "seen" || !r.state;
+      return pick(v_flex().id(id).h(HEIGHTS.term).px(12).py(9).gap(2).rounded(10)
+        .child(h_flex().h(20).flex_none().gap(10).items_center()
+          .child(h_flex().w(20).flex_none().justify_center().when(quiet, (el) => el.opacity(0.55)).child(this.mark(t, r.program, 20)))
+          .child(div().flex_1().min_w(0).truncate().text_size(14).when(!quiet, (el) => el.font_medium()).text_color(quiet ? t.dim : t.foreground).child(r.name))
           .when(Boolean(state), (el) => el.child(state)))
-        .child(h_flex().pl(30).gap(6).items_center().text_size(12).text_color(t.dim)
+        .child(h_flex().h(17.5).flex_none().pl(30).gap(5).items_center().text_size(13).text_color(t.dim)
           .child(svg(`${icons}monitor.svg`).size(16).flex_none().text_color(t.dim))
-          .child(div().flex_none().mr(6).child(r.machine))
+          .child(div().flex_none().mr(9).child(machineName(r.machine)))
           .child(div().min_w(0).truncate().child(r.w.name))), r);
     };
 
@@ -219,8 +223,6 @@ export default class Picker extends View {
       .w_full()
       .min_h(0)
       .p(12)
-      .gap(10)
-      .bg(t.popover)
       .text_size(13)
       .on_key_down((e, cx) => {
         const k = e.key;
@@ -237,12 +239,8 @@ export default class Picker extends View {
         cx.stop_propagation();
         cx.notify();
       })
-      .child(
-        h_flex().h(40).flex_none().px(14).gap(10).items_center().rounded(20).border_1().border_color(t.input ?? t.border).bg(t.raised)
-          .child(svg(`${icons}search.svg`).size(16).flex_none().text_color(t.muted))
-          .child(Input.new(this.input).flex_1().h_full().text_size(14).text_color(t.foreground)),
-      )
-      .child(this.chips(t))
+      .child(finder(t, this.input))
+      .child(div().flex_none().pt(10).pb(6).child(this.chips(t)))
       .child(
         v_flex()
           .id("pk-list")
@@ -250,7 +248,7 @@ export default class Picker extends View {
             this.listHeight = size.height / settings().zoom;
             cx.notify();
           })
-          .h(Math.min(320, total))
+          .h(shown)
           .min_h(0)
           .when(fixed, (el) =>
             el.overflow_hidden().on_scroll_wheel((e, cx) => {
