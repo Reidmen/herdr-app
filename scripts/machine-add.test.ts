@@ -4,21 +4,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 // @ts-ignore: a mod's plain JavaScript
 import * as checks from "../defaults/mods/machine-add/checks.js";
+import { loadMod } from "./mods.ts";
 
-const source = (await readFile(new URL("../defaults/mods/machine-add/main.js", import.meta.url), "utf8"))
-  .replace("export function surfaces", "function surfaces");
+const path = "defaults/mods/machine-add/main.js";
+const source = await readFile(new URL(`../${path}`, import.meta.url), "utf8");
 
-function setup(result: any) {
+function setup(result: any, given: Record<string, unknown> = {}) {
   const calls: string[][] = [];
   const overlays: unknown[] = [];
   const machines: any[] = [];
   const probes: unknown[] = [];
+  const ran: unknown[][] = [];
   const timers: ((cx: any) => void)[] = [];
   let task: Promise<void>;
   const values = {
     View: class {}, div() {}, svg() {}, TextView: {}, v_flex() {}, h_flex() {},
     InputState: { new: () => ({ on() {}, focus() {}, set_value() {} }) }, Input: {},
-    needsPerson: checks.needsPerson,
     home: () => "/home/test", readTextFile: async () => null, shared: () => false,
     theme() {}, props: () => ({ tab: "ssh" }), closeOverlay() {},
     openOverlay: (...args: unknown[]) => overlays.push(args),
@@ -34,8 +35,10 @@ function setup(result: any) {
       }
       return { code: 0, stdout: JSON.stringify({ machines }) };
     },
+    run: (name: string, args: unknown) => ran.push([name, args]), settings: () => ({}),
+    ...given,
   };
-  const MachineAdd = new Function(...Object.keys(values), source.replace(/^import .*;\n/gm, "").replace("export default class MachineAdd", "return class MachineAdd"))(...Object.values(values));
+const MachineAdd = loadMod(path, "MachineAdd", values);
   const view = new MachineAdd();
   const cx = {
     notify() {}, focus_handle: () => ({ focus() {} }), spawn(fn: any) { task = fn(cx); },
@@ -43,7 +46,7 @@ function setup(result: any) {
   };
   view.init({}, cx);
   return {
-    view, calls, overlays, machines, probes,
+    view, calls, overlays, machines, probes, ran,
     async add(target = "my-host") {
       await task;
       view.typed = target;
@@ -54,36 +57,107 @@ function setup(result: any) {
   };
 }
 
-for (const kind of ["hc_missing", "incompatible", "login_needed", "auth_failed", "host_key"]) {
-  test(`${kind} gives terminal instructions without starting a terminal`, async () => {
-    const s = setup({ code: 1, stdout: JSON.stringify({ error: { kind, message: "needs attention" } }) });
-    await s.add();
-    expect(s.view.state["my-host"]).toContain("Couldn't add my-host here");
-    expect(s.view.state["my-host"]).toContain("`hc machine add my-host`");
-    expect(s.view.state["my-host"]).toContain("`hc machine --help`");
-    expect(s.view.isAdded("my-host")).toBe(false);
-    expect(s.calls.every((args) => args[0] === "machine")).toBe(true);
-    expect(s.overlays).toEqual([]);
+// What the page says after hc's answer: its rows, its sentence, and the two pills.
+type Drawn = { tag: string; args: any[]; calls: [string, any[]][]; kids: any[] };
+function el(tag: string, ...args: any[]): any {
+  const node: Drawn = { tag, args, calls: [], kids: [] };
+  const proxy: any = new Proxy(node, { get: (target, key: string) => (key in target ? (target as any)[key] : (...a: any[]) => {
+    if (key === "when") { if (a[0]) a[1](proxy); } else if (key === "child") target.kids.push(a[0]);
+    else if (key === "children") target.kids.push(...a[0]); else target.calls.push([key, a]);
+    return proxy;
+  }) });
+  return proxy;
+}
+const all = (n: any): any[] => (n?.kids ? [n, ...n.kids.flatMap(all)] : []);
+const words = (n: any): string => (typeof n === "string" ? n : (n?.kids ?? []).map(words).join(""));
+const idOf = (n: any) => n.calls.find(([k]: [string]) => k === "id")?.[1][0];
+const drawing = {
+  div: () => el("div"), h_flex: () => el("h_flex"), v_flex: () => el("v_flex"), svg: (p: string) => el("svg", p), image: (p: string) => el("image", p),
+  Input: { new: () => el("input") }, Button: { new: (id: string) => el("button").id(id) }, theme: () => ({}), window: () => ({}), settings: () => ({}),
+  spaces: () => [], terminals: () => [] as any[], layout: () => null,
+};
+async function refused(error: any, target = "vps", known = false) {
+  const s = setup({ code: 1, stdout: JSON.stringify({ error }) }, drawing);
+  if (known) s.machines.push({ target, name: target, state: "needs_login" });
+  await s.add(target);
+  const tree = s.view.render();
+  const row = (id: string) => all(tree).find((n) => idOf(n) === id);
+  const pills = all(tree).filter((n) => ["ma-copy-" + target, "ma-back", "ma-retry"].includes(idOf(n)));
+  return {
+    s, tree, said: words(tree),
+    rows: all(tree).filter((n) => /^ma-check-/.test(idOf(n) ?? "")).map((n) => words(n)),
+    circle: all(row("ma-step-checks")).find((n) => n.tag === "svg").args[0].split("/").pop(),
+    pills: pills.map((n) => [words(n), n.calls.find(([k]: [string]) => k === "bg")[1][0]]),
+  };
+}
+
+for (const kind of ["login_needed", "needs_login", "auth_failed", "host_key"]) {
+  test(`${kind}: only the checks reached are listed, the circle says it failed, and the command to run is the blue pill`, async () => {
+    const r = await refused({ kind, message: "vps wants a login typed by a person: ssh said Permission denied (publickey)" });
+    expect(r.rows).toEqual(["Machine reachedOK", "LoginRefused"]);
+    expect(r.circle).toBe("alert-circle-filled.svg");
+    expect(r.said).toContain("Run\u00a0hc machine add vps, then retry.");
+    // hc's and ssh's own words stay out of it, and so does markup.
+    expect(r.said).not.toMatch(/Permission denied|publickey|`/);
+    expect(r.pills.map(([word]) => word)).toEqual(["Copy command", "Retry"]);
+    expect(r.s.view.isAdded("vps")).toBe(false);
+    expect(r.s.calls.every((args) => args[0] === "machine")).toBe(true);
+    expect(r.s.overlays).toEqual([]);
   });
 }
 
-for (const message of ["Enter password", "Enter passphrase", "new host key", "Permission denied", "needs a login"]) {
-  test(`${message} also gives instructions`, async () => {
-    const s = setup({ code: 1, stderr: JSON.stringify({ error: { kind: "other", message } }) });
-    await s.add();
-    expect(s.view.state["my-host"]).toContain("`hc machine add my-host`");
-  });
-}
+test("a machine hc already has is logged in to again; one it hasn't is added in a terminal", async () => {
+  const why = { kind: "needs_login" };
+  expect((await refused(why, "vps", true)).said).toContain("hc machine login vps, then retry.");
+  // `hc machine login vps` answers "unknown machine" for one that isn't added.
+  expect(checks.wayPast(why, "vps", "vps", false)).toEqual({ command: "hc machine add vps" });
+});
+
+test("a name that leads nowhere is not found, and the way on is another name", async () => {
+  const r = await refused({ kind: "unreachable", message: "cannot reach vps: ssh: Could not resolve hostname vps: Name or service not known" });
+  expect(r.rows).toEqual(["MachineNot found"]);
+  expect(r.said).toContain("No machine is called vps. Check the name, then retry.");
+  expect(r.said).not.toMatch(/ssh:|hostname|password/);
+  expect(r.pills.map(([word]) => word)).toEqual(["Change the host", "Retry"]);
+});
+
+test("a machine that is there but doesn't answer says so", async () => {
+  const r = await refused({ kind: "unreachable", message: "cannot reach vps: ssh: connect to host vps port 22: Connection refused" });
+  expect(r.rows).toEqual(["MachineNo answer"]);
+  expect(r.said).toContain("Run\u00a0ssh vps, then retry.");
+  expect(r.said).not.toContain("port 22");
+});
+
+test("while hc works only the first check is on its way: it answers once, at the end", async () => {
+  const s = setup({ code: 0, stdout: "{}" }, drawing);
+  s.view.state.vps = "adding";
+  Object.assign(s.view, { step: "checks", target: "vps" });
+  const rows = all(s.view.render()).filter((n) => /^ma-check-/.test(idOf(n) ?? "")).map((n) => words(n));
+  expect(rows).toEqual(["MachineChecking"]);
+});
+
+test("connected: every check passed, on the Checks step, and what runs there with the way to it", async () => {
+  const claude = { agent: true, key: "claude", name: "Claude Code", icon: "icons/claude.svg", tint: false };
+  const s = setup({ code: 0, stdout: "{}" }, { ...drawing, terminals: () => [{ address: "vps/t1", state: "live", program: claude }] });
+  await s.add("vps");
+  const tree = s.view.render();
+  expect(all(tree).filter((n) => /^ma-check-/.test(idOf(n) ?? "")).map((n) => words(n))).toEqual(["Machine reachedOK", "Logged inOK", "herdr-core foundOK"]);
+  expect(all(all(tree).find((n) => idOf(n) === "ma-step-checks")).find((n) => n.tag === "svg").args[0]).toEndWith("/check.svg");
+  // It runs without a space: it can be opened. Enter presses the same.
+  expect(words(all(tree).find((n) => idOf(n) === "ma-show"))).toBe("Open Claude Code");
+  s.view.handle = { is_focused: () => true };
+  s.view.key({ key: "enter" }, { stop_propagation() {} });
+  expect(s.ran).toEqual([["terminal.peek", { terminal: "vps/t1" }]]);
+});
 
 for (const [target, quoted] of [
   ["ssh://user@[::1]:2222", "'ssh://user@[::1]:2222'"],
   ["host';echo $HOME", "'host'\\'';echo $HOME'"],
 ]) {
-  test(`instructions quote ${target} as one shell argument`, async () => {
-    const s = setup({ code: 1, stdout: JSON.stringify({ error: { kind: "host_key" } }) });
-    await s.add(target);
-    expect(s.view.state[target]).toContain(`\`hc machine add ${quoted}\``);
-    expect(s.calls.find((args) => args[1] === "add")?.[2]).toBe(target);
+  test(`the command quotes ${target} as one shell argument`, async () => {
+    const r = await refused({ kind: "host_key" }, target);
+    expect(r.said).toContain(`hc machine add ${quoted}`);
+    expect(r.s.calls.find((args) => args[1] === "add")?.[2]).toBe(target);
     const shell = Bun.spawnSync(["sh", "-c", `printf '%s' ${quoted}`]);
     expect(shell.exitCode).toBe(0);
     expect(shell.stdout.toString()).toBe(target);
@@ -95,7 +169,7 @@ test("pending guidance clears when another terminal adds the host and checks Mac
   await s.add();
   await s.poll();
   expect(s.view.pending.has("my-host")).toBe(true);
-  expect(s.view.state["my-host"]).toContain("hc machine add my-host");
+  expect(s.view.state["my-host"]).toBe("failed");
   expect(s.probes).toEqual([]);
   s.machines.push({ target: "my-host", name: "remote" });
   await s.poll();
@@ -110,10 +184,10 @@ test("pending guidance clears when another terminal adds the host and checks Mac
   expect(s.calls.length).toBeGreaterThan(count);
 });
 
-test("other failures keep their message and do not poll", async () => {
+test("a machine that can't be reached is not polled for", async () => {
   const s = setup({ code: 1, stdout: JSON.stringify({ error: { kind: "offline", message: "connection refused" } }) });
   await s.add();
-  expect(s.view.state["my-host"]).toBe("connection refused");
+  expect(s.view.why["my-host"].message).toBe("connection refused");
   const count = s.calls.length;
   await s.poll();
   expect(s.calls.length).toBe(count);
@@ -218,12 +292,12 @@ function herdSetup(respond: (args: string[], options: { on?: string }) => unknow
   // The real pill, drawn with the same fake elements.
   const pillSource = buttonSource.replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
   Object.assign(values, new Function("div", "svg", "h_flex", "Button", `${pillSource}\nreturn { alpha, pill };`)(element, element, element, { new: (id: string) => element().id(id) }));
+  const { Copied } = loadMod("defaults/mods/machine-add/copied.js", "{ Copied }", values);
   const HerdAdd = new Function(...Object.keys(values), herdSource.replace(/^import .*;\n/gm, "").replace("export class HerdAdd", "return class HerdAdd"))(...Object.values(values));
-  const MachineAdd = new Function("View", "props", "closeOverlay", "run", source.replace(/^import .*;\n/gm, "").replace("export default class MachineAdd", "return class MachineAdd"))(
-    values.View, () => ({ overlay: "add" }), (id: string) => closed.push(id),
-    (command: string, args: unknown) => returned.push([command, args]),
-  );
+  const MachineAdd = loadMod(path, "MachineAdd", { ...values, props: () => ({ overlay: "add" }), closeOverlay: (id: string) => closed.push(id),
+    run: (command: string, args: unknown) => returned.push([command, args]) });
   const view = new MachineAdd();
+  view.copied = new Copied();
   view.herd = new HerdAdd(view, {}, cx);
   async function settled() {
     while (tasks.length) await Promise.all(tasks.splice(0));
@@ -373,23 +447,21 @@ test("Escape from the Settings hand-off cancels the invite and returns to Your h
   expect(screen.returned).toEqual([["app.settings", { section: "machines" }]]);
 });
 
-test("the checks claim only what is known, and name the one that failed", () => {
-  expect(checks.CHECKS.map((c: string[]) => c[1])).toEqual(["Machine reached", "Login", "herdr-core found"]);
-  expect(checks.checkStates("adding")).toEqual(["checking", "unchecked", "unchecked"]);
-  expect(checks.checkStates("ok")).toEqual(["ok", "ok", "ok"]);
-  const states = (kind: string, message = "") => checks.checkStates({ kind, message });
-  expect(states("unreachable", "ssh: Could not resolve hostname")).toEqual(["refused", "unchecked", "unchecked"]);
-  for (const kind of ["auth_failed", "login_needed", "host_key"]) expect(states(kind)).toEqual(["ok", "refused", "unchecked"]);
-  expect(states("unreachable", "Permission denied (publickey)")).toEqual(["ok", "refused", "unchecked"]);
-  expect(states("hc_missing")).toEqual(["ok", "ok", "missing"]);
-  expect(states("incompatible")).toEqual(["ok", "ok", "old"]);
-  expect(states("usage", "a machine by that name is here")).toEqual(["unchecked", "unchecked", "unchecked"]);
+test("the checks claim only what is known, and end at the one that failed", () => {
+  const states = (result: unknown) => checks.checkRows(result).map((row: any) => `${row.label}: ${row.state}`);
+  expect(states("adding")).toEqual(["Machine: checking"]);
+  expect(states("ok")).toEqual(["Machine reached: ok", "Logged in: ok", "herdr-core found: ok"]);
+  expect(states({ kind: "unreachable", message: "Host key verification failed." })).toEqual(["Machine reached: ok", "Login: refused"]);
+  expect(states({ kind: "hc_missing", message: "hc is not installed on vps" })).toEqual(["Machine reached: ok", "Logged in: ok", "herdr-core: missing"]);
+  expect(states({ kind: "incompatible" })).toEqual(["Machine reached: ok", "Logged in: ok", "herdr-core: old"]);
+  expect(states({ kind: "usage", message: "a machine by that name is here" })).toEqual(["Machine: failed"]);
 });
 
-test("the fix is the exact command for the check that failed", () => {
-  expect(checks.fixCommand({ kind: "unreachable" }, "vps")).toBe("ssh vps");
-  expect(checks.fixCommand({ kind: "host_key" }, "vps")).toBe("hc machine add vps");
-  expect(checks.fixCommand({ kind: "hc_missing" }, "'a b'")).toBe("hc machine add 'a b'");
+test("the way past is the exact command for the check that failed", () => {
+  const way = (why: unknown, quoted = "vps") => checks.wayPast(why, "vps", quoted);
+  expect(way({ kind: "unreachable", message: "timed out" })).toEqual({ command: "ssh vps" });
+  expect(way({ kind: "hc_missing" }, "'a b'")).toEqual({ command: "hc machine add 'a b'" });
+  expect(way({ kind: "usage", message: "a machine by that name is here\nmore" })).toEqual({ text: "A machine by that name is here." });
 });
 
 test("adding walks from the host to its checks to connected", async () => {

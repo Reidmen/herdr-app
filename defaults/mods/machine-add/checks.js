@@ -1,14 +1,21 @@
-// What `hc machine add` says about each thing it needs, as three named checks
-// with the fix for the one that failed.
+// What `hc machine add` says about each thing it needs, as named checks with
+// the way past the one that failed.
+//
+// It makes them in one go: a single ssh call reaches the machine, logs in and
+// starts herdr-core there, and it answers once, at the end. So while it runs
+// only the first can be said to be on its way, and nothing is ticked before
+// the answer.
 
+// id, what it is called while open or failed, what it is called once passed.
 export const CHECKS = [
-  ["reached", "Machine reached", "mods/workspace-chrome/monitor.svg"],
-  ["login", "Login", "mods/workspace-chrome/key-round.svg"],
-  ["core", "herdr-core found", "icons/shell.svg"],
+  ["reached", "Machine", "Machine reached", "mods/workspace-chrome/monitor.svg"],
+  ["login", "Login", "Logged in", "mods/workspace-chrome/key-round.svg"],
+  ["core", "herdr-core", "herdr-core found", "icons/shell.svg"],
 ];
 
+const LOGIN = ["login_needed", "needs_login", "auth_failed", "host_key"];
 // Something only a person can answer, in a terminal.
-export const needsPerson = (why) => ["hc_missing", "incompatible", "login_needed", "auth_failed", "host_key"].includes(why?.kind)
+export const needsPerson = (why) => ["hc_missing", "incompatible", ...LOGIN].includes(why?.kind)
   || /password|passphrase|host key|permission denied|login/i.test(why?.message ?? "");
 
 // The check that failed, or null when hc didn't say which.
@@ -18,19 +25,34 @@ export function failedAt(why) {
   return why.kind === "unreachable" || why.kind === "offline" ? "reached" : null;
 }
 
-// Each check's answer. result: "adding", "ok", or what hc refused with. Only
-// what is known is claimed: checks after a failure haven't been made.
-export function checkStates(result) {
-  if (result === "ok") return ["ok", "ok", "ok"];
-  if (result === "adding") return ["checking", "unchecked", "unchecked"];
+// ssh's own words for a name that leads nowhere.
+export const unknownName = (why) => failedAt(why) === "reached"
+  && /resolve hostname|name or service not known|nodename nor servname|no such host|no address associated/i.test(why.message ?? "");
+
+// The checks reached so far, each { id, label, icon, state }. result: "adding",
+// "ok", or what hc refused with. One after a failure hasn't been made: it isn't listed.
+export function checkRows(result) {
+  const row = ([id, open, passed, icon], state) => ({ id, label: state === "ok" ? passed : open, icon, state });
+  if (result === "ok") return CHECKS.map((check) => row(check, "ok"));
+  if (result === "adding") return [row(CHECKS[0], "checking")];
   const at = CHECKS.findIndex(([id]) => id === failedAt(result));
-  const bad = result.kind === "hc_missing" ? "missing" : result.kind === "incompatible" ? "old" : "refused";
-  return CHECKS.map((_, i) => (at < 0 || i > at ? "unchecked" : i < at ? "ok" : bad));
+  if (at < 0) return [row(CHECKS[0], "failed")];
+  const bad = { hc_missing: "missing", incompatible: "old" }[result.kind] ?? (at > 0 ? "refused" : unknownName(result) ? "unknown" : "silent");
+  return CHECKS.slice(0, at + 1).map((check, i) => row(check, i < at ? "ok" : bad));
 }
 
-// The exact command that lets a person past the failed check.
-export function fixCommand(why, quoted) {
-  return failedAt(why) === "reached" ? `ssh ${quoted}` : `hc machine add ${quoted}`;
+// What to do about it: { command } to run and then retry, or { text } where no
+// command helps. known: hc has the machine already, so its login can be
+// repeated; for one that isn't added, `hc machine login` answers "unknown
+// machine", and adding it in a terminal is what asks for the password.
+export function wayPast(why, target, quoted, known = false) {
+  const at = failedAt(why);
+  if (at === "login") return { command: `hc machine ${known ? "login" : "add"} ${quoted}` };
+  if (at === "core") return { command: `hc machine add ${quoted}` };
+  if (unknownName(why)) return { text: `No machine is called ${target}. Check the name, then retry.` };
+  if (at === "reached") return { command: `ssh ${quoted}` };
+  const said = (why.message ?? "").split("\n", 1)[0].trim();
+  return { text: said ? said.replace(/^./, (c) => c.toUpperCase()).replace(/[^.!?]$/, "$&.") : "It was not added." };
 }
 
 // What runs on a connected machine: a mark and a count for each program.

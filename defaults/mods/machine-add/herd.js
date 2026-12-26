@@ -17,13 +17,12 @@ function text(t, content) {
 }
 
 function card(t) {
-  return v_flex().gap(8).p(12).rounded(9).border_1().border_color(t.border).bg(t.card);
+  return v_flex().gap(8).p(16).rounded(16).border_1().border_color(t.border).bg(t.popover);
 }
 
 function field(t, label, state) {
   return v_flex().flex_1().min_w(0).gap(4).child(text(t, label))
-    .child(Input.new(state).h(32).px(9).items_center().rounded(7).border_1()
-      .border_color(t.input).bg(t.canvas).text_size(13).text_color(t.foreground));
+    .child(Input.new(state).h(32).px(10).items_center().rounded(9).bg(t.raised).text_size(13.5).text_color(t.foreground));
 }
 
 // Core returns unit squares with a four-module quiet zone. Paint that geometry
@@ -208,7 +207,6 @@ export class HerdAdd {
     this.joined = null;
     this.error = null;
     this.sshFallback = null;
-    this.copied = false;
     cx.notify();
     cx.spawn(async cx => {
       try {
@@ -344,11 +342,9 @@ export class HerdAdd {
         .child(v_flex().flex_grow(1).flex_basis(230).min_w(0).gap(8)
           .child(div().font_semibold().child("Invite a computer or phone"))
           .child(text(t, "Scan with Herdr on your phone, or paste the code in Herdr on another computer."))
-          .child(h_flex().gap(6).items_center().p(7).rounded(7).border_1().border_color(t.border).bg(t.canvas)
-            .child(div().flex_1().min_w(0).truncate().font_family("JetBrains Mono").text_size(12).child(command))
-            .child(pill(t, "herd-copy", this.copied ? "check" : "copy", this.copied ? "Copied" : "Copy", (_e, cx) => {
-              cx.write_to_clipboard(command); this.copied = true; cx.notify();
-            }, { kind: "main", small: true })))
+          .child(h_flex().gap(6).items_center().p(7).rounded(7).bg(t.raised)
+            .child(div().flex_1().min_w(0).truncate().font_family("JetBrains Mono").text_size(12.5).child(command))
+            .child(this.owner.copied.pill(t, "herd-copy", command, "Copy", { kind: "main", small: true })))
           .child(h_flex().gap(8).justify_between()
             .child(text(t, this.sshRunning ? "Connecting over SSH…" : "Waiting for device to join…"))
             .child(text(t, remaining(ticket.expires_at))))

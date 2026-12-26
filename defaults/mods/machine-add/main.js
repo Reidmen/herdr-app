@@ -1,13 +1,19 @@
-// Add a device to your herd or connect a machine over SSH.
+// Connect a machine over SSH, or add a device to your herd: a page in the
+// place of the work area, beside the sidebar. Esc goes back.
 import { View, div, image, svg } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, TextView } from "gpui-base";
-import { hc, exec, home, readTextFile, shared, theme, props, closeOverlay, run, spaces, terminals } from "herdr";
+import { v_flex, h_flex, InputState } from "gpui-base";
+import { hc, exec, home, readTextFile, settings, shared, theme, props, closeOverlay, run, spaces, terminals } from "herdr";
 import { HerdAdd } from "./herd.js";
 import { alpha, pill } from "./button.js";
-import { CHECKS, checkStates, found, fixCommand, needsPerson } from "./checks.js";
+import { checkRows, found, needsPerson, wayPast } from "./checks.js";
+import { field, segmented } from "./controls.js";
+import { Copied } from "./copied.js";
+import { windowButtons } from "./page.js";
+import { surfaces } from "./surface.js";
 
 const I = (name) => `mods/workspace-chrome/${name}.svg`;
 const shellArg = (target) => /^[a-z0-9_@%+=:,./-]+$/i.test(target) ? target : "'" + target.replace(/'/g, "'\\''") + "'";
+const mono = () => settings()?.font_family ?? "JetBrains Mono";
 
 // An Include's files, as ssh finds them: ~ is home, a relative path is
 // under ~/.ssh, and a pattern matches files (through sh; none where there's no sh).
@@ -52,66 +58,6 @@ async function parseConfig(text, hosts = [], depth = 0) {
   return hosts;
 }
 
-function rgb(hex) {
-  const value = hex.slice(1, 7);
-  return [0, 2, 4].map(offset => parseInt(value.slice(offset, offset + 2), 16));
-}
-
-function mix(from, to, amount) {
-  const end = rgb(to);
-  return "#" + rgb(from).map((value, i) =>
-    Math.round(value + (end[i] - value) * amount).toString(16).padStart(2, "0")
-  ).join("");
-}
-
-function luminance(color) {
-  const [r, g, b] = rgb(color).map(value => {
-    const channel = value / 255;
-    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
-  });
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-}
-
-function contrast(a, b) {
-  const light = Math.max(a, b);
-  const dark = Math.min(a, b);
-  return (light + 0.05) / (dark + 0.05);
-}
-
-// Keep the surface and text colors in sync with Settings, which loads separately.
-export function surfaces(t) {
-  // Some layouts use a terminal background that cannot carry chrome text.
-  const foregroundLuminance = luminance(t.foreground);
-  const base = [t.background, t.popover, t.surface].find(color =>
-    color && contrast(foregroundLuminance, luminance(color)) >= 4.5
-  ) ?? t.background;
-  const dark = luminance(base) < 0.179;
-  const tintInk = contrast(foregroundLuminance, luminance(base)) >= 4.5
-    ? t.foreground : dark ? "#ffffff" : "#000000";
-  const tint = amount => mix(base, tintInk, amount);
-  const canvas = dark ? base : tint(0.033);
-  const card = dark ? tint(0.055) : base;
-  const canvasLuminance = luminance(canvas);
-  const cardLuminance = luminance(card);
-  const ink = cardLuminance < 0.179 ? "#ffffff" : "#000000";
-  const readable = color => {
-    if (!color) return ink;
-    for (let step = 0; step < 10; step++) {
-      const candidate = step === 0 ? color : mix(color, ink, step / 10);
-      const light = luminance(candidate);
-      if (contrast(light, canvasLuminance) >= 4.5 && contrast(light, cardLuminance) >= 4.5) return candidate;
-    }
-    return ink;
-  };
-  const foreground = readable(t.foreground);
-  const muted = readable(t.muted);
-  const dim = readable(tint(dark ? 0.55 : 0.61));
-  const danger = readable(t.error ?? t.blocked);
-  const plate = tint(dark ? 0.11 : 0.055);
-  const plateHover = tint(dark ? 0.17 : 0.095);
-  return { canvas, card, plate, plateHover, foreground, muted, dim, danger };
-}
-
 const herdEnabled = () => Boolean(shared("herd.enabled"));
 
 export default class MachineAdd extends View {
@@ -122,8 +68,8 @@ export default class MachineAdd extends View {
     this.tab = !this.herdOn || options?.tab === "ssh" ? "ssh" : "herd";
     this.hosts = null;
     this.added = [];
-    this.state = {}; // target -> "adding" | error text
-    this.step = "host"; // host, checks, connected
+    this.state = {}; // target -> "adding" | "failed"
+    this.step = "host"; // host, checks, connected (the checks, all passed)
     this.target = ""; // what the checks are about
     this.why = {}; // target -> what hc refused with
     this.pending = new Set();
@@ -135,6 +81,7 @@ export default class MachineAdd extends View {
     this.inputFocused = false;
     this.input.on("focus", (_e, cx) => { this.inputFocused = true; cx.notify(); });
     this.input.on("blur", (_e, cx) => { this.inputFocused = false; cx.notify(); });
+    this.copied = new Copied(cx.timer);
     this.macs = {}; // target -> { name, core } for an added Mac
     this.opened = {};
     this.handle = cx.focus_handle();
@@ -168,7 +115,8 @@ export default class MachineAdd extends View {
       this.added = [];
     }
     for (const target of this.pending) {
-      if (!this.isAdded(target)) continue;
+      // In the list isn't connected: one whose login was refused is there too.
+      if (!this.added.some((m) => [m.target, m.name, m.host].includes(target) && !["needs_login", "unreachable"].includes(m.state))) continue;
       this.pending.delete(target);
       delete this.state[target];
       if (this.target === target) this.step = "connected";
@@ -193,7 +141,7 @@ export default class MachineAdd extends View {
     this.state[target] = "adding";
     this.target = target;
     this.step = "checks";
-    // The field is gone from view: Escape must still reach the dialog.
+    // The field is gone from view: Escape and Enter must still reach the page.
     this.handle?.focus();
     cx.notify();
     cx.spawn(async (cx) => {
@@ -211,14 +159,11 @@ export default class MachineAdd extends View {
         this.typed = "";
         await this.refresh();
         await this.checkMac(target);
-      } else if (needsPerson(why)) {
-        this.why[target] = why;
-        const quoted = shellArg(target);
-        this.pending.add(target);
-        this.state[target] = `Couldn't add ${target} here: it needs you to answer something (a password, a new host key, or installing herdr-core there). Run \`hc machine add ${quoted}\` in a terminal. \`hc machine --help\` shows the options.`;
       } else {
         this.why[target] = why;
-        this.state[target] = why.message || "it didn't work";
+        this.state[target] = "failed";
+        // Done by hand in a terminal, it shows up in the list: watch for it.
+        if (needsPerson(why)) this.pending.add(target);
       }
       await this.refresh();
       cx.notify();
@@ -236,56 +181,35 @@ export default class MachineAdd extends View {
     if (os === "Darwin") this.macs[target] = { name: m.name, core: core ?? "~/.local/bin/herdr-core" };
   }
 
-  logoutCard(t, m) {
-    const command = `sudo loginctl enable-linger -- ${shellArg(m.logout_linger_user ?? "<user>")}`;
-    return v_flex().id(`ma-logout-${m.name}`).mx(10).mb(8).p(12).gap(8).rounded(10)
-      .bg(alpha(t.blocked, 0.08)).border_1().border_color(alpha(t.blocked, 0.25))
-      .child(div().text_size(12.8).font_semibold().text_color(t.foreground).child(`Agents on ${m.name} stop when you disconnect`))
-      .child(div().text_size(12.5).line_height("18px").text_color(t.muted)
-        .child("The server ends your programs when your last login closes, for example when your laptop sleeps."))
-      .child(div().text_size(12.5).text_color(t.muted).child(`Run this on ${m.name} once:`))
-      .child(h_flex().gap(8).items_center()
-        .child(div().flex_1().min_w(0).text_size(12).text_color(t.foreground).child(command))
-        .child(this.copyPill(t, `ma-logout-copy-${m.name}`, command)));
+  // Something about the machine worth doing once, under its checks.
+  advice(t, id, title, text, rest) {
+    return v_flex().id(id).mx(16).mt(8).p(14).gap(8).rounded(9).bg(t.raised)
+      .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child(title))
+      .child(div().text_size(12.5).line_height("17px").text_color(t.muted).child(text))
+      .children(rest);
   }
 
-  copyPill(t, id, command, label = "Copy") {
-    const copied = this.copiedCommand === command;
-    return pill(t, id, copied ? "check" : "copy", copied ? "Copied" : label,
-      (_e, cx) => { cx.write_to_clipboard(command); this.copiedCommand = command; cx.notify(); }, { small: true });
+  logoutCard(t, m) {
+    const command = `sudo loginctl enable-linger -- ${shellArg(m.logout_linger_user ?? "<user>")}`;
+    return this.advice(t, `ma-logout-${m.name}`, `Agents on ${m.name} stop when you disconnect`,
+      `The server ends your programs when your last login closes, for example when your laptop sleeps. Run this on ${m.name} once:`, [
+        h_flex().gap(8).items_center()
+          .child(div().flex_1().min_w(0).text_size(12.5).font_family(mono()).text_color(t.foreground).child(command))
+          .child(this.copied.pill(t, `ma-logout-copy-${m.name}`, command, "Copy", { small: true }))]);
   }
 
   macCard(t, target) {
     const mac = this.macs[target];
-    return v_flex()
-      .mx(10)
-      .mb(8)
-      .p(12)
-      .gap(8)
-      .rounded(10)
-      .bg(alpha(t.blocked, 0.08))
-      .border_1()
-      .border_color(alpha(t.blocked, 0.25))
-      .child(div().text_size(12.8).font_semibold().text_color(t.foreground).child(`${mac.name} is a Mac: allow its folders once`))
-      .child(
-        div()
-          .text_size(12.5)
-          .line_height("18px")
-          .text_color(t.muted)
-          .child("macOS asks on the Mac's own screen before an agent reads Desktop, Documents or Downloads, and waits until someone answers. Give herdr-core Full Disk Access there and it never asks again: in the list, press + and pick this file:"),
-      )
-      .child(div().px(8).py(4).rounded(6).bg(t.canvas).border_1().border_color(t.border).text_size(12).text_color(t.foreground).child(mac.core))
-      .child(
-        h_flex()
-          .gap(8)
-          .items_center()
+    return this.advice(t, `ma-mac-card-${mac.name}`, `${mac.name} is a Mac: allow its folders once`,
+      "macOS asks on the Mac's own screen before an agent reads Desktop, Documents or Downloads, and waits until someone answers. Give herdr-core Full Disk Access there and it never asks again: in the list, press + and pick this file:", [
+        div().text_size(12.5).font_family(mono()).text_color(t.foreground).child(mac.core),
+        h_flex().gap(8).items_center().flex_wrap()
           .child(pill(t, `ma-mac-${target}`, "external-link", `Open the setting on ${mac.name}`, (_e, cx) => {
             exec("open", ["x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"], { on: mac.name }).catch(() => null);
             this.opened[target] = true;
             cx.notify();
-          }, { kind: "main", small: true }))
-          .when(Boolean(this.opened[target]), (el) => el.child(div().text_size(12).text_color(t.dim).child("It's open on the Mac's screen."))),
-      );
+          }, { small: true }))
+          .when(Boolean(this.opened[target]), (el) => el.child(div().text_size(12.5).text_color(t.dim).child("It's open on the Mac's screen.")))]);
   }
 
   dismiss(cx) {
@@ -321,26 +245,16 @@ export default class MachineAdd extends View {
   }
 
   tabs(t) {
-    return h_flex().gap(3).p(3).rounded(8).bg(t.canvas)
-      .children([["herd", "Your herd"], ["ssh", "Over SSH"]].map(([tab, label]) =>
-        h_flex().id("ma-tab-" + tab).flex_1().h(29).gap(7).items_center().justify_center().rounded(6)
-          .cursor_pointer().hover(s => s.bg(t.plateHover))
-          .when(this.tab === tab, el => el.bg(t.plate).text_color(t.foreground))
-          .when(this.tab !== tab, el => el.text_color(t.muted))
-          .on_click((_e, cx) => this.selectTab(tab, cx))
-          .child(div().text_size(13).font_medium().child(label))
-          .when(tab === "herd" && this.herd?.status?.joined === false, el => el.child(div().px(5).rounded(4).bg(alpha(t.accent, 0.14))
-            .text_color(t.accent).text_size(10).child("Recommended")))));
+    return h_flex().w_full().px(16).pb(20).justify_center()
+      .child(segmented(t, "ma-tab", [["herd", "Your herd", "layers"], ["ssh", "Over SSH", "terminal"]], this.tab, (tab, cx) => this.selectTab(tab, cx)));
   }
 
   key(e, cx) {
-    if (e.key === "escape") { this.dismiss(cx); cx.stop_propagation(); }
-  }
-
-  message(t, target) {
-    const text = String(this.state[target]).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-    return div().text_size(12).line_height("18px").text_color(t.muted)
-      .child(TextView.html(`ma-message-${target}`, `<span>${text}</span>`).selectable(true));
+    if (e.key === "escape") this.dismiss(cx);
+    // Off the field, Enter presses the blue one.
+    else if (e.key === "enter" && this.tab === "ssh" && this.step !== "host" && this.handle?.is_focused?.() && this.main) this.main(e, cx);
+    else return;
+    cx.stop_propagation();
   }
 
   goTo(step, cx) {
@@ -350,70 +264,57 @@ export default class MachineAdd extends View {
     cx.notify();
   }
 
-  // Host, Checks, Connected: a picture and a word each, the current one blue.
+  // Host, Checks, Connected: a picture and a word each, joined by a line. The
+  // current one is blue, and says itself how it stands.
   stepper(t) {
-    const at = ["host", "checks", "connected"].indexOf(this.step);
-    const busy = this.step === "checks" && this.state[this.target] === "adding";
-    const failed = this.step === "checks" && !busy && Boolean(this.state[this.target]);
-    const steps = [["host", "Host", "monitor"], ["checks", "Checks", "check"], ["connected", "Connected", "plug"]];
-    return h_flex().w_full().items_start().children(steps.flatMap(([id, label, icon], i) => {
-      const current = i === at;
-      const ink = current ? t.solid_foreground : i < at ? t.foreground : t.dim;
-      const glyph = svg(I(current && busy ? "spinner" : current && failed ? "alert-circle-filled" : icon)).size(20).text_color(ink);
-      const node = v_flex().id(`ma-step-${id}`).w(76).flex_shrink(0).items_center().gap(8)
+    const failed = this.state[this.target] === "failed";
+    const at = this.step === "host" ? 0 : 1;
+    const checks = this.step === "connected" ? "check" : failed ? "alert-circle-filled" : at ? "spinner" : "check";
+    return h_flex().flex_none().w_full().pt(8).px(26).pb(20).items_start().children([["host", "Host", "monitor"], ["checks", "Checks", checks], ["connected", "Connected", "plug"]].flatMap(([id, label, icon], i) => {
+      const current = i === at, past = i < at;
+      const ink = current ? t.solid_foreground : past ? t.foreground : t.dim;
+      const glyph = svg(I(icon)).size(20).text_color(ink);
+      const node = v_flex().id(`ma-step-${id}`).w(76).flex_none().items_center().gap(7)
         .child(div().size(44).rounded(22).flex().items_center().justify_center().border_1()
-          .border_color(current ? t.solid : t.border).bg(current ? t.solid : i < at ? t.plate : "#00000000")
-          .child(current && busy ? glyph.spin(1600) : glyph))
-        .child(div().text_size(12).text_color(current ? t.foreground : t.muted).when(current, el => el.font_semibold()).child(label));
+          .border_color(current ? t.solid : t.border).bg(current ? t.solid : past ? t.raised : t.background)
+          .child(icon === "spinner" ? glyph.spin(1600) : glyph))
+        .child(div().text_size(13).line_height("17.5px").text_color(current ? t.foreground : past ? t.muted : t.dim).when(current, el => el.font_semibold()).child(label));
       // Back to the host: the one step that can be gone to.
-      const step = id === "host" && this.step === "checks"
-        ? node.cursor_pointer().role("button").accessibility_label("Change the host").tooltip("Change the host").on_click((_e, cx) => this.goTo("host", cx))
-        : node;
-      return i ? [div().flex_1().h(1).mt(22).bg(t.border), step] : [step];
+      const step = past ? node.cursor_pointer().role("button").accessibility_label("Change the host").tooltip("Change the host")
+        .tab_index(0).focus_ring(t.ring).on_click((_e, cx) => this.goTo("host", cx)) : node;
+      // From circle to circle.
+      return i ? [div().flex_1().h(1).mt(22).mx(-16).bg(t.border), step] : [step];
     }));
   }
 
-  hostRow(t, host) {
-    const from = [host.user, host.hostname].filter(Boolean).join("@") || (host.aliases.length ? `also ${host.aliases.join(", ")}` : "");
-    return v_flex().flex_none().child(h_flex().id(`ma-row-${host.alias}`).flex_none().h(44).px(4).gap(12).items_center().rounded(8)
-      .cursor_pointer().hover(s => s.bg(t.plateHover)).on_click((_e, cx) => this.add(host.alias, cx))
-      // hc can't tell what kind of machine a name is: the plain computer.
-      .child(svg(I("monitor")).size(16).text_color(t.muted))
+  // The guide's list row: an icon, a name, a grey line under it, what stands at the end.
+  row(t, id, icon, label, about, end) {
+    return h_flex().id(id).w_full().flex_none().h(about ? 45 : 32).px(20).gap(10).items_center()
+      .child(div().w(18).flex_none().flex().justify_center().child(svg(icon).size(16).flex_none().text_color(t.muted)))
       .child(v_flex().flex_1().min_w(0)
-        .child(div().truncate().text_size(14).text_color(t.foreground).child(host.alias))
-        .child(div().truncate().text_size(12).text_color(t.dim).child(from ? `${from}, from your SSH config` : "From your SSH config")))
-      .child(pill(t, `ma-add-${host.alias}`, "plus", "Add", (_e, cx) => this.add(host.alias, cx), { small: true })));
-  }
-
-  addedRow(t, m) {
-    const connected = m.state === undefined || m.state === "connected";
-    return v_flex()
-      .child(h_flex().id(`ma-added-${m.name}`).h(32).px(4).gap(12).items_center()
-        .child(svg(I("monitor")).size(16).text_color(t.muted))
-        .child(div().flex_none().text_size(14).text_color(t.foreground).child(m.name))
-        .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.dim).child(m.target ?? ""))
-        .child(h_flex().gap(6).items_center().text_size(12).text_color(t.muted)
-          .child(svg(I(connected ? "check" : "wifi-off")).size(16).text_color(t.muted)).child(connected ? "Added" : "Added, not reachable")))
-      .when(Boolean(this.macs[m.target]), (el) => el.child(this.macCard(t, m.target)))
-      .when(m.keeps_running_after_logout === false, el => el.child(this.logoutCard(t, m)));
+        .child(div().truncate().text_size(13.5).line_height("18.2px").text_color(t.foreground).child(label))
+        .when(Boolean(about), el => el.child(div().truncate().text_size(12.5).line_height("16.9px").text_color(t.dim).child(about))))
+      .child(end);
   }
 
   hostStep(t) {
     const hosts = (this.hosts ?? []).filter(h => !this.isAdded(h.alias));
-    return v_flex().min_h(0).gap(8)
-      .child(div().text_size(13).text_color(t.muted).child("How SSH reaches it"))
-      .child(Input.new(this.input).h(40).px(12).items_center().rounded(8).border_1()
-        .border_color(this.inputFocused ? t.accent : t.input).bg(t.plate).text_size(14).text_color(t.foreground))
-      .when(this.hosts === null, el => el.child(div().py(8).text_size(12).text_color(t.dim).child("Reading ~/.ssh/config…")))
-      .when(hosts.length > 0, el => el.child(v_flex().id("ma-hosts").mt(8).max_h(230).min_h(0).flex_shrink(1).overflow_y_scroll()
-        .children(hosts.map(h => this.hostRow(t, h)))))
-      .when(this.added.length > 0, el => el.child(v_flex().id("ma-added").max_h(200).min_h(0).overflow_y_scroll()
-        .child(div().px(4).py(6).text_size(12).text_color(t.dim).child("Already connected"))
-        .children(this.added.map(m => this.addedRow(t, m)))))
-      .child(pill(t, "ma-next", "arrow-right", "Next", (_e, cx) => this.add(this.typed, cx), { kind: "main", off: !this.typed.trim() }).w_full().mt(8));
+    this.main = null;
+    return v_flex().w_full()
+      .child(v_flex().pt(4).px(16).pb(24)
+        .child(div().pl(4).pb(10).text_size(14).line_height("20.3px").text_color(t.muted).child("How SSH reaches it"))
+        .child(field(t, this.input)))
+      // hc can't tell what kind of machine a name is: the plain computer.
+      .children(hosts.map(h => {
+        const from = [h.user, h.hostname].filter(Boolean).join("@") || (h.aliases.length ? `also ${h.aliases.join(", ")}` : "");
+        return this.row(t, `ma-row-${h.alias}`, I("monitor"), h.alias, from ? `${from}, from your SSH config` : "From your SSH config",
+          pill(t, `ma-add-${h.alias}`, "plus", "Add", (_e, cx) => this.add(h.alias, cx), { small: true }));
+      }))
+      .child(h_flex().pt(12).px(16)
+        .child(pill(t, "ma-next", "arrow-right", "Next", (_e, cx) => (this.typed.trim() ? this.add(this.typed, cx) : this.input.focus()), { kind: "main" }).w_full()));
   }
 
-  checkRow(t, [id, label, icon], state) {
+  checkRow(t, { id, label, icon, state }) {
     const red = t.error ?? t.blocked;
     const [word, mark, color] = {
       ok: ["OK", "circle-check-filled", t.done],
@@ -421,34 +322,38 @@ export default class MachineAdd extends View {
       refused: ["Refused", "alert-circle-filled", red],
       missing: ["Missing", "alert-circle-filled", red],
       old: ["Too old", "alert-circle-filled", red],
-      unchecked: ["Not checked yet", "circle", t.dim],
+      unknown: ["Not found", "alert-circle-filled", red],
+      silent: ["No answer", "alert-circle-filled", red],
+      failed: ["Not added", "alert-circle-filled", red],
     }[state];
     const glyph = svg(I(mark)).size(16).text_color(color);
-    return h_flex().id(`ma-check-${id}`).h(32).px(4).gap(12).items_center()
-      .child(svg(icon).size(16).text_color(t.muted))
-      .child(div().flex_1().min_w(0).text_size(14).text_color(t.foreground).child(label))
-      .child(h_flex().gap(5).items_center().text_size(12).text_color(color)
-        .when(state !== "unchecked", el => el.font_semibold())
-        .child(state === "checking" ? glyph.spin(1600) : glyph)
-        .child(word));
+    return this.row(t, `ma-check-${id}`, icon, label, null, h_flex().flex_none().gap(5).items_center().text_size(13).font_semibold().text_color(color)
+      .child(state === "checking" ? glyph.spin(1600) : glyph).child(word));
+  }
+
+  // The two answers under a failed check, half the row each: what helps in blue.
+  actions(left, right) {
+    return h_flex().w_full().px(16).pt(10).gap(8).children([left, right].map(el => el.flex_1().min_w(0)));
   }
 
   checksStep(t) {
-    const target = this.target;
-    const adding = this.state[target] === "adding";
-    const why = this.why[target];
-    const states = checkStates(adding ? "adding" : why ?? "ok");
-    const command = why && fixCommand(why, shellArg(target));
-    return v_flex().gap(4)
-      .children(CHECKS.map((check, i) => this.checkRow(t, check, states[i])))
-      .when(Boolean(why) && !adding, el => el.child(v_flex().id("ma-fix").mt(10).gap(10)
-        .child(this.message(t, target))
-        .when(command.startsWith("ssh "), c => c.child(div().text_size(12).text_color(t.muted).child("Check that this logs in without a password:")))
-        .child(div().px(12).py(10).rounded(8).bg(t.plate).text_size(12).font_family("JetBrains Mono").text_color(t.foreground).child(command))
-        .child(h_flex().gap(8).flex_wrap()
-          .child(this.copyPill(t, `ma-copy-${target}`, command, "Copy command"))
-          .child(pill(t, "ma-retry", "refresh-cw", "Retry", (_e, cx) => this.add(target, cx), { kind: "main", small: true }))
-          .child(pill(t, "ma-back", "chevron-left", "Back", (_e, cx) => this.goTo("host", cx), { small: true })))));
+    const target = this.target, why = this.why[target];
+    const failed = this.state[target] === "failed" && why;
+    const column = v_flex().w_full().children(checkRows(failed ? why : "adding").map(check => this.checkRow(t, check)));
+    this.main = null;
+    if (!failed) return column;
+    const { command, text } = wayPast(why, target, shellArg(target), this.isAdded(target));
+    const retry = (kind) => pill(t, "ma-retry", "refresh-cw", "Retry", (_e, cx) => this.add(target, cx), { kind });
+    const line = h_flex().w_full().flex_wrap().pt(4).px(20).text_size(14).line_height("20.7px").text_color(t.muted);
+    if (!command) {
+      this.main = (_e, cx) => this.goTo("host", cx);
+      return column.child(line.child(div().min_w(0).child(text)))
+        .child(this.actions(pill(t, "ma-back", "pencil", "Change the host", this.main, { kind: "main" }), retry("neutral")));
+    }
+    this.main = (_e, cx) => this.copied.copy(command, cx);
+    return column
+      .child(line.child("Run\u00a0").child(div().min_w(0).text_size(13).font_family(mono()).child(command)).child(", then retry."))
+      .child(this.actions(this.copied.pill(t, `ma-copy-${target}`, command, "Copy command", { kind: "main" }), retry("neutral")));
   }
 
   connectedStep(t) {
@@ -456,26 +361,27 @@ export default class MachineAdd extends View {
     const name = m?.name ?? this.target;
     const running = found(terminals(), name);
     const first = spaces().find(s => s.machine === name);
-    return v_flex().gap(10)
-      .child(div().text_size(14).font_medium().text_color(t.foreground).child(`${name} is connected`))
-      .when(running.length === 0, el => el.child(div().text_size(12).text_color(t.muted).child("Nothing is running there yet.")))
-      .children(running.map(g => h_flex().id(`ma-found-${g.key}`).h(32).px(4).gap(12).items_center()
-        .when(Boolean(g.icon) && g.tint, el => el.child(svg(g.icon).size(20).text_color(t.foreground)))
-        .when(Boolean(g.icon) && !g.tint, el => el.child(image(g.icon).size(20)))
-        .child(div().flex_1().text_size(14).text_color(t.foreground).child(g.name))
-        .child(div().text_size(12).text_color(t.muted).child(String(g.count)))))
+    const agent = terminals().find(k => k.state === "live" && k.address.startsWith(`${name}/`) && k.program?.agent);
+    const go = (command, args) => () => { closeOverlay(props().overlay); run(command, args); };
+    // An agent that runs there without a space is looked at where it is.
+    this.main = first ? go("space.select", { id: first.id })
+      : agent ? go("terminal.peek", { terminal: agent.address })
+        : go("space.new", { machine: name });
+    const label = first ? "Show its spaces" : agent ? `Open ${agent.program.name}` : "New space there";
+    return v_flex().w_full()
+      .children(checkRows("ok").map(check => this.checkRow(t, check)))
+      .child(h_flex().id("ma-found").pt(4).px(20).gap(20).items_center().text_size(14).line_height("20.3px").text_color(t.muted)
+        .when(!running.length, el => el.child("Nothing is running there yet."))
+        .children(running.map(g => h_flex().id(`ma-found-${g.key}`).flex_none().gap(7).items_center().tooltip(`${g.name}: ${g.count}`)
+          .child(g.icon && !g.tint ? image(g.icon).size(20) : svg(g.icon ?? "icons/agent.svg").size(20).text_color(t.muted))
+          .child(String(g.count)))))
       .when(Boolean(this.macs[this.target]), (el) => el.child(this.macCard(t, this.target)))
       .when(m?.keeps_running_after_logout === false, el => el.child(this.logoutCard(t, m)))
-      .child(pill(t, "ma-show", first ? "layers" : "plus", first ? "Show its spaces" : "New space there", () => {
-        closeOverlay(props().overlay);
-        if (first) run("space.select", { id: first.id });
-        else run("space.new", { machine: name });
-      }, { kind: "main" }).w_full().mt(8))
-      .child(pill(t, "ma-another", "plug", "Connect another", (_e, cx) => this.goTo("host", cx)).w_full());
+      .child(h_flex().pt(10).px(16).child(pill(t, "ma-show", first ? "layers" : agent ? "eye" : "plus", label, this.main, { kind: "main" }).w_full()));
   }
 
   ssh(t) {
-    return v_flex().min_h(0).w_full().max_w(448).mx_auto().py(8).gap(24)
+    return v_flex().w_full()
       .child(this.stepper(t))
       .child(this.step === "host" ? this.hostStep(t) : this.step === "checks" ? this.checksStep(t) : this.connectedStep(t));
   }
@@ -483,23 +389,17 @@ export default class MachineAdd extends View {
   render() {
     const colors = theme();
     const t = { ...colors, ...surfaces(colors) };
-    const title = this.tab === "ssh" ? "Connect a machine" : this.herd?.title ?? "Add a machine";
+    const buttons = windowButtons(t);
     return v_flex().id("machine-add").track_focus(this.handle)
       .on_key_down((e, cx) => this.key(e, cx))
-      .on_action("overlay.close", (_e, cx) => { this.dismiss(cx); cx.stop_propagation(); }).w_full().min_h(0)
-      .max_h(620)
-      .overflow_y_scroll().p(16).gap(10).bg(t.canvas).text_color(t.foreground)
-      .child(h_flex().gap(10).items_center()
-        .when(this.fromSettings, el => el.child(pill(t, "ma-settings-back", "chevron-left", this.herdOn ? "Your herd" : "Machines",
-          (_e, cx) => this.dismiss(cx), { small: true })))
-        .when(this.fromSettings, el => el.child(div().text_size(13).text_color(t.dim).child("/")))
-        .child(div().flex_1().min_w(0).truncate().text_size(this.fromSettings ? 16 : 20).font_semibold().child(title))
-        .child(div().id("ma-esc").size(32).min_w(32).rounded(16).flex().items_center().justify_center().text_color(t.dim)
-          .cursor_pointer().role("button").accessibility_label("Close").tooltip("Close")
-          .hover(s => s.bg(t.plateHover).text_color(t.foreground)).on_click((_e, cx) => this.dismiss(cx))
-          .child(svg(I("x")).size(16))))
-      .when(this.dismissing, el => el.child(div().text_size(12).text_color(t.muted).child("Closing…")))
-      .when(!this.dismissing, el => el.when(this.herdOn, row => row.child(this.tabs(t)))
-        .child(this.tab === "ssh" ? this.ssh(t) : this.herd.render(t)));
+      .on_action("overlay.close", (_e, cx) => { this.dismiss(cx); cx.stop_propagation(); })
+      .relative().size_full().min_h(0).bg(t.background).text_color(t.foreground)
+      // The column of the guide: 480 wide in the middle, 72 from the top whatever the step.
+      .child(div().id("ma-scroll").flex_1().min_h(0).overflow_y_scroll()
+        .child(v_flex().w_full().max_w(this.tab === "ssh" ? 480 : 640).mx_auto().pt(72).pb(22)
+          .when(this.dismissing, el => el.child(div().px(20).text_size(14).text_color(t.muted).child("Closing…")))
+          .when(!this.dismissing, el => el.when(this.herdOn, row => row.child(this.tabs(t)))
+            .child(this.tab === "ssh" ? this.ssh(t) : div().px(16).child(this.herd.render(t))))))
+      .when(Boolean(buttons), el => el.child(div().absolute().top(12).right(14).child(buttons)));
   }
 }

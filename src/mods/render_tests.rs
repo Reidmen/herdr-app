@@ -1362,7 +1362,7 @@ fn machine_logout_warning_tracks_current_remote_state(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
     for state in ["false", "true", "null", "undefined"] {
-        let setup = format!("this.tab = 'ssh'; this.hosts = []; this.added = [{{name:'cloud', target:'host', keeps_running_after_logout:{state}, logout_linger_user:'-alice'}}];");
+        let setup = format!("this.tab = 'ssh'; this.step = 'connected'; this.target = 'host'; this.hosts = []; this.added = [{{name:'cloud', target:'host', keeps_running_after_logout:{state}, logout_linger_user:'-alice'}}];");
         let tree = describe(cx, &staged, "mods/machine-add", false, props(), updates("current", "current"), Some(&setup)).unwrap();
         assert_eq!(tree.contains("Agents on cloud stop when you disconnect"), state == "false", "{tree}");
         assert_eq!(tree.contains("ma-logout-copy-cloud"), state == "false", "{tree}");
@@ -1381,9 +1381,9 @@ fn machine_picker_keeps_long_lists_scrollable(cx: &mut TestAppContext) {
         cx, &staged, "mods/machine-add", false, props(), updates("current", "current"),
         Some("this.tab = 'ssh'; this.hosts = Array.from({length: 30}, (_, i) => ({alias: `host-${i}`, aliases: []}));"),
     ).unwrap();
-    let scroll = tree.lines().find(|line| line.contains("ma-hosts")).unwrap();
-    assert!(scroll.contains("overflow_y_scroll") && !scroll.contains("overflow_y_scrollbar"), "{tree}");
-    assert!(scroll.contains(".min_h[Number(0.0)]"), "{tree}");
+    // The page scrolls as one, and a small window squeezes no row.
+    let scroll = tree.lines().find(|line| line.contains("ma-scroll")).unwrap();
+    assert!(scroll.contains("overflow_y_scroll") && scroll.contains(".min_h[Number(0.0)]"), "{tree}");
     assert!(tree.contains("ma-row-host-29"), "{tree}");
     assert_eq!(tree.matches(".flex_none").count(), 60, "rows must not shrink into the viewport: {tree}");
 }
@@ -1403,13 +1403,13 @@ fn machine_add_needing_input_keeps_the_picker_and_shows_instructions(cx: &mut Te
     window.update(cx, |_, window, cx| {
         let tree = session.describe(window, cx).unwrap();
         assert!(tree.contains("machine-add"), "{tree}");
-        assert!(tree.contains("ma-message-host"), "{tree}");
+        assert!(tree.contains("ma-retry"), "{tree}");
         assert!(tree.contains("hc machine add host"), "{tree}");
         window.remove_window();
     }).unwrap();
     let calls = calls.borrow();
     assert!(calls.unexpected.is_empty(), "{:?}", calls.unexpected);
-    assert!(!calls.effects.iter().any(|(name, _)| name == "openOverlay" || name == "closeOverlay"), "the picker stays open without a setup dialog");
+    assert!(!calls.effects.iter().any(|(name, _)| name == "openOverlay" || name == "closeOverlay"), "the page stays open without a setup dialog");
 }
 
 #[gpui::test]
