@@ -1,6 +1,8 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, props, run, theme, home } from "herdr";
+import { panes, props, run, theme, home, openOverlay, layout } from "herdr";
+import { pill } from "./button.js";
+import { NARROW, note, tick, watch } from "./esc.js";
 
 function icon(p, size, color) {
   if (!p?.icon) return null;
@@ -34,22 +36,32 @@ function programInk(theme, background) {
 }
 
 export default class Pane extends View {
-  init() { this.hovered = false; }
+  init(_props, cx) { tick(this, cx); }
 
-  button(t, id, icon, label, command, args) {
+  // One round More button: split, zoom, close and the rest are in the pane menu,
+  // with their icons and shortcuts.
+  more(t, p, name) {
     return div()
-      .id(id)
-      .p(2)
-      .rounded(4)
+      .id(`ph-more-${p.pane}`)
+      .size(32)
+      .flex_none()
+      .flex()
+      .items_center()
+      .justify_center()
+      .rounded(16)
       .text_color(t.dim)
+      .cursor_pointer()
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .accessibility_label(label)
-      .tooltip(label)
+      .active((s) => s.opacity(0.7))
+      .accessibility_label(`More actions for ${name}`)
+      .tooltip("More")
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => {
         cx.stop_propagation();
-        run(command, args);
+        openOverlay({ mod: layout()?.terminal_menu ?? "menu", kind: "popup", width: 260, height: 320,
+          props: { tab: "pane", target: { pane: p.pane, terminal: p.terminal } } });
       })
-      .child(svg(icon).size(16));
+      .child(svg("mods/workspace-chrome/ellipsis.svg").size(20));
   }
 
   render() {
@@ -65,6 +77,7 @@ export default class Pane extends View {
     const name = p.name || ((p.program?.agent || p.program?.shell) && p.program.name) || title || p.program?.name || "terminal";
     const pic = icon(p.program, 16, p.focused ? t.foreground : t.dim);
     const st = p.status;
+    const esc = watch(this, p.terminal, st);
     return h_flex()
       .id(`pane-head-${pane}`)
       .size_full()
@@ -73,8 +86,12 @@ export default class Pane extends View {
       .items_center()
       .when(!background, el => el.bg(t.background))
       .text_size(12.5)
-      .on_hover((hovered, cx) => { this.hovered = hovered; cx.notify(); })
       .on_click(() => run("pane.focus", { pane }))
+      .on_size_change(({ width }, cx) => {
+        if (this.narrow === width < NARROW) return;
+        this.narrow = width < NARROW;
+        cx.notify();
+      })
       .when(Boolean(pic), (el) => el.child(div().flex_none().opacity(p.focused || background ? 1 : 0.6).child(pic)))
       .child(div().flex_none().truncate().max_w(260).font_medium().text_color(p.focused ? t.foreground : t.muted).child(name))
       .when(p.zoomed, el => el.child(h_flex().id(`ph-zoomed-${pane}`).flex_none().h(20).px(7).gap(5).items_center().rounded(6)
@@ -84,13 +101,11 @@ export default class Pane extends View {
         .child(svg("mods/workspace-chrome/layout-grid.svg").size(16))
         .child(`Zoomed · ${all.filter(o => o.tab === p.tab).length} panes`)))
       .child(div().flex_1().truncate().text_color(t.dim).child(p.branch ? `${folder(p.cwd)} · ${p.branch}` : folder(p.cwd)))
-      .when(st === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(16).flex_none().text_color(t.working).spin(900)))
+      .when(Boolean(esc), el => el.child(note(t, esc, `ph-esc-${pane}`, pill, p.terminal, this.narrow)))
+      // "Still working" already shows the ring: one icon for one fact.
+      .when(st === "working" && esc !== "still", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(16).flex_none().text_color(t.working).spin(900)))
       .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
       .when(st === "done", el => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
-      .when(this.hovered, el => el
-        .child(this.button(t, `ph-r-${pane}`, "mods/pane/split-right.svg", "Split right", "pane.split", { direction: "right", pane }))
-        .child(this.button(t, `ph-d-${pane}`, "mods/pane/split-down.svg", "Split down", "pane.split", { direction: "down", pane }))
-        .child(this.button(t, `ph-z-${pane}`, p.zoomed ? "mods/workspace-chrome/layout-grid.svg" : "mods/pane/zoom.svg", p.zoomed ? "Show all panes" : "Zoom pane", "pane.zoom", { pane }))
-        .child(this.button(t, `ph-x-${pane}`, "mods/workspace-chrome/x.svg", "Close pane", "pane.close", { pane })));
+      .child(this.more(t, p, name));
   }
 }

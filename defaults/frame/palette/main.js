@@ -72,6 +72,36 @@ const HIDDEN = new Set([
   "app.palette", "app.hide", "app.hide_others", "app.show_all", "app.theme", "app.settings",
 ]);
 
+// The drawing of each command's action (mods/workspace-chrome/ names, or a whole
+// path), so no row is told apart by its words alone.
+const ICONS = {
+  "tab.new": "plus", "mod.open": "search", "tab.rename": "pencil", "tab.close": "x",
+  "tab.next": "chevron-right", "tab.prev": "chevron-left",
+  "pane.split:right": "mods/pane/split-right.svg", "pane.split:down": "mods/pane/split-down.svg",
+  "pane.close": "x", "pane.zoom": "mods/pane/zoom.svg", "pane.rename": "pencil",
+  "pane.go:left": "arrow-left", "pane.go:right": "arrow-right", "pane.go:up": "arrow-up", "pane.go:down": "arrow-down",
+  "pane.swap:left": "arrow-left-right", "pane.swap:right": "arrow-left-right", "pane.swap:up": "arrow-up-down", "pane.swap:down": "arrow-up-down",
+  "space.new": "plus", "space.rename": "pencil", "space.close": "trash",
+  "space.next": "chevron-right", "space.prev": "chevron-left",
+  "layout.switch": "layout-dashboard", "layout.reset": "rotate-ccw", "layout.clone": "copy-plus", "mod.clone": "copy-plus",
+  "terminal.open": "icons/shell.svg", "terminal.copy": "copy", "terminal.paste": "clipboard", "terminal.paste_image": "image",
+  "terminal.search": "search", "terminal.select_all": "text-select", "terminal.select": "text-cursor",
+  "terminal.clear_selection": "square-dashed", "terminal.scroll": "chevrons-up-down", "terminal.show": "eye",
+  "agent.next": "chevron-right", "agent.prev": "chevron-left",
+  "window.minimize": "mods/tabs/win-min.svg", "window.maximize": "mods/tabs/win-max.svg", "window.close": "mods/tabs/win-close.svg",
+  "app.settings": "settings", "app.help": "keyboard", "app.welcome": "hand", "app.whats_new": "sparkles",
+  "app.feedback": "messages-square", "app.theme": "palette", "app.reset": "rotate-ccw",
+  "app.zoom_in": "zoom-in", "app.zoom_out": "zoom-out", "app.zoom_reset": "rotate-ccw",
+  "app.check_updates": "refresh-cw", "app.download_update": "download", "app.update_core": "download", "app.update": "rotate-cw",
+  "app.restart": "rotate-cw", "app.test_notification": "bell", "app.quit": "log-out",
+};
+
+// A mod's own entry, or a command newer than this list, is drawn as a mod's piece.
+function paletteIcon(name, args = {}) {
+  const icon = ICONS[`${name}:${args.direction}`] ?? ICONS[name] ?? "puzzle";
+  return icon.includes("/") ? icon : `mods/workspace-chrome/${icon}.svg`;
+}
+
 function titleOf(name) {
   const [noun, verb] = name.split(".");
   return { group: noun.charAt(0).toUpperCase() + noun.slice(1), title: `${verb.replace(/_/g, " ")} ${noun}`.replace(/^./, (c) => c.toUpperCase()) };
@@ -410,6 +440,7 @@ export default class Palette extends View {
           .when(on, (el) => el.bg(t.selected))
           .hover((s) => s.bg(t.hover))
           .on_click(() => this.go(r.e))
+          .child(svg(paletteIcon(r.e.name, r.e.args)).size(16).flex_none().text_color(on ? t.foreground : t.muted))
           .child(div().flex_1().min_w(0).child(this.title(t, r.e.title, r.hits, on)))
           .when(Boolean(this.query), (el) => el.child(div().text_size(11.5).text_color(t.dim).child(r.e.group)))
           .when(Boolean(k), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(formatShortcut(k, mac)))),

@@ -6,6 +6,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { run, props, closeOverlay, openOverlay, theme, keys, window, terminals, spaces, panes, exec } from "herdr";
+import { sendEsc } from "./esc.js";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s) {
@@ -19,6 +20,24 @@ async function checkout(folder, on) {
   const common = await exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: folder, on });
   if (top.code !== 0 || common.code !== 0) return null;
   return common.stdout.trim() === `${top.stdout.trim()}/.git` ? "main" : "linked";
+}
+
+// The agents a close would interrupt, counted as the close question counts them:
+// working or asking, and the helpers that end with what closes.
+function interrupted(all, addresses) {
+  const doomed = [...addresses];
+  for (let i = 0; i < doomed.length; i++) {
+    for (const t of all) if (t.die_with_parent && t.parent === doomed[i] && !doomed.includes(t.address)) doomed.push(t.address);
+  }
+  return all.filter((t) => doomed.includes(t.address)
+    && [t.status, ...Object.values(t.records ?? {}).map((r) => r.state)].some((s) => s === "working" || s === "blocked"));
+}
+
+// "Close pane, ends Codex": a row that ends a running agent says so.
+function closing(label, addresses) {
+  const hit = interrupted(terminals(), addresses);
+  if (!hit.length) return label;
+  return `${label}, ends ${hit.length > 1 ? `${hit.length} agents` : hit[0].program?.name ?? "the agent"}`;
 }
 
 function items(p, git) {
@@ -52,14 +71,16 @@ function items(p, git) {
             ]
           : []),
         ...(parent ? [[`Send back to ${parent.name || parent.address}`, "terminal.park", { terminal: term.address }]] : []),
-        ...(inTab ? [["Close pane", "pane.close", { pane: tg.pane }]] : []),
+        // The literal key, only while the agent works.
+        ...(term?.status === "working" ? [["Send Esc", "terminal.send_key", { keys: "escape", terminal: term.address }]] : []),
+        ...(inTab ? [[closing("Close pane", [tg.terminal]), "pane.close", { pane: tg.pane }]] : []),
       ];
     }
     case "tab":
       return [
         ["Rename", "tab.rename", { id: tg.id }],
         ["New tab", "tab.new", { space: tg.space }],
-        ["Close", "tab.close", { id: tg.id }],
+        [closing("Close", panes().filter((p) => p.tab === tg.id).map((p) => p.terminal)), "tab.close", { id: tg.id }],
       ];
     case "space":
       return [
@@ -80,6 +101,8 @@ function items(p, git) {
   }
 }
 
+const ends = ([, command, args]) => command.endsWith(".close") || (command === "worktree" && args.action === "remove");
+
 // One drawing per action. A row without an entry here is a bug: add its icon.
 const ICONS = {
   "pane.rename": "pencil", "tab.rename": "pencil", "space.rename": "pencil",
@@ -87,6 +110,7 @@ const ICONS = {
   "pane.zoom": "mods/pane/zoom.svg",
   "terminal.right_click:program": "mouse", "terminal.right_click:menu": "mouse",
   "terminal.park": "corner-up-left",
+  "terminal.send_key": "square",
   "pane.close": "x", "tab.close": "x",
   // Ending a space ends what runs in it, so it isn't the x that closes a menu.
   "space.close": "trash",
@@ -176,7 +200,8 @@ export default class Menu extends View {
     const it = items(props(), this.git)[i];
     if (!it) return;
     closeOverlay(props()?.overlay);
-    if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
+    if (it[1] === "terminal.send_key") sendEsc(it[2].terminal);
+    else if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
     else run(it[1], it[2]);
   }
 
@@ -202,7 +227,8 @@ export default class Menu extends View {
       .children(
         list.map((it, i) =>
           v_flex()
-            .when(i > 0 && (it[1].endsWith(".close") || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
+            // Send Esc and Close stand apart from the rest; with both, one line over the pair.
+            .when(i > 0 && (it[1] === "terminal.send_key" || (it[1].endsWith(".close") && list[i - 1][1] !== "terminal.send_key") || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
             .child(h_flex()
             .id(`mi-${i}`)
             .h(31)
@@ -211,12 +237,13 @@ export default class Menu extends View {
             .rounded(7)
             .items_center()
             .justify_between()
-            .text_color(t.foreground)
+            // Red for what ends something.
+            .text_color(ends(it) ? t.error ?? t.blocked : t.foreground)
             .when(i === this.at, (el) => el.bg(t.selected))
             .hover((s) => s.bg(t.hover))
             .on_click((_e, cx) => this.choose(i, cx))
-            .child(svg(menuIcon(it[1], it[2])).size(16).flex_none().text_color(t.muted))
-            .child(div().flex_1().child(it[0]))
+            .child(svg(menuIcon(it[1], it[2])).size(16).flex_none().text_color(ends(it) ? t.error ?? t.blocked : t.muted))
+            .child(div().flex_1().min_w(0).truncate().child(it[0]))
             .child(div().text_size(11).text_color(t.dim).child(shortcut(it[1], it[2])))),
         ),
       );

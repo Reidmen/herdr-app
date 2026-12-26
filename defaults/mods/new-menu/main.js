@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, spaces, panes, knownAgents, run, openOverlay, closeOverlay, props, window, keys, shared, setShared } from "herdr";
+import { theme, spaces, panes, knownAgents, run, openOverlay, closeOverlay, props, window, keys, shared, setShared, home } from "herdr";
 
 // The last agents each machine reported, shown at once while knownAgents() checks again.
 const KNOWN = "new-menu.agents";
@@ -80,13 +80,31 @@ export default class NewMenu extends View {
       .on_click(() => { if (enabled) { closeOverlay(props().overlay); action(); } })
       .child(icon).child(div().flex_1().child(name)).child(div().text_size(11).text_color(t.dim).child(hint));
   }
+  // Where what you pick will start: the machine, and the folder new terminals in
+  // this space start in (its focused pane's, else the folder it was made in).
+  where(t, space) {
+    const machine = space?.machine;
+    const tabs = new Set((space?.tabs ?? []).filter(c => c.active).map(c => c.id));
+    const shown = panes().filter(p => tabs.has(p.tab));
+    let folder = (shown.find(p => p.focused) ?? shown[0])?.cwd || space?.folder || "";
+    const mine = machine ? "" : home();
+    if (mine && (folder === mine || folder.startsWith(mine + "/"))) folder = "~" + folder.slice(mine.length);
+    const part = (icon, text) => h_flex().gap(6).items_center().min_w(0)
+      .child(svg(`mods/workspace-chrome/${icon}.svg`).size(16).flex_none())
+      .child(div().min_w(0).truncate().child(text));
+    return v_flex().id("where").flex_none().px(9).pt(6).pb(8).gap(4)
+      .child(div().text_size(14).font_semibold().text_color(t.foreground).child("New"))
+      .child(h_flex().gap(12).min_w(0).text_size(11.5).text_color(t.muted)
+        .child(part(machine ? "server" : "monitor", machine ?? "This computer").flex_none())
+        .when(Boolean(folder), el => el.child(part("folder", folder))));
+  }
   render() {
     const t = theme();
     const space = spaces().find(s => s.active);
     const startAgent = agent => run("tab.new", { space: space?.id, argv: agent.run });
     const installed = this.agents.filter(a => a.installed);
     const choices = this.failed ? installed : [...installed, ...this.agents.filter(a => !a.installed).slice(0, 2)];
-    return v_flex().min_h(0).w_full().h(Math.min(491, 167 + Math.max(1, choices.length + (this.failed ? 1 : 0)) * 31)).bg(t.popover).p(5).text_size(12.8)
+    return v_flex().min_h(0).w_full().h(Math.min(491, 219 + Math.max(1, choices.length + (this.failed ? 1 : 0)) * 31)).bg(t.popover).p(5).text_size(12.8)
       .id("new-menu").track_focus(this.handle)
       .on_key_down((e) => {
         if (e.modifiers.control || e.modifiers.platform || e.modifiers.alt) return;
@@ -95,6 +113,7 @@ export default class NewMenu extends View {
         closeOverlay(props().overlay);
         startAgent(agent);
       })
+      .child(this.where(t, space))
       .child(this.row("terminal", svg("icons/shell.svg").size(16), "Terminal", () => run("tab.new", { space: space?.id }), shortcut("tab.new")))
       .child(div().px(9).pt(8).pb(4).text_size(11).text_color(t.dim).child("Start an agent"))
       .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar()

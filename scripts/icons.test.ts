@@ -23,6 +23,10 @@ const SHARED = [
   ["allow", "selected"],
   ["decline", "close", "dismiss"],
   ["rename", "ask-edit"],
+  // A direction is one arrow, wherever it takes you.
+  ["next", "go-right"],
+  ["open-row", "next-item"],
+  ["back", "previous-item"],
 ];
 // Pictures that are not icons: tab feet and a layout's preview picture.
 const SHAPES = ["defaults/mods/sheet-tabs/foot-left.svg", "defaults/mods/sheet-tabs/foot-right.svg", "defaults/mods/sheet-tabs/preview.svg"];
@@ -238,9 +242,6 @@ test("every control without words has a name and a tooltip", () => {
 // callers must hand over the name too.
 test("helpers that draw a caller's icon take its name", () => {
   const helpers: [string, string, number][] = [
-    ["defaults/mods/sheet-pane/main.js", "this.button", 6],
-    ["defaults/mods/pane/main.js", "this.button", 6],
-    ["defaults/mods/terminals-pane/main.js", "this.button", 5],
     ["defaults/mods/terminals-bar/main.js", "iconButton", 4],
     ["defaults/mods/terminals-bar/main.js", "windowButton", 4],
     ["defaults/mods/tabs/main.js", "iconButton", 4],
@@ -270,21 +271,65 @@ test("no helper is handed a text glyph in place of an icon", () => {
   expect(found.filter((f) => !f.startsWith('defaults/mods/tabs/main.js: caption('))).toEqual([]);
 });
 
-// Icons a new person does not guess, still standing alone. Each keeps its name in
-// a tooltip; the pane header ones move behind More with the one-button change.
-const ALONE_FOR_NOW = new Set(["machines", "server", "split-right", "split-down", "zoom", "pane"]);
-
 test("an icon nobody guesses does not stand alone", () => {
   const bad = new Set<string>();
+  const check = (at: string, name: string) => {
+    for (const e of byFile.get(name) ?? []) if (e.guess_alone) bad.add(`${at} ${e.id}`);
+  };
   for (const c of controls().filter(wordless)) {
     // A word shown beside it in the wide layout counts: only the narrow one hides it.
     if (c.parts.some((p) => p.kind === "text")) continue;
     visit(c.node, (n) => {
-      if (!ts.isStringLiteralLike(n) || !n.text.endsWith(".svg")) return;
-      for (const e of byFile.get(`defaults/${n.text}`) ?? []) if (e.guess_alone && !ALONE_FOR_NOW.has(e.id)) bad.add(`${c.path}:${c.line} ${e.id}`);
+      if (ts.isStringLiteralLike(n) && n.text.endsWith(".svg")) check(`${c.path}:${c.line}`, `defaults/${n.text}`);
     });
   }
+  // The sidebar's round buttons take a bare name.
+  visit(sources.find((s) => s.path === "defaults/mods/sheet-side/main.js")!.file, (n) => {
+    if (!ts.isCallExpression(n) || n.expression.getText() !== "this.button") return;
+    for (const s of literals(n.arguments[2])) check("sheet-side/main.js", `defaults/mods/workspace-chrome/${s}.svg`);
+  });
   expect([...bad]).toEqual([]);
+});
+
+test("on the rail another machine is its name, not a server glyph", () => {
+  for (const path of ["defaults/mods/sheet-side/main.js", "defaults/mods/sheet-side/spaces.js", "defaults/mods/spaces/main.js"]) {
+    expect(read(path), path).toMatch(/(machine \? div\(\)[^:]*\.child\(machine\)|m \? div\(\)[^:]*\.child\(m\)) : icon/);
+  }
+});
+
+test("a pane header has one More button that opens the pane menu", () => {
+  for (const mod of ["sheet-pane", "pane", "terminals-pane"]) {
+    let opened: any;
+    const View = load(`defaults/mods/${mod}/main.js`, {
+      theme: () => ({}), layout: () => ({ terminal_menu: "my-menu" }), openOverlay: (spec: unknown) => (opened = spec),
+      panes: () => [], props: () => ({}), run: () => {}, home: () => "", Button: {}, pill: () => null, note: () => null, tick: () => {}, watch: () => null,
+    }, mod === "terminals-pane" ? "TerminalsPane" : "Pane");
+    const more: any = new View().more({}, { pane: "p1", terminal: "t1" }, "Codex");
+    const call = (name: string) => more.calls.find(([k]: [string]) => k === name)?.[1];
+    expect([call("accessibility_label")[0], call("tooltip")[0]], mod).toEqual(["More actions for Codex", "More"]);
+    expect(kids(more)[0].args[0], mod).toBe(icon("more"));
+    call("on_click")[0]({}, { stop_propagation() {} });
+    expect(opened.mod).toBe("my-menu");
+    expect(opened.props).toEqual({ tab: "pane", target: { pane: "p1", terminal: "t1" } });
+    // Split, zoom and close moved into that menu.
+    expect(read(`defaults/mods/${mod}/main.js`), mod).not.toMatch(/"pane\.(split|close)"/);
+  }
+});
+
+test("every command the palette lists has the drawing of its action", () => {
+  const commands = [...read("src/commands.rs").matchAll(/cmd\("([^"]+)",\s*&\[([^\]]*)\]/g)]
+    .map(([, name, args]) => ({ name, about: "", args: [...args.matchAll(/(req|opt)\("([^"]+)"/g)].map((a) => ({ name: a[2], required: a[1] === "req" })) }));
+  expect(commands.length).toBeGreaterThan(80);
+  const { entries, paletteIcon } = load("defaults/frame/palette/main.js", {
+    commands: () => commands, layouts: () => ["main"], themes: () => [{ name: "graphite", light: false }], settings: () => ({ dark: true }),
+    shared: () => "main", window: () => ({}), win: () => ({ platform: "linux" }),
+  }, "{ entries, paletteIcon }");
+  const puzzle = icon("mod-command");
+  const listed = entries();
+  expect(listed.length).toBeGreaterThan(50);
+  expect(listed.filter((e: any) => paletteIcon(e.name, e.args) === puzzle).map((e: any) => e.name)).toEqual([]);
+  for (const e of listed) expect(byFile.has(`defaults/${paletteIcon(e.name, e.args)}`), e.name).toBe(true);
+  expect(paletteIcon("notes.open")).toBe(puzzle);
 });
 
 // ---- sizes
@@ -394,7 +439,7 @@ test("each sidebar menu row starts with the icon of its action", () => {
 
 test("each New menu row starts with an icon from the map", () => {
   const New = load("defaults/mods/new-menu/main.js", {
-    theme: () => ({}), keys: () => [], window: () => ({}), shared: () => null, spaces: () => [{ id: "s1", active: true }], panes: () => [], props: () => ({}),
+    theme: () => ({}), keys: () => [], window: () => ({}), shared: () => null, spaces: () => [{ id: "s1", active: true }], panes: () => [], props: () => ({}), home: () => "",
   }, "NewMenu");
   const menu = Object.assign(new New(), { agents: [] });
   const found = rows(menu.render(), /^(terminal|space|worktree|worktree-open)$/).map((row) => [lead(row).tag, lead(row).args[0]]);

@@ -449,7 +449,7 @@ export default class Agents extends View {
                 .on_click(() => openOverlay({ mod: "agents", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }))
                 .accessibility_label(`Sort agents: ${sort.label}`)
                 .tooltip(`Sort agents: ${sort.label}`)
-                .child(svg(`mods/workspace-chrome/${sort.icon}.svg`).size(16)),
+                .child(svg("mods/workspace-chrome/arrow-down-wide-narrow.svg").size(16)),
             ),
         ),
       )

@@ -396,7 +396,9 @@ export default class Spaces extends View {
           .accessibility_label("Agents stop when you disconnect").tooltip("Agents stop when you disconnect. Click for the fix.")
           .on_click((_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "machine-add", kind: "dialog", width: 620, modal: true, props: { tab: "ssh" } }); }).child(svg("mods/workspace-chrome/alert-triangle.svg").size(16))))
         .when(!collapsed, el => el.child(icon))
-        .when(collapsed, el => el.child(div().relative().flex_none().child(icon).when(Boolean(m), el => el.child(badge))))
+        // A server glyph isn't guessed by itself: on the rail another machine is its name.
+        .when(collapsed, el => el.child(div().relative().flex_none().child(m ? div().max_w(RAIL_CELL - 8).truncate().text_size(10).child(m) : icon)
+          .when(Boolean(m), el => el.child(badge))))
         .when(!collapsed, el => el.child(div().flex_1().truncate().child(m ?? "This computer"))
           .when(!connected && !rebuilt && !login, el => el.child(div().flex_none().child((machine?.state ?? "asleep").replace(/_/g, " "))))
           .when(rebuilt, el => el.child(h_flex().flex_none().gap(3).items_center()
