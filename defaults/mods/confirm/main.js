@@ -2,35 +2,37 @@
 // { title, detail, command: { name, args } }: Enter confirms (runs the
 // command), Esc cancels.
 //
-// Herdr's close questions also pass ends: [{ terminal, name, state, status,
-// helper }], the programs the command ends. Then the buttons are "Keep
+// Herdr's close questions also pass ends: [{ terminal, name, state, helper }],
+// the programs the command ends (state: a reason.js state, or null). Then the buttons are "Keep
 // running" (focused first, so Enter never destroys) and "End and close";
 // Tab or the arrows move between them.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, terminals, theme } from "herdr";
+import { run, props, closeOverlay, agents, terminals, machines, theme } from "herdr";
 import { pill } from "./button.js";
+import { reader, stateMark } from "./reason.js";
 
-const ICONS = "mods/workspace-chrome/";
-
-const STATES = { working: "working", blocked: "asking", error: "failed", done: "finished", idle: "idle" };
-
-// What a program does now. The question says what was true when it was asked
-// until the program reports something else.
+// What a program does now, in the state its row shows; what was true when the
+// question was asked, for one that is gone.
 function stateNow(end) {
-  const status = terminals().find((t) => t.address === end.terminal)?.status;
-  if (status && status !== end.status) return STATES[status] ?? end.state;
-  return end.state ?? STATES[end.status];
+  const { state } = reader(agents(), terminals(), machines(), {}, Date.now())(end.terminal);
+  const now = state ?? end.state;
+  return now === "seen" ? "idle" : now;
 }
 
-const WORDS = { working: "Working", asking: "Needs an answer", failed: "Error", finished: "Finished", idle: "Idle" };
 const SENTENCES = {
+  permission: "is asking for permission",
+  question: "has a question for you",
+  signin: "needs you to sign in",
+  needs: "is waiting for you",
+  error: "stopped on an error",
   working: "is still working",
-  asking: "is waiting for your answer",
-  failed: "stopped on an error",
-  finished: "has finished",
+  done: "has finished",
   idle: "is idle",
+  offline: "can't be reached",
+  reconnecting: "can't be reached",
+  refused: "can't be reached",
 };
 
 export default class Confirm extends View {
@@ -68,23 +70,22 @@ export default class Confirm extends View {
     cx.stop_propagation();
   }
 
+  // A program's glyph and word, the same as its row's; a plain one just runs.
+  mark(t, state) {
+    return stateMark(t, state, { size: 12 }) ?? h_flex().flex_none().gap(5).items_center().text_color(t.dim)
+      .child(svg("mods/workspace-chrome/circle.svg").size(16).flex_none().text_color(t.dim))
+      .child(div().text_size(12).child("Running"));
+  }
+
   row(t, end) {
-    const state = stateNow(end);
-    const [icon, color] = {
-      working: ["spinner", t.working],
-      asking: ["user-exclamation-filled", t.ask ?? t.blocked],
-      failed: ["alert-circle-filled", t.error ?? t.blocked],
-      finished: ["circle-check-filled", t.done],
-    }[state] ?? ["circle", t.dim];
     return h_flex()
       .id(`end-${end.terminal}`)
       .flex_none()
       .h(24)
       .gap(8)
       .items_center()
-      .child(svg(`${ICONS}${icon}.svg`).size(16).flex_none().text_color(color))
       .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(end.helper ? `${end.name}, a helper` : end.name))
-      .child(div().flex_none().text_size(12).text_color(state ? color : t.dim).child(WORDS[state] ?? "Running"));
+      .child(this.mark(t, stateNow(end)));
   }
 
   body(t, p) {
@@ -96,9 +97,10 @@ export default class Confirm extends View {
     if (ends.length === 1) {
       const [end] = ends;
       const place = p.command?.name === "tab.close" ? "tab" : "pane";
-      const doing = SENTENCES[stateNow(end)] ?? "is running";
+      const state = stateNow(end);
+      const doing = SENTENCES[state] ?? "is running";
       const where = end.helper ? "" : ` in this ${place}`;
-      return box.child(text(`${end.name} ${doing}${where}. Closing ends it.`));
+      return box.child(h_flex().flex_none().child(this.mark(t, state))).child(text(`${end.name} ${doing}${where}. Closing ends it.`));
     }
     return box.child(text("Closing ends all of these.")).children(ends.map((end) => this.row(t, end)));
   }

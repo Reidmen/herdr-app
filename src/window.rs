@@ -3466,7 +3466,7 @@ impl AppWindow {
             .filter_map(|address| {
                 let record = self.live.get(&address)?;
                 let helper = record["parent"].as_str().is_some_and(|p| !p.is_empty());
-                Some((agent_state(record), json!({ "terminal": address, "name": ending_name(&address, record), "state": agent_state(record), "status": record["status"], "helper": helper })))
+                Some((agent_state(record), json!({ "terminal": address, "name": ending_name(&address, record), "state": end_state(record), "helper": helper })))
             })
             .collect();
         ended.sort_by_key(|(state, _)| match state { Some("asking") => 0, Some(_) => 1, None => 2 });
@@ -6466,6 +6466,15 @@ fn agent_state(record: &Value) -> Option<&'static str> {
     }
 }
 
+/// The state `reason.js` gives a terminal a close would end: what it asks or
+/// how it failed, else working, else none.
+fn end_state(record: &Value) -> Option<&'static str> {
+    match model::Request::of(record) {
+        Some(request) => Some(request.kind.state()),
+        None => (agent_state(record) == Some("working")).then_some("working"),
+    }
+}
+
 /// How the close question and the kill notice call a terminal: its program,
 /// and the name it was started with, else (an agent) the title it shows.
 fn ending_name(address: &str, record: &Value) -> String {
@@ -6490,8 +6499,9 @@ fn close_detail(ends: &[Value]) -> String {
     let line = |end: &Value| {
         let name = end["name"].as_str().unwrap_or_default();
         match end["state"].as_str() {
-            Some("asking") => format!("{name} is waiting for your answer."),
-            Some(_) => format!("{name} is still working."),
+            Some("working") => format!("{name} is still working."),
+            Some("error") => format!("{name} stopped on an error."),
+            Some(_) => format!("{name} is waiting for your answer."),
             None => format!("{name} is running."),
         }
     };
@@ -8818,7 +8828,7 @@ export default class extends View {
             let asked = question(this).expect("closing a working agent asks");
             assert_eq!(asked["title"], "Close this pane?");
             assert_eq!(asked["detail"], "Claude Code is still working. Closing ends it.");
-            assert_eq!(asked["ends"], json!([{ "terminal": "t1", "name": "Claude Code", "state": "working", "status": "working", "helper": false }]));
+            assert_eq!(asked["ends"], json!([{ "terminal": "t1", "name": "Claude Code", "state": "working", "helper": false }]));
             assert!(this.model.pane_of("t1").is_some(), "nothing ends before the answer");
             // Keep running: the question goes and nothing ran.
             this.close_overlay("close-confirm", window, cx);
@@ -8834,7 +8844,7 @@ export default class extends View {
             this.run("tab.close", json!({ "id": "b" }), window, cx);
             let asked = question(this).expect("closing an asking agent asks");
             assert_eq!(asked["detail"], "Codex (Migrate schema) is waiting for your answer. Closing ends it.");
-            assert_eq!(asked["ends"][0]["state"], "asking");
+            assert_eq!(asked["ends"][0]["state"], "needs");
             assert_eq!(this.overlays.iter().filter(|o| o.id == "close-confirm").count(), 1, "one question at a time");
 
             // A space always asked; now it names the agents, asking ones first.
@@ -8875,14 +8885,14 @@ export default class extends View {
             this.run("pane.close", json!({ "pane": "pa" }), window, cx);
             let asked = question(this).expect("the helper in another tab ends too");
             assert_eq!(asked["ends"], json!([
-                { "terminal": "t3", "name": "Codex (review)", "state": "working", "status": "working", "helper": true },
-                { "terminal": "t1", "name": "zsh", "state": null, "status": null, "helper": false },
+                { "terminal": "t3", "name": "Codex (review)", "state": "working", "helper": true },
+                { "terminal": "t1", "name": "zsh", "state": null, "helper": false },
             ]));
             assert_eq!(asked["detail"], "Codex (review) is still working. zsh is running. Closing ends them all.");
 
             this.run("pane.close", json!({ "pane": "pc" }), window, cx);
             let asked = question(this).expect("the helper's own pane asks");
-            assert_eq!(asked["ends"], json!([{ "terminal": "t3", "name": "Codex (review)", "state": "working", "status": "working", "helper": true }]));
+            assert_eq!(asked["ends"], json!([{ "terminal": "t3", "name": "Codex (review)", "state": "working", "helper": true }]));
         }));
     }
 
