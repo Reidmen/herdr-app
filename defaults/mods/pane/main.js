@@ -78,8 +78,7 @@ export default class Pane extends View {
   }
 
   // The pane's state: its glyph and word, or the ring with how long the turn has run.
-  statusMark(t, terminal) {
-    const seen = reader(agents(), terminals(), machines(), shared("machines.link"), Date.now())(terminal);
+  statusMark(t, terminal, seen) {
     this.counting = seen.state === "working";
     if (!seen.state || seen.state === "seen" || seen.state === "idle") return null;
     const word = seen.state === "working" && seen.since ? elapsed(Date.now() - seen.since) : undefined;
@@ -96,9 +95,9 @@ export default class Pane extends View {
     if (!p) return div();
     const name = p.name || ((p.program?.agent || p.program?.shell) && p.program.name) || p.title || p.program?.name || "shell";
     const pic = icon(p.program, 16, t.dim);
-    const st = p.status;
-    const esc = watch(this, p.terminal, st);
-    const state = this.statusMark(t, p.terminal);
+    const seen = reader(agents(), terminals(), machines(), shared("machines.link"), Date.now())(p.terminal);
+    const esc = watch(this, p.terminal, seen);
+    const state = this.statusMark(t, p.terminal, seen);
     const pane = p.pane;
     const bottom = paneFrame(layout())?.header?.position === "bottom";
     return h_flex()

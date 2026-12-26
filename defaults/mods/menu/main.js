@@ -5,8 +5,9 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, openOverlay, theme, keys, window, terminals, spaces, panes, exec } from "herdr";
+import { run, props, closeOverlay, openOverlay, theme, keys, window, terminals, spaces, panes, exec, agents, machines, shared } from "herdr";
 import { sendEsc } from "./esc.js";
+import { reader } from "./reason.js";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s) {
@@ -71,8 +72,8 @@ function items(p, git) {
             ]
           : []),
         ...(parent ? [[`Send back to ${parent.name || parent.address}`, "terminal.park", { terminal: term.address }]] : []),
-        // The literal key, only while the agent works.
-        ...(term?.status === "working" ? [["Send Esc", "terminal.send_key", { keys: "escape", terminal: term.address }]] : []),
+        // The literal key, only while the agent works and can be reached.
+        ...(term && reader(agents(), all, machines(), shared("machines.link"), Date.now())(term.address).state === "working" ? [["Send Esc", "terminal.send_key", { keys: "escape", terminal: term.address }]] : []),
         ...(inTab ? [[closing("Close pane", [tg.terminal]), "pane.close", { pane: tg.pane }]] : []),
       ];
     }

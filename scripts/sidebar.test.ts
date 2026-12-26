@@ -35,7 +35,7 @@ const NOW = Date.now();
 const HOUR = 3600000;
 type Agent = { key: string; state: string; kind?: string; msg?: string; seen?: boolean; old?: boolean; parent?: string; pane?: boolean; pinned?: boolean; machine?: string };
 
-function scene(spec: Agent[], { style = "flat", focused = "", stored = {} as Record<string, string>, width = 268, down = [] as string[], sent = {} as Record<string, number> } = {}) {
+function scene(spec: Agent[], { style = "flat", focused = "", stored = {} as Record<string, string>, width = 268, down = [] as string[], helpers = "show", sent = {} as Record<string, { at: number; turn: number }> } = {}) {
   const program = { name: "Claude Code", key: "claude", agent: true, icon: "icons/claude.svg", tint: true };
   const terminals = spec.map(a => ({
     address: a.key, parent: a.parent ?? null, state: "live", program, labels: {}, turn: a.state === "idle" && !a.seen ? 0 : 1,
@@ -55,7 +55,7 @@ function scene(spec: Agent[], { style = "flat", focused = "", stored = {} as Rec
     panes: () => agents.map(a => ({ tab: a.tab, terminal: a.address, program, title: a.title })),
     spaces: () => [{ tabs: agents.map(a => ({ id: a.tab, name: "1", named: false })) }],
     machines: () => [{ name: null, layout: "ready" }, ...down.map(name => ({ name, layout: "unavailable" }))],
-    focused: () => null, shared: (key: string) => (key === "esc.sent" ? sent : null), layoutOptions: () => ({ style }), settings: () => ({}),
+    focused: () => null, shared: (key: string) => (key === "esc.sent" ? sent : null), layoutOptions: () => ({ style, helpers }), settings: () => ({}),
     setAgentOrder: (order: string[]) => orders.push(order), run() {}, hc() {}, window: () => ({ visible: true }),
     openOverlay: (o: unknown) => opened.push(o),
     localStorage: { getItem: (k: string) => storage.get(k) ?? null, setItem: (k: string, v: string) => storage.set(k, v) },
@@ -65,7 +65,13 @@ function scene(spec: Agent[], { style = "flat", focused = "", stored = {} as Rec
   const draw = (rail = false) => list.rows({ selected: "sel" }, rail || width < 160);
   // A row just dropped from a shelf sits in the box that moves it.
   const names = (rows: any[]) => rows.map(r => (r.nid?.startsWith("enter-") ? r.kids[0] : r).nid).filter(Boolean);
-  return { list, draw, names, storage, orders, opened };
+  // One agent's next report, in the same list.
+  const become = (key: string, state: string) => {
+    terminals.find(k => k.address === key)!.report = { state, kind: "permission", msg: undefined };
+    const a = agents.find(a => a.address === key);
+    if (a) a.status = state;
+  };
+  return { list, draw, names, storage, orders, opened, down, become };
 }
 
 const EVERY: Agent[] = [
@@ -181,7 +187,7 @@ test("card: errors are never under Needs you, and each row names what calls", ()
 test("a row says what became of the Esc its menu sent", () => {
   for (const style of ["flat", "card"]) {
     const row = (sentAgo: number) => {
-      const s = scene([{ key: "a", state: "working" }], { style, sent: { a: Date.now() - sentAgo }, stored: { "shelf.working": "true" } });
+      const s = scene([{ key: "a", state: "working" }], { style, sent: { a: { at: Date.now() - sentAgo, turn: 1 } }, stored: { "shelf.working": "true" } });
       return texts(s.draw().find((r: any) => r.nid === "agent-a"));
     };
     expect(row(100)).toContain("Esc sent");
@@ -190,19 +196,72 @@ test("a row says what became of the Esc its menu sent", () => {
   }
 });
 
-test("the row menu's Send Esc sends the key once and records it for the row and the header", () => {
-  const sent: unknown[] = [];
-  const stored: [string, any][] = [];
-  const code = esc + readFileSync(join(import.meta.dir, "../defaults/mods/sheet-side/menus.js"), "utf8").replace(/^import [\s\S]*?;\n/gm, "").replace(/^export /gm, "");
+// A row's menu over one agent, as reason.js reads it.
+function rowMenu({ state = "working", layout = "ready", hc = async (_args: string[]): Promise<{ code: number }> => ({ code: 0 }) } = {}) {
+  const ran: unknown[][] = [], closed: unknown[] = [], store: Record<string, any> = {};
+  let redraws = 0;
+  const tasks: Promise<void>[] = [];
+  const cx = { focus_handle: () => ({ focus() {} }), notify: () => redraws++, stop_propagation() {}, spawn: (fn: any) => tasks.push(fn(cx)) } as any;
   const names = {
-    agents: () => [{ address: "t1", status: "working" }], terminals: () => [], props: () => ({ overlay: "o" }), closeOverlay() {},
-    run: (...a: unknown[]) => sent.push(a), shared: () => ({}), setShared: (k: string, v: unknown) => stored.push([k, v]),
+    div: () => el("div"), h_flex: () => el("h_flex"), v_flex: () => el("v_flex"), svg: (p: string) => el("svg", p),
+    agents: () => [{ address: "vps/t1", status: "working" }], terminals: () => [{ address: "vps/t1", turn: 3, report: { state } }],
+    machines: () => [{ name: "vps", layout }], props: () => ({ overlay: "o" }), closeOverlay: (id: unknown) => closed.push(id), hc, DEFAULT_COLOR: "",
+    run: (...a: unknown[]) => ran.push(a), shared: (k: string) => store[k], setShared: (k: string, v: unknown) => (store[k] = v),
   };
+  const code = ["reason.js", "esc.js", "menus.js"].map(f => strip(`defaults/mods/sheet-side/${f}`)).join("")
+    + "const look = () => reader(agents(), terminals(), machines(), shared('machines.link'), Date.now());";
   const Menu = new Function(...Object.keys(names), `${code}\nreturn SidebarMenu;`)(...Object.values(names));
-  const items = Menu.prototype.agentItems.call({ options: { agent: "t1" } });
-  items.find((i: any) => i.label === "Send Esc").action();
-  expect(sent).toEqual([["terminal.send_key", { keys: "escape", terminal: "t1" }]]);
-  expect(Object.keys(stored[0][1])).toEqual(["t1"]);
+  const menu = new Menu({ menu: "agent", agent: "vps/t1" }, cx);
+  const rows = () => all(menu.render({ error: "red", foreground: "ink" })).filter(n => /^menu-item-/.test(n.nid ?? ""));
+  const press = async (label: string) => {
+    call(rows().find(r => texts(r)[0] === label), "on_click")[0]({}, cx);
+    await Promise.all(tasks.splice(0));
+  };
+  return { rows, press, labels: () => rows().map(r => texts(r)[0]), ran, closed, store, redraws: () => redraws };
+}
+
+test("the row menu's Send Esc sends the key once and records its turn for the row and the header", async () => {
+  const m = rowMenu();
+  await m.press("Send Esc");
+  expect(m.ran).toEqual([["terminal.send_key", { keys: "escape", terminal: "vps/t1" }]]);
+  expect(m.store["esc.sent"]).toEqual({ "vps/t1": { at: expect.any(Number), turn: 3 } });
+});
+
+test("Send Esc is offered only for an agent that works and can be reached, in a menu as high as its rows", () => {
+  expect(rowMenu().labels()).toEqual(["Pin", "Mark read", "Send Esc"]);
+  expect(rowMenu({ layout: "unavailable" }).labels()).toEqual(["Pin", "Mark read"]);
+  expect(rowMenu({ state: "blocked" }).labels()).toEqual(["Pin", "Mark read"]);
+  const height = (down: string[]) => {
+    const { draw, opened } = scene([{ key: "vps/a", state: "working" }], { style: "card", down });
+    call(draw().find((r: any) => r.nid === "agent-vps/a"), "on_mouse_down")[1]();
+    return opened[0].height;
+  };
+  expect([height([]), height(["vps"])]).toEqual([104, 72]);
+});
+
+test("a row never says Stopped in place of a state that calls, its helper's too, nor Still working while away", () => {
+  for (const style of ["flat", "card"]) {
+    const spec: Agent[] = [{ key: "vps/a", state: "idle" }];
+    const down: string[] = [];
+    const s = scene(spec, { style, down, sent: { "vps/a": { at: Date.now() - 4000, turn: 1 } }, stored: { "shelf.working": "true", "shelf.idle": "true", "idle.open": "true" } });
+    const row = () => texts(s.draw().find((r: any) => r.nid === "agent-vps/a"));
+    s.become("vps/a", "working");
+    expect(row(), style).toContain("Still working");
+    s.down.push("vps");
+    expect(row(), style).toContain("Offline");
+    expect(row(), style).not.toContain("Still working");
+    s.down.pop();
+    s.become("vps/a", "idle");
+    expect(row(), style).toContain("Stopped");
+    s.become("vps/a", "blocked");
+    expect(row(), style).toContain("Permission");
+    expect(row(), style).not.toContain("Stopped");
+  }
+  const asks = scene([{ key: "p", state: "idle" }, { key: "k", state: "blocked", kind: "question", parent: "p", pane: false }],
+    { sent: { p: { at: Date.now() - 1000, turn: 0 } } });
+  const parent = texts(asks.draw().find((r: any) => r.nid === "agent-p"));
+  expect(parent).toContain("Question");
+  expect(parent).not.toContain("Stopped");
 });
 
 test("right-click opens the row's menu", () => {

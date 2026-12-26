@@ -451,7 +451,7 @@ test("each context menu row starts with the icon of its action", () => {
   const herd = {
     theme: () => ({}), keys: () => [], window: () => ({}), props: () => target,
     terminals: () => [{ address: "t1", labels: {} }, { address: "t2", parent: "t1", labels: {} }],
-    panes: () => [{ pane: "p1" }],
+    panes: () => [{ pane: "p1" }], agents: () => [], machines: () => [], shared: () => null, reader: () => () => ({ state: null }),
   };
   const Menu = load("defaults/mods/menu/main.js", herd, "Menu");
   const draw = (props: unknown, git: string | null = null) => {

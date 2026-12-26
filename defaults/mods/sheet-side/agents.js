@@ -235,9 +235,10 @@ export class AgentList {
       .opacity(entry.here ? 1 : 0).transition("top", SHELF).transition("opacity", SHELF).child(row));
   }
 
-  // What became of an Esc sent from this row's menu, or null.
-  escSaid(t, a, size) {
-    const word = watch(this.presses[a.address] ??= {}, a.address, a.status);
+  // What became of an Esc sent from this row's menu, or null. seen: the state
+  // the row shows, a helper's when that one calls.
+  escSaid(t, a, seen, size) {
+    const word = watch(this.presses[a.address] ??= {}, a.address, seen);
     if (!word) return null;
     this.counting = true;
     const [glyph, text] = SAYS[word];
@@ -248,8 +249,9 @@ export class AgentList {
       .child(still ? picture.spin(1600) : picture).child(text);
   }
 
-  row(t, a, { label, detail }, state, members, now, byPriority, folded, forced) {
-    const said = this.escSaid(t, a, 11.5);
+  row(t, a, { label, detail }, seen, members, now, byPriority, folded, forced) {
+    const { state } = seen;
+    const said = this.escSaid(t, a, seen, 11.5);
     const toggle = (_e, cx) => {
       cx.stop_propagation();
       saveHelperChoices({ ...helperChoices(), [a.address]: !folded });
@@ -314,7 +316,7 @@ export class AgentList {
   }
 
   menu(a) {
-    openOverlay({ mod: "sheet-side", kind: "popup", width: 228, height: a.status === "working" ? 104 : 72,
+    openOverlay({ mod: "sheet-side", kind: "popup", width: 228, height: look()(a.address).state === "working" ? 104 : 72,
       props: { menu: "agent", agent: a.address } });
   }
 
@@ -332,7 +334,7 @@ export class AgentList {
     const request = seen.request;
     const verb = request ? requestIcon(request) : null;
     const since = seen.since ?? this.changed[a.address]?.at ?? now;
-    const said = this.escSaid(t, a, 13);
+    const said = this.escSaid(t, a, seen, 13);
     let right;
     if (said) right = said;
     else if (seen.state === "seen") right = line(div(), 18).flex_none().text_size(13).text_color(meta).child(age(now - since));
@@ -551,7 +553,7 @@ export class AgentList {
         .when(!open || idle, el => el.child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(16).text_color(t.dim)));
       return [header, ...(open ? members.flatMap(item => {
         const { a, kids, forced, folded } = unfold(item);
-        return [this.row(t, a, titles.get(a.address), item.seen.state, kids, now, byPriority, folded, forced),
+        return [this.row(t, a, titles.get(a.address), item.seen, kids, now, byPriority, folded, forced),
           ...(folded ? [] : kids.map(k => this.subRow(t, a.address, k, shown, listed)))];
       }) : [])];
     });

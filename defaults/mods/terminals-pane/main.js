@@ -2,9 +2,10 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, props, run, home, theme, openOverlay, layout } from "herdr";
+import { panes, props, run, home, theme, openOverlay, layout, agents, terminals, machines, shared } from "herdr";
 import { pill } from "./button.js";
 import { NARROW, note, tick, watch } from "./esc.js";
+import { reader } from "./reason.js";
 
 // The frame's own greys, whatever theme is on.
 const INK = { dim: "#5d6168", hover: "#ffffff0d", foreground: "#d6d8db" };
@@ -53,7 +54,8 @@ export default class TerminalsPane extends View {
     if (!p) return div();
     const pane = p.pane;
     const g = p.program;
-    const esc = watch(this, p.terminal, p.status);
+    const seen = reader(agents(), terminals(), machines(), shared("machines.link"), Date.now())(p.terminal);
+    const esc = watch(this, p.terminal, seen);
     const where = folder(p.cwd);
     // Shells often put the folder in their title already.
     const title = p.title || "shell";

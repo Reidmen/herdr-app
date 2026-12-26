@@ -7,9 +7,10 @@ import { join } from "node:path";
 const root = join(import.meta.dir, "..");
 const read = (path: string) => readFileSync(join(root, path), "utf8");
 const strip = (path: string) => read(path).replace(/^import [\s\S]*?;\n/gm, "").replace(/^export default /gm, "").replace(/^export /gm, "");
-function load(path: string, names: Record<string, unknown>, result: string): any {
-  return new Function(...Object.keys(names), `${strip(path)}\nreturn ${result};`)(...Object.values(names));
+function load(path: string | string[], names: Record<string, unknown>, result: string): any {
+  return new Function(...Object.keys(names), `${[path].flat().map(strip).join("\n")}\nreturn ${result};`)(...Object.values(names));
 }
+const ESC = ["defaults/mods/sheet-pane/reason.js", "defaults/mods/sheet-pane/esc.js"];
 
 type El = { tag: string; args: unknown[]; calls: [string, any[]][] };
 function el(tag: string, ...args: unknown[]): any {
@@ -33,59 +34,106 @@ const arg = (n: any, name: string) => n.calls.find(([k]: [string]) => k === name
 const gpui = { div: () => el("div"), h_flex: () => el("h_flex"), v_flex: () => el("v_flex"), svg: (p: string) => el("svg", p) };
 
 function harness() {
-  const store: Record<string, unknown> = {};
+  const store: Record<string, any> = {};
   const ran: [string, unknown][] = [];
-  const host = { shared: (k: string) => store[k], setShared: (k: string, v: unknown) => (store[k] = v), run: (n: string, a: unknown) => ran.push([n, a]) };
-  const esc = load("defaults/mods/sheet-pane/esc.js", { ...gpui, ...host }, "{ sendEsc, outcome, watch, note, WAIT, SHOWN, OFFERED }");
-  return { store, ran, esc };
+  // turns: core's count of finished turns, per terminal.
+  const turns: Record<string, number> = {};
+  const slots: any[] = [{ name: null, layout: "ready" }];
+  const host = {
+    shared: (k: string) => store[k], setShared: (k: string, v: unknown) => (store[k] = v), run: (n: string, a: unknown) => ran.push([n, a]),
+    terminals: () => Object.entries(turns).map(([address, turn]) => ({ address, turn })), machines: () => slots,
+  };
+  const esc = load(ESC, { ...gpui, ...host }, "{ sendEsc, outcome, watch, note, WAIT, SHOWN, OFFERED }");
+  return { store, ran, esc, turns, slots };
 }
-
-test("the menu and the headers carry the same file", () => {
-  const first = read("defaults/mods/sheet-pane/esc.js");
-  for (const mod of ["pane", "terminals-pane", "menu", "sheet-side"]) expect(read(`defaults/mods/${mod}/esc.js`), mod).toBe(first);
-});
+const at = (state: string | null, more = {}) => ({ state, ...more });
 
 test("one press sends one literal Esc to that terminal, and nothing repeats by itself", () => {
-  const { esc, ran, store } = harness();
+  const { esc, ran, store, turns } = harness();
+  turns.t2 = 4;
   esc.sendEsc("t2", 1000);
   expect(ran).toEqual([["terminal.send_key", { keys: "escape", terminal: "t2" }]]);
+  // The turn it was meant for goes with it.
+  expect(store["esc.sent"]).toEqual({ t2: { at: 1000, turn: 4 } });
   const view = {};
-  for (let at = 1000; at < 1000 + esc.OFFERED * 2; at += 500) esc.watch(view, "t2", "working", at);
+  for (let now = 1000; now < 1000 + esc.OFFERED * 2; now += 500) esc.watch(view, "t2", at("working"), now);
   expect(ran.length).toBe(1);
   // Old presses don't pile up.
   esc.sendEsc("t3", 1000 + esc.OFFERED + 1);
-  expect(Object.keys(store["esc.sent"] as object)).toEqual(["t3"]);
+  expect(Object.keys(store["esc.sent"])).toEqual(["t3"]);
 });
 
 test("an agent that stops reads Stopped, for a while", () => {
   const { esc } = harness();
-  for (const status of ["idle", "done"]) {
+  for (const state of ["idle", "seen", "done"]) {
     const press: any = { at: 1000 };
-    expect(esc.outcome(press, "working", 1200)).toBe("sent");
-    expect(esc.outcome(press, status, 1800)).toBe("stopped");
-    expect(esc.outcome(press, status, 1800 + esc.SHOWN - 1)).toBe("stopped");
-    expect(esc.outcome(press, status, 1800 + esc.SHOWN)).toBeNull();
+    expect(esc.outcome(press, at("working"), 1200)).toBe("sent");
+    expect(esc.outcome(press, at(state), 1800)).toBe("stopped");
+    expect(esc.outcome(press, at(state), 1800 + esc.SHOWN - 1)).toBe("stopped");
+    expect(esc.outcome(press, at(state), 1800 + esc.SHOWN)).toBeNull();
   }
-  // A new turn ends it at once.
-  const press: any = { at: 1000 };
-  esc.outcome(press, "idle", 1100);
-  expect(esc.outcome(press, "working", 1600)).toBeNull();
+});
+
+test("a new turn, a question or a failure ends what was said about the last turn, for good", () => {
+  const { esc } = harness();
+  for (const next of ["working", "permission", "question", "signin", "needs", "error"]) {
+    const press: any = { at: 1000 };
+    expect(esc.outcome(press, at("idle"), 1100)).toBe("stopped");
+    expect(esc.outcome(press, at(next), 1600), next).toBeNull();
+    // Nor does it come back once that is over, still within the ten seconds.
+    expect(esc.outcome(press, at("working"), 2000), next).toBeNull();
+    expect(esc.outcome(press, at("idle"), 2400), next).toBeNull();
+  }
 });
 
 test("an agent that ignores Esc reads Still working, then stops reading anything", () => {
   const { esc } = harness();
   const press = { at: 1000 };
-  expect(esc.outcome(press, "working", 1000 + esc.WAIT - 1)).toBe("sent");
-  expect(esc.outcome(press, "working", 1000 + esc.WAIT)).toBe("still");
-  expect(esc.outcome(press, "working", 1000 + esc.OFFERED)).toBeNull();
+  expect(esc.outcome(press, at("working"), 1000 + esc.WAIT - 1)).toBe("sent");
+  expect(esc.outcome(press, at("working"), 1000 + esc.WAIT)).toBe("still");
+  expect(esc.outcome(press, at("working"), 1000 + esc.OFFERED)).toBeNull();
 });
 
 test("an agent that ended reads Ended, and one that asks or failed is left to its state", () => {
   const { esc } = harness();
-  expect(esc.outcome({ at: 1000 }, null, 1500)).toBe("ended");
-  for (const status of ["blocked", "error"]) expect(esc.outcome({ at: 1000 }, status, 1500)).toBeNull();
+  expect(esc.outcome({ at: 1000 }, at(null), 1500)).toBe("ended");
+  for (const state of ["permission", "question", "signin", "needs", "error"]) expect(esc.outcome({ at: 1000 }, at(state), 1500), state).toBeNull();
   // A header drawn long after the press says nothing about it.
-  expect(esc.outcome({ at: 1000 }, "idle", 1000 + esc.OFFERED)).toBeNull();
+  expect(esc.outcome({ at: 1000 }, at("idle"), 1000 + esc.OFFERED)).toBeNull();
+});
+
+test("a machine that is away hides what became of an Esc, and nothing there reads Ended", () => {
+  const { esc, store, slots } = harness();
+  const sent = Date.now();
+  store["esc.sent"] = { "vps/t1": { at: sent, turn: 0 } };
+  const view = {};
+  expect(esc.watch(view, "vps/t1", at("working"), sent + 5000)).toBe("still");
+  for (const state of ["offline", "reconnecting", "refused"]) expect(esc.watch(view, "vps/t1", at(state), sent + 6000), state).toBeNull();
+  // Its terminals may not even be listed then.
+  slots.push({ name: "vps", layout: "unavailable" });
+  expect(esc.watch(view, "vps/t1", at(null), sent + 7000)).toBeNull();
+  slots.pop();
+  // Back, and still in the turn the Esc was for.
+  expect(esc.watch(view, "vps/t1", at("working"), sent + 8000)).toBe("still");
+});
+
+test("a surface first drawn after the press claims nothing about a later turn", () => {
+  const { esc, turns } = harness();
+  turns.t1 = 4;
+  esc.sendEsc("t1", 1000);
+  const first = (state: string, turn: number, now: number, since?: number) => {
+    turns.t1 = turn;
+    return esc.watch({}, "t1", at(state, { since }), now);
+  };
+  // The turn it was sent in: still running, or just stopped (its count follows the status).
+  expect(first("working", 4, 9000)).toBe("still");
+  expect(first("idle", 4, 9000, 8000)).toBe("stopped");
+  expect(first("done", 5, 9000, 8000)).toBe("stopped");
+  // The next turn, running and over.
+  expect(first("working", 5, 9000)).toBeNull();
+  expect(first("done", 6, 9000, 8000)).toBeNull();
+  // It stopped long before this surface was drawn: that news is over.
+  expect(first("idle", 5, 25000, 2000)).toBeNull();
 });
 
 test("the header note leads with a glyph, and only Still working offers to send again", () => {
@@ -109,14 +157,15 @@ test("the header note leads with a glyph, and only Still working offers to send 
   expect(words(esc.note({}, "stopped", "n", pill, "t2", true))).toEqual(["Stopped"]);
 });
 
-function menu(terminals: any[], panes: any[] = [{ pane: "p1", tab: "c1", terminal: "t1" }]) {
+function menu(terminals: any[], panes: any[] = [{ pane: "p1", tab: "c1", terminal: "t1" }], slots: any[] = []) {
   let target: any;
   const sent: string[] = [];
   const ran: string[] = [];
-  const Menu = load("defaults/mods/menu/main.js", {
+  const Menu = load(["defaults/mods/menu/reason.js", "defaults/mods/menu/main.js"], {
     View: class {}, ...gpui, theme: () => ({ error: "#f00", foreground: "#111", muted: "#777" }), keys: () => [], window: () => ({}),
     props: () => target, terminals: () => terminals, panes: () => panes, sendEsc: (t: string) => sent.push(t),
     closeOverlay: () => {}, openOverlay: () => {}, run: (n: string) => ran.push(n),
+    agents: () => [], machines: () => slots, shared: () => null,
   }, "Menu");
   const draw = (tab: string, at: unknown) => {
     target = { tab, target: at };
@@ -126,7 +175,7 @@ function menu(terminals: any[], panes: any[] = [{ pane: "p1", tab: "c1", termina
   };
   return { draw, sent, ran };
 }
-const codex = { address: "t1", status: "working", program: { name: "Codex" }, labels: {} };
+const codex = { address: "t1", status: "working", report: { state: "working" }, program: { name: "Codex" }, labels: {} };
 
 test("Send Esc is in the pane menu only while the agent works, and choosing it sends once", () => {
   const working = menu([codex]);
@@ -135,8 +184,12 @@ test("Send Esc is in the pane menu only while the agent works, and choosing it s
   drawn.view.choose(drawn.labels.indexOf("Send Esc"), {});
   expect([working.sent, working.ran]).toEqual([["t1"], []]);
   for (const status of ["blocked", "idle", "done", "error", null]) {
-    expect(menu([{ ...codex, status }]).draw("pane", { pane: "p1", terminal: "t1" }).labels, String(status)).not.toContain("Send Esc");
+    expect(menu([{ ...codex, status, report: status && { state: status } }]).draw("pane", { pane: "p1", terminal: "t1" }).labels, String(status)).not.toContain("Send Esc");
   }
+  // The last report outlives the link: a key would go nowhere.
+  const there = (layout: string) => menu([{ ...codex, address: "vps/t1" }], undefined, [{ name: "vps", layout }]).draw("pane", { pane: "p1", terminal: "vps/t1" }).labels;
+  expect(there("ready")).toContain("Send Esc");
+  expect(there("unavailable")).not.toContain("Send Esc");
 });
 
 test("Close names what it ends, in red", () => {
@@ -172,31 +225,43 @@ test("the New menu says where it will start before you choose", () => {
   expect(words(where({ ...space, machine: "vps", folder: "/home/me/x" }, []))).toEqual(["New", "vps", "/home/me/x"]);
 });
 
-test("each pane header says what became of its terminal's Esc", () => {
+test("each pane header says what became of its terminal's Esc, and never in place of what calls", () => {
   for (const [mod, name] of [["sheet-pane", "Pane"], ["pane", "Pane"], ["terminals-pane", "TerminalsPane"]]) {
-    let status = "working";
-    const { store } = harness();
-    const esc = load("defaults/mods/sheet-pane/esc.js", { ...gpui, shared: (k: string) => store[k], setShared: () => {}, run: () => {} }, "{ watch, note, tick }");
+    let report: any = { state: "working" }, layout = "ready";
     const redraws: number[] = [];
     let every: (cx: any) => void = () => {};
-    // The two pane headers read their state from reason.js; here no terminal reports one.
-    const reason = load("defaults/mods/sheet-pane/reason.js", { ...gpui }, "{ elapsed, reader, stateMark }");
+    const dir = `defaults/mods/${mod}`;
+    const store: Record<string, any> = {};
     const motion = load("defaults/mods/sheet-pane/motion.js", {}, "{ Entrances, GLYPH }");
-    const View = load(`defaults/mods/${mod}/main.js`, {
-      ...reason, ...motion, layoutOptions: () => ({}), agents: () => [], terminals: () => [], machines: () => [], shared: () => null, window: () => ({ visible: true }),
-      View: class {}, ...gpui, image: (p: string) => el("image", p), ...esc, NARROW: 420, pill: () => el("pill"), theme: () => ({ background: "#000000" }),
+    const View = load([`${dir}/reason.js`, `${dir}/esc.js`, `${dir}/main.js`], {
+      ...motion, layoutOptions: () => ({}), agents: () => [{ address: "vps/t1", status: report.state, since: Date.now() }],
+      terminals: () => [{ address: "vps/t1", turn: 1, report }], machines: () => [{ name: "vps", layout }],
+      shared: (k: string) => store[k], setShared: () => {}, window: () => ({ visible: true }),
+      View: class {}, ...gpui, image: (p: string) => el("image", p), pill: () => el("pill"), theme: () => ({ background: "#000000" }),
       layout: () => ({}), home: () => "/home/me", openOverlay: () => {}, run: () => {}, props: () => ({ pane: "p1" }),
-      panes: () => [{ pane: "p1", tab: "c1", terminal: "t1", status, title: "codex", program: { name: "Codex" }, cwd: "/x" }],
+      panes: () => [{ pane: "p1", tab: "c1", terminal: "vps/t1", status: report.state, title: "codex", program: { name: "Codex" }, cwd: "/x" }],
     }, name);
     const view = new View();
     view.init({}, { timer: { every: (_ms: number, fn: any) => (every = fn) }, focus_handle: () => ({}) });
-    const said = () => words(view.render({})).filter((w) => /Esc|working|Stopped/.test(w));
+    const said = () => words(view.render({})).filter((w) => /Esc|working|Stopped|Offline|Permission|Error/i.test(w));
+    // Terminals' own header has no state mark.
+    const mark = (word: string) => (mod === "terminals-pane" ? [] : [word]);
     expect(said(), mod).toEqual([]);
-    store["esc.sent"] = { t1: Date.now() - 4000 };
+    store["esc.sent"] = { "vps/t1": { at: Date.now() - 4000, turn: 1 } };
     expect(said(), mod).toEqual(["Still working"]);
     every({ notify: () => redraws.push(1) });
     expect(redraws.length, mod).toBe(1);
-    status = "idle";
+    layout = "unavailable";
+    expect(said(), mod).toEqual(mark("Offline"));
+    layout = "ready";
+    report = { state: "idle" };
     expect(said(), mod).toEqual(["Stopped"]);
+    for (const [next, word] of [[{ state: "blocked", kind: "permission" }, "Permission"], [{ state: "error" }, "Error"]] as [any, string][]) {
+      store["esc.sent"] = { "vps/t1": { at: store["esc.sent"]["vps/t1"].at + 1, turn: 1 } };
+      report = { state: "idle" };
+      expect(said(), mod).toEqual(["Stopped"]);
+      report = next;
+      expect(said(), mod).toEqual(mark(word));
+    }
   }
 });

@@ -73,8 +73,7 @@ export default class Pane extends View {
   }
 
   // The pane's state: its glyph and word, or the ring with how long the turn has run.
-  statusMark(t, terminal) {
-    const seen = reader(agents(), terminals(), machines(), shared("machines.link"), Date.now())(terminal);
+  statusMark(t, terminal, seen) {
     this.counting = seen.state === "working";
     if (!seen.state || seen.state === "seen" || seen.state === "idle") return null;
     const word = seen.state === "working" && seen.since ? elapsed(Date.now() - seen.since) : undefined;
@@ -95,8 +94,8 @@ export default class Pane extends View {
     const t = background ? programInk(base, background) : base;
     // A program that sets no title leaves the terminal's address ("t16"): that isn't a name.
     const title = p.title && p.title !== p.terminal && !/^t\d+$/.test(p.title) ? p.title : null;
-    const st = p.status;
-    const esc = watch(this, p.terminal, st);
+    const seen = reader(agents(), terminals(), machines(), shared("machines.link"), Date.now())(p.terminal);
+    const esc = watch(this, p.terminal, seen);
     // Flat names the folder and branch once, in the breadcrumb and the space's row.
     const flat = layoutOptions().style === "flat";
     // Flat never dims a mark in a header: one that isn't focused is only greyer.
@@ -105,7 +104,7 @@ export default class Pane extends View {
     const tab = flat && p.program?.agent ? spaces().flatMap(s => s.tabs).find(c => c.id === p.tab) : null;
     const name = flat && p.program?.agent ? agentName(p, p.name, tab?.name)
       : p.name || ((p.program?.agent || p.program?.shell) && p.program.name) || title || p.program?.name || "terminal";
-    const state = this.statusMark(t, p.terminal);
+    const state = this.statusMark(t, p.terminal, seen);
     return h_flex()
       .id(`pane-head-${pane}`)
       .size_full()

@@ -1,52 +1,69 @@
 // Send Esc, and what became of it. The pane menu sends the key once; the pane
 // header then watches the state the agent reports and says what happened.
-// Nothing is sent again unless pressed. The menu and the three header mods
-// carry this same file (scripts/send-esc.test.ts keeps the copies identical).
+// Nothing is sent again unless pressed. The menus and the header mods carry
+// this same file (scripts/copies.test.ts keeps the copies identical).
 
 import { svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { run, shared, setShared } from "herdr";
+import { machines, run, shared, setShared, terminals } from "herdr";
+import { away, calls, linkOf, machineOf } from "./reason.js";
 
 const KEY = "esc.sent";
 // How long an agent has to stop before it reads as still working, how long an
 // end is told, and how long the offer to send again stays.
 export const WAIT = 3000, SHOWN = 10000, OFFERED = 30000;
 
+// Core's count of finished turns (it goes up each time the agent stops working).
+const turnOf = (terminal) => terminals().find((t) => t.address === terminal)?.turn ?? null;
+
+// The turn goes with the press: a surface first drawn later can tell that turn from the next.
 export function sendEsc(terminal, now = Date.now()) {
-  const recent = Object.entries(shared(KEY) ?? {}).filter(([, at]) => now - at < OFFERED);
-  setShared(KEY, { ...Object.fromEntries(recent), [terminal]: now });
+  const recent = Object.entries(shared(KEY) ?? {}).filter(([, sent]) => now - sent.at < OFFERED);
+  setShared(KEY, { ...Object.fromEntries(recent), [terminal]: { at: now, turn: turnOf(terminal) } });
   run("terminal.send_key", { keys: "escape", terminal });
 }
 
-// press: { at, told? } for one Esc. status: what the terminal reports now.
+// press: { at, turn, told?, over? } for one Esc. seen: { state, since, turn } now,
+// the state as reason.js reads it.
 // "sent", "still", "stopped", "ended" (no agent reports there any more) or null.
-export function outcome(press, status, now) {
-  if (press.told) {
-    // A new turn ends what was said about the last one.
-    if (status === "working" || now - press.told.when >= SHOWN) return null;
-    return press.told.word;
+export function outcome(press, { state, since = null, turn = null }, now) {
+  if (press.over) return null;
+  // Out of reach: what it does now is unknown, and Offline says so.
+  if (away(state)) return null;
+  const working = state === "working";
+  // Stopping counts the turn up by one. Working after that is another turn's work.
+  const later = turn !== null && press.turn != null && turn > press.turn + (working ? 0 : 1);
+  // What calls the person speaks for itself, and a new turn ends what was said
+  // about the last one: for good, whatever comes next.
+  if (calls(state) || later || (working && press.told)) {
+    press.over = true;
+    return null;
   }
   const age = now - press.at;
-  if (age >= OFFERED) return null;
-  if (status === "working") return age < WAIT ? "sent" : "still";
-  // It asks or failed: that state speaks for itself.
-  const word = status === "blocked" || status === "error" ? null : status ? "stopped" : "ended";
-  press.told = { when: now, word };
-  return word;
+  if (working) return age < WAIT ? "sent" : age < OFFERED ? "still" : null;
+  if (!press.told) {
+    if (age >= OFFERED) return null;
+    // Told from when it stopped, not from when this surface was first drawn.
+    press.told = { when: Math.min(now, Math.max(press.at, since ?? now)), word: state ? "stopped" : "ended" };
+  }
+  return now - press.told.when < SHOWN ? press.told.word : null;
 }
 
-// What this header should say about `terminal`. `view` keeps the press it watches.
-export function watch(view, terminal, status, now = Date.now()) {
-  const at = shared(KEY)?.[terminal];
-  if (!at) return null;
-  if (view.press?.at !== at || view.press.terminal !== terminal) view.press = { at, terminal };
-  return outcome(view.press, status, now);
+// What a surface should say about `terminal`. `view` keeps the press it watches;
+// `seen` is what reason.js's reader said of it.
+export function watch(view, terminal, seen, now = Date.now()) {
+  const sent = shared(KEY)?.[terminal];
+  if (!sent?.at) return null;
+  if (view.press?.at !== sent.at || view.press.terminal !== terminal) view.press = { ...sent, terminal };
+  // A machine that is away may list no terminal at all: that isn't an end.
+  if (!seen.state && linkOf(machineOf(terminal), machines(), shared("machines.link"))) return null;
+  return outcome(view.press, { ...seen, turn: turnOf(terminal) }, now);
 }
 
 // Time alone turns "Esc sent" into "Still working", so the header redraws while it watches.
 export function tick(view, cx) {
   cx.timer.every(500, (cx) => {
-    if (view.press && Date.now() - view.press.at < OFFERED + SHOWN) cx.notify();
+    if (view.press && !view.press.over && Date.now() - view.press.at < OFFERED + SHOWN) cx.notify();
   });
 }
 

@@ -213,9 +213,10 @@ shared `"workspace.panels"`. `sheet-pane` draws pane headers. There is no
 status row; each pane header ends in a More button that opens the pane menu
 (`terminal_menu`: rename, split, zoom, close), where a row that would end a
 working or asking agent says so ("Close pane, ends Codex"). While an agent
-works the menu also has Send Esc: it sends that one key, and the header then
-says Stopped, or Still working with a Send Esc again button. It never sends
-on its own. The agent count sits in the Agents heading (with how many need
+works and its machine can be reached, the menu also has Send Esc: it sends
+that one key, and the header then says Stopped, or Still working with a Send
+Esc again button. It never sends on its own, says nothing about a later turn,
+and gives way to Offline and to a state that needs you. The agent count sits in the Agents heading (with how many need
 you when agents are grouped by space), and pane headers
 show their folder's git branch.
 On a Sign in row (Flat) an https address in the agent's message shows as
