@@ -33,7 +33,7 @@ Make a space: its name (default: none, so it's called after where its first term
 
 ## `space.close`
 
-Close a space and end its terminals (asks first unless confirmed).
+Close a space and end its terminals (asks a person first unless confirmed; scripts and agents pass confirmed).
 
 | Argument | Required |
 |---|---|
@@ -75,7 +75,7 @@ Make a tab in a space (default: the selected one; name default: none, so it's ca
 
 ## `tab.close`
 
-Close a tab and end its terminals.
+Close a tab and end its terminals. A person is asked first when an agent in it is working or asking, unless confirmed; scripts and agents are not asked. A space's last tab closes the space (space.close).
 
 | Argument | Required |
 |---|---|
@@ -115,11 +115,12 @@ Split a pane (default: the focused one) "right" or "down" with a new terminal, o
 
 ## `pane.close`
 
-Close a pane and end its terminal.
+Close a pane and end its terminal. A person is asked first when an agent in it is working or asking, unless confirmed; scripts and agents are not asked. A tab's last pane closes the tab (tab.close).
 
 | Argument | Required |
 |---|---|
 | `pane` | no |
+| `confirmed` | no |
 
 ## `terminal.open`
 

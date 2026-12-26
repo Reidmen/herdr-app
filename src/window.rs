@@ -3015,7 +3015,7 @@ impl AppWindow {
                         }
                         Err(error) => {
                             if this.model.pane_of(&address).is_none() {
-                                this.kill(vec![address], cx);
+                                this.kill(vec![address], window, cx);
                             }
                             Err(error)
                         }
@@ -3378,35 +3378,71 @@ impl AppWindow {
     }
 
     /// An explicit terminal.kill follows sub-agents until it reaches one placed in the window.
-    fn kill_tree(&mut self, address: &str, cx: &mut Context<Self>) {
+    fn kill_tree(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
         let doomed = kill_targets(vec![address.to_owned()], &self.model, &self.live, |_| true);
-        self.kill(doomed, cx);
+        self.kill(doomed, window, cx);
     }
 
-    fn close_terminals(&mut self, addresses: Vec<String>, cx: &mut Context<Self>) {
+    fn close_terminals(&mut self, addresses: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let doomed = self.close_targets(addresses);
+        self.kill(doomed, window, cx);
+    }
+
+    /// The terminals the app kills to close these ones.
+    fn close_targets(&self, addresses: Vec<String>) -> Vec<String> {
         let legacy = |address: &str| legacy_terminal_core(address, &self.core.hello, &self.documents);
-        let doomed = kill_targets(addresses, &self.model, &self.live, legacy);
-        self.kill(doomed, cx);
+        kill_targets(addresses, &self.model, &self.live, legacy)
     }
 
-    fn kill(&mut self, addresses: Vec<String>, cx: &mut Context<Self>) {
+    /// Every program that closing these terminals ends, when a working or asking
+    /// agent is among them (else None: nothing to ask about). Agents come first,
+    /// those waiting for an answer before those working.
+    fn agents_ended(&self, addresses: Vec<String>) -> Option<Vec<Value>> {
+        let mut ended: Vec<_> = ended_with(self.close_targets(addresses), &self.live).into_iter()
+            .filter_map(|address| {
+                let record = self.live.get(&address)?;
+                let helper = record["parent"].as_str().is_some_and(|p| !p.is_empty());
+                Some((agent_state(record), json!({ "terminal": address, "name": ending_name(&address, record), "state": agent_state(record), "status": record["status"], "helper": helper })))
+            })
+            .collect();
+        ended.sort_by_key(|(state, _)| match state { Some("asking") => 0, Some(_) => 1, None => 2 });
+        ended.first().is_some_and(|(state, _)| state.is_some()).then(|| ended.into_iter().map(|(_, end)| end).collect())
+    }
+
+    /// The close question. Confirming runs `command`; keeping runs nothing.
+    fn confirm_close(&mut self, title: &str, detail: &str, ends: Vec<Value>, command: &str, args: Value, window: &mut Window, cx: &mut Context<Self>) {
+        // One at a time: asking again replaces the open question.
+        self.close_overlay("close-confirm", window, cx);
+        let spec = json!({ "mod": "confirm", "kind": "dialog", "width": 360,
+            "props": { "title": title, "detail": detail, "ends": ends, "command": { "name": command, "args": args } } });
+        self.open_overlay("close-confirm".into(), spec, window, cx);
+    }
+
+    fn kill(&mut self, addresses: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.closing_terminals.extend(addresses.iter().cloned().map(|a| (a, false)));
         // Off the UI thread: a kill waits for the program to go, and for slow machines.
         let core = self.core.clone();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             for address in addresses {
                 let core = core.clone();
                 let addr = address.clone();
                 let result = cx.background_executor().spawn(async move {
                     core.call("terminal.kill", json!({ "terminal": addr }))
                 }).await;
-                let _ = this.update(cx, |this, _| {
-                    if result.is_ok() && this.live.contains_key(&address) {
+                // A terminal the core no longer knows has ended.
+                let result = result.err().filter(|e| crate::hc::error_kind(e) != Some("not_found"));
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if result.is_none() && this.live.contains_key(&address) {
                         // The live snapshot may still predate the kill's reply.
                         this.closing_terminals.insert(address, true);
-                    } else {
-                        this.closing_terminals.remove(&address);
+                        return;
                     }
+                    this.closing_terminals.remove(&address);
+                    let Some(error) = result else { return };
+                    tracing::error!("terminal.kill {address}: {error:#}");
+                    let name = this.live.get(&address).map(|r| ending_name(&address, r)).unwrap_or_else(|| address.clone());
+                    let body = format!("It is still running. {}", error.root_cause());
+                    this.error_notice(&format!("Could not end {name}"), &body, window, cx);
                 });
             }
         }).detach();
@@ -3676,12 +3712,14 @@ impl AppWindow {
                         return self.fail("space.close ends its terminals: pass confirmed: true");
                     }
                     let panes: usize = p.tabs.iter().map(|c| c.root.panes().len()).sum();
-                    let detail = format!("{} \u{2014} {} tabs, {} terminals", self.model.space_name(p, &home()), p.tabs.len(), panes);
-                    self.confirm("Close space?", &detail, "space.close", json!({ "id": id, "confirmed": true }), window, cx);
+                    let detail = format!("{} \u{2014} {}, {}", self.model.space_name(p, &home()), counted(p.tabs.len(), "tab"), counted(panes, "terminal"));
+                    let addrs = p.tabs.iter().flat_map(|c| model::addresses(&c.root)).collect();
+                    let ends = self.agents_ended(addrs).unwrap_or_default();
+                    self.confirm_close("Close space?", &detail, ends, "space.close", json!({ "id": id, "confirmed": true }), window, cx);
                     return;
                 }
                 let addrs = self.model.remove_space(&id);
-                self.close_terminals(addrs, cx);
+                self.close_terminals(addrs, window, cx);
             }
             "space.rename" => {
                 let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no space to rename") };
@@ -3727,8 +3765,17 @@ impl AppWindow {
                     args["confirmed"] = a.get("confirmed").cloned().unwrap_or(Value::Null);
                     return self.dispatch("space.close", &args, person, window, cx);
                 }
+                if person && a.get("confirmed").and_then(Value::as_bool) != Some(true)
+                    && let Some(tab) = self.model.tab(&id)
+                    && let Some(ends) = self.agents_ended(model::addresses(&tab.root))
+                {
+                    let title = match tab.name.as_str() { "" => "Close this tab?".to_owned(), name => format!("Close tab \"{name}\"?") };
+                    let detail = close_detail(&ends);
+                    self.confirm_close(&title, &detail, ends, "tab.close", json!({ "id": id, "confirmed": true }), window, cx);
+                    return;
+                }
                 let (addrs, _) = self.model.remove_tab(&id);
-                self.close_terminals(addrs, cx);
+                self.close_terminals(addrs, window, cx);
             }
             "tab.rename" => {
                 let Some(id) = Self::owned(a, "id").or(active_ctx) else { return self.fail("no tab to rename") };
@@ -3801,11 +3848,22 @@ impl AppWindow {
                 }
                 if c.root.panes().len() == 1 {
                     let id = c.id.clone();
-                    return self.dispatch("tab.close", &json!({ "id": id }), person, window, cx);
+                    return self.dispatch("tab.close", &json!({ "id": id, "confirmed": a.get("confirmed") }), person, window, cx);
                 }
                 let addr = self.model.address_of(&pane);
+                if person && a.get("confirmed").and_then(Value::as_bool) != Some(true)
+                    && let Some(ends) = self.agents_ended(addr.iter().cloned().collect())
+                {
+                    let title = match c.root.find(&pane).and_then(|n| n.title.as_deref()) {
+                        Some(name) => format!("Close {name}?"),
+                        None => "Close this pane?".to_owned(),
+                    };
+                    let detail = close_detail(&ends);
+                    self.confirm_close(&title, &detail, ends, "pane.close", json!({ "pane": pane, "confirmed": true }), window, cx);
+                    return;
+                }
                 self.model.remove_pane(&pane);
-                self.close_terminals(addr.into_iter().collect(), cx);
+                self.close_terminals(addr.into_iter().collect(), window, cx);
             }
             "pane.zoom" => {
                 if let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) {
@@ -3920,7 +3978,7 @@ impl AppWindow {
                 if !self.live.contains_key(t) {
                     return self.fail(format!("no running terminal {t:?}"));
                 }
-                self.kill_tree(t, cx);
+                self.kill_tree(t, window, cx);
             }
             "terminal.peek" => {
                 let t = Self::arg(a, "terminal").unwrap_or_default();
@@ -4457,12 +4515,6 @@ impl AppWindow {
     }
 
     // ---- overlays ----------------------------------------------------------
-
-    fn confirm(&mut self, title: &str, detail: &str, command: &str, args: Value, window: &mut Window, cx: &mut Context<Self>) {
-        let spec = json!({ "mod": "confirm", "kind": "dialog", "width": 380,
-            "props": { "title": title, "detail": detail, "command": { "name": command, "args": args } } });
-        self.open_overlay(mods::new_overlay_id(), spec, window, cx);
-    }
 
     #[allow(clippy::too_many_arguments)]
     fn open_menu(&mut self, tab: &str, target: Value, at: Option<Point<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
@@ -6328,6 +6380,68 @@ fn kill_targets(mut doomed: Vec<String>, model: &Model, live: &HashMap<String, V
         }
     }
     doomed
+}
+
+/// What closing `doomed` ends: those, and every helper the core ends with its
+/// parent (it may have a pane of its own elsewhere).
+fn ended_with(mut doomed: Vec<String>, live: &HashMap<String, Value>) -> Vec<String> {
+    let mut i = 0;
+    while i < doomed.len() {
+        let parent = doomed[i].clone();
+        i += 1;
+        let mut helpers: Vec<_> = live.iter()
+            .filter(|(addr, rec)| rec["die_with_parent"] == true && rec["parent"].as_str() == Some(parent.as_str()) && !doomed.contains(addr))
+            .map(|(addr, _)| addr.clone())
+            .collect();
+        helpers.sort();
+        doomed.extend(helpers);
+    }
+    doomed
+}
+
+/// "asking" (waiting for the person), "working", or None: nothing a close would
+/// interrupt. A startup question arrives in a child record with no root status.
+fn agent_state(record: &Value) -> Option<&'static str> {
+    let children = record["records"].as_object().into_iter().flatten().map(|(_, r)| &r["state"]);
+    let words: Vec<_> = std::iter::once(&record["status"]).chain(children).filter_map(Value::as_str).collect();
+    if words.contains(&"blocked") {
+        Some("asking")
+    } else {
+        words.contains(&"working").then_some("working")
+    }
+}
+
+/// How the close question and the kill notice call a terminal: its program,
+/// and the name it was started with, else (an agent) the title it shows.
+fn ending_name(address: &str, record: &Value) -> String {
+    let program = record["program"]["name"].as_str().filter(|s| !s.is_empty());
+    let agent = record["program"]["agent"] == true;
+    let title = record["title"].as_str().filter(|_| agent);
+    let name = [record["name"].as_str(), title].into_iter().flatten()
+        .find(|s| !s.is_empty() && program.is_none_or(|p| !s.eq_ignore_ascii_case(p)));
+    match (program, name) {
+        (Some(program), Some(name)) => format!("{program} ({name})"),
+        (Some(program), None) => program.to_owned(),
+        (None, name) => name.unwrap_or(address).to_owned(),
+    }
+}
+
+fn counted(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
+/// The close question in words, for agents listed first.
+fn close_detail(ends: &[Value]) -> String {
+    let line = |end: &Value| {
+        let name = end["name"].as_str().unwrap_or_default();
+        match end["state"].as_str() {
+            Some("asking") => format!("{name} is waiting for your answer."),
+            Some(_) => format!("{name} is still working."),
+            None => format!("{name} is running."),
+        }
+    };
+    let ending = if ends.len() == 1 { "Closing ends it." } else { "Closing ends them all." };
+    ends.iter().map(line).chain([ending.to_owned()]).collect::<Vec<_>>().join(" ")
 }
 
 fn running_argv(rec: &serde_json::Map<String, Value>) -> Option<&Value> {
@@ -8511,6 +8625,267 @@ export default class extends View {
         assert!(!pane_focused(cx), "hidden, the pane can't hold the keyboard");
         select("main", cx);
         assert!(pane_focused(cx));
+    }
+
+    #[test]
+    fn closing_an_idle_shell_asks_nothing() {
+        in_own_process("close_idle_shell");
+    }
+
+    #[test]
+    fn closing_a_working_or_asking_agent_asks_and_names_it() {
+        in_own_process("close_working_agent");
+    }
+
+    #[test]
+    fn closing_names_a_helper_that_has_its_own_pane() {
+        in_own_process("close_helper_with_own_pane");
+    }
+
+    #[test]
+    fn enter_keeps_the_agent_running_until_the_person_moves_to_end() {
+        in_own_process("close_question_keys");
+    }
+
+    #[test]
+    fn scripts_and_agents_close_without_a_question() {
+        in_own_process("close_by_script");
+    }
+
+    #[test]
+    fn a_failed_kill_shows_a_notice() {
+        in_own_process("close_failed_kill");
+    }
+
+    /// Tab `a` of space `s1` holds `pa` (t1) and `pb` (t2), tab `b` holds `pc`
+    /// (t3), and the returned list gets every terminal.kill the core is asked for.
+    fn close_fixture<'a>(cx: &'a mut gpui::TestAppContext, records: &[(&str, serde_json::Value)]) -> (gpui::Entity<super::AppWindow>, &'a mut gpui::VisualTestContext, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use serde_json::json;
+        let confirm = include_str!("../defaults/mods/confirm/main.js");
+        let (view, cx) = open_window(cx, "confirm", confirm, json!({ "id": "root", "type": "block", "content": { "tab": "active" } }));
+        let killed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kills = killed.clone();
+        let core = crate::hc::with_test_rpc(move |request| {
+            if request["method"] != "terminal.kill" { return Some(Ok(json!({}))); }
+            let terminal = request["params"]["terminal"].as_str().unwrap().to_owned();
+            kills.lock().unwrap().push(terminal.clone());
+            Some(match terminal.as_str() {
+                "stuck" => Err(json!({ "message": "the machine is offline", "data": { "kind": "unavailable" } })),
+                "gone" => Err(json!({ "message": "no terminal", "data": { "kind": "not_found" } })),
+                _ => Ok(json!({})),
+            })
+        });
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.core = core;
+            this.documents.entry(String::new()).or_default().available = true;
+            this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.model.split("pa", crate::layout::Axis::Row, "pb", "t2");
+            this.model.add_tab_unselected("s1", crate::model::Tab::new("b", "", "pc", "t3"));
+            for address in ["t1", "t2", "t3"] {
+                this.live.insert(address.into(), json!({ "address": address, "state": "live", "program": { "name": "zsh" } }));
+            }
+            for (address, patch) in records {
+                let record = this.live.entry((*address).into()).or_insert_with(|| json!({ "address": address, "state": "live" }));
+                record.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
+            }
+            this.sync(window, cx);
+        }));
+        (view, cx, killed)
+    }
+
+    /// The open close question's props.
+    fn question(this: &super::AppWindow) -> Option<serde_json::Value> {
+        let overlay = this.overlays.iter().find(|o| o.id == "close-confirm")?;
+        Some(this.copies[&overlay.slot].inst.props.clone())
+    }
+
+    /// Answers "End and close", as the confirm mod does.
+    fn end_and_close(this: &mut super::AppWindow, window: &mut gpui::Window, cx: &mut gpui::Context<super::AppWindow>) {
+        let command = question(this).expect("a question is open")["command"].clone();
+        this.close_overlay("close-confirm", window, cx);
+        this.run(command["name"].as_str().unwrap(), command["args"].clone(), window, cx);
+    }
+
+    fn claude(status: &str) -> serde_json::Value {
+        serde_json::json!({ "status": status, "program": { "name": "Claude Code", "agent": true } })
+    }
+
+    #[gpui::test]
+    fn close_idle_shell(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("close_idle_shell") { return; }
+        // An agent between turns, one that stopped on an error and a plain
+        // program aren't interrupted by a close either.
+        let (view, cx, killed) = close_fixture(cx, &[("t2", claude("idle")), ("t3", claude("error"))]);
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.run("pane.close", json!({ "pane": "pa" }), window, cx);
+            assert!(question(this).is_none());
+            assert!(this.model.pane_of("t1").is_none(), "an idle shell closes at once");
+            this.run("tab.close", json!({ "id": "b" }), window, cx);
+            assert!(question(this).is_none());
+            assert!(this.model.tab("b").is_none());
+        }));
+        cx.run_until_parked();
+        wait_for(cx, || killed.lock().unwrap().len() == 2);
+        let mut killed = killed.lock().unwrap().clone();
+        killed.sort();
+        assert_eq!(killed, ["t1", "t3"]);
+    }
+
+    #[gpui::test]
+    fn close_working_agent(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("close_working_agent") { return; }
+        let startup = json!({ "status": null, "records": { "trust": { "state": "blocked" } }, "title": "Migrate schema", "program": { "name": "Codex", "agent": true } });
+        let (view, cx, killed) = close_fixture(cx, &[("t1", claude("working")), ("t3", startup)]);
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.run("pane.close", json!({ "pane": "pa" }), window, cx);
+            let asked = question(this).expect("closing a working agent asks");
+            assert_eq!(asked["title"], "Close this pane?");
+            assert_eq!(asked["detail"], "Claude Code is still working. Closing ends it.");
+            assert_eq!(asked["ends"], json!([{ "terminal": "t1", "name": "Claude Code", "state": "working", "status": "working", "helper": false }]));
+            assert!(this.model.pane_of("t1").is_some(), "nothing ends before the answer");
+            // Keep running: the question goes and nothing ran.
+            this.close_overlay("close-confirm", window, cx);
+            assert!(this.model.pane_of("t1").is_some());
+
+            // The tab lists everything that ends, the agent first.
+            this.run("tab.close", json!({ "id": "a" }), window, cx);
+            let asked = question(this).expect("closing its tab asks");
+            assert_eq!(asked["title"], "Close this tab?");
+            assert_eq!(asked["ends"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap()).collect::<Vec<_>>(), ["Claude Code", "zsh"]);
+
+            // A startup question counts as asking.
+            this.run("tab.close", json!({ "id": "b" }), window, cx);
+            let asked = question(this).expect("closing an asking agent asks");
+            assert_eq!(asked["detail"], "Codex (Migrate schema) is waiting for your answer. Closing ends it.");
+            assert_eq!(asked["ends"][0]["state"], "asking");
+            assert_eq!(this.overlays.iter().filter(|o| o.id == "close-confirm").count(), 1, "one question at a time");
+
+            // A space always asked; now it names the agents, asking ones first.
+            this.run("space.close", json!({ "id": "s1" }), window, cx);
+            let asked = question(this).unwrap();
+            assert_eq!(asked["title"], "Close space?");
+            assert_eq!(asked["detail"], "one \u{2014} 2 tabs, 3 terminals");
+            assert_eq!(asked["ends"][0]["name"], "Codex (Migrate schema)");
+            assert_eq!(asked["ends"][1]["name"], "Claude Code");
+
+            this.run("pane.close", json!({ "pane": "pa" }), window, cx);
+            end_and_close(this, window, cx);
+            assert!(question(this).is_none());
+            assert!(this.model.pane_of("t1").is_none());
+            // The last pane of a tab goes through tab.close without asking twice.
+            this.run("pane.close", json!({ "pane": "pc" }), window, cx);
+            assert_eq!(question(this).unwrap()["command"]["name"], "tab.close");
+            end_and_close(this, window, cx);
+            assert!(question(this).is_none());
+            assert!(this.model.tab("b").is_none());
+        }));
+        wait_for(cx, || killed.lock().unwrap().len() == 2);
+        let mut killed = killed.lock().unwrap().clone();
+        killed.sort();
+        assert_eq!(killed, ["t1", "t3"]);
+    }
+
+    #[gpui::test]
+    fn close_helper_with_own_pane(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("close_helper_with_own_pane") { return; }
+        // t3 is t1's helper with a pane in another tab; the core ends it with t1.
+        // t4 outlives its parent, so closing t1 leaves it alone.
+        let helper = json!({ "status": "working", "parent": "t1", "die_with_parent": true, "name": "review", "program": { "name": "Codex" } });
+        let outlives = json!({ "status": "working", "parent": "t1", "die_with_parent": false, "program": { "name": "Amp" } });
+        let (view, cx, _) = close_fixture(cx, &[("t3", helper), ("t4", outlives)]);
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.run("pane.close", json!({ "pane": "pa" }), window, cx);
+            let asked = question(this).expect("the helper in another tab ends too");
+            assert_eq!(asked["ends"], json!([
+                { "terminal": "t3", "name": "Codex (review)", "state": "working", "status": "working", "helper": true },
+                { "terminal": "t1", "name": "zsh", "state": null, "status": null, "helper": false },
+            ]));
+            assert_eq!(asked["detail"], "Codex (review) is still working. zsh is running. Closing ends them all.");
+
+            this.run("pane.close", json!({ "pane": "pc" }), window, cx);
+            let asked = question(this).expect("the helper's own pane asks");
+            assert_eq!(asked["ends"], json!([{ "terminal": "t3", "name": "Codex (review)", "state": "working", "status": "working", "helper": true }]));
+        }));
+    }
+
+    #[gpui::test]
+    fn close_question_keys(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("close_question_keys") { return; }
+        cx.update(herdr_shell::init);
+        let (view, cx, _) = close_fixture(cx, &[("t1", claude("working"))]);
+        let ask = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| view.update(cx, |this, cx| this.run("pane.close", json!({ "pane": "pa" }), window, cx)));
+            cx.run_until_parked();
+        };
+        let open = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| view.read_with(cx, |this, _| (question(this).is_some(), this.model.pane_of("t1").is_some())));
+        for keys in ["enter", "space", "escape", "tab tab enter", "shift-tab shift-tab enter", "right left enter"] {
+            ask(cx);
+            assert_eq!(open(cx), (true, true));
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+            assert_eq!(open(cx), (false, true), "{keys} keeps it running");
+        }
+        ask(cx);
+        cx.simulate_keystrokes("tab enter");
+        cx.run_until_parked();
+        assert_eq!(open(cx), (false, false), "moving to End and close, then Enter, ends it");
+    }
+
+    #[gpui::test]
+    fn close_by_script(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("close_by_script") { return; }
+        let (view, cx, _) = close_fixture(cx, &[("t1", claude("working")), ("t2", claude("blocked")), ("t3", claude("working"))]);
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            assert_eq!(this.run_as("pane.close", json!({ "pane": "pa" }), false, window, cx), json!({ "ok": true }));
+            assert!(this.model.pane_of("t1").is_none());
+            assert_eq!(this.run_as("tab.close", json!({ "id": "a" }), false, window, cx), json!({ "ok": true }));
+            assert!(this.model.tab("a").is_none());
+            assert!(question(this).is_none());
+            // The last tab is the space: as before, a script says it means it.
+            let refused = this.run_as("pane.close", json!({ "pane": "pc" }), false, window, cx);
+            assert!(refused["error"].as_str().unwrap().contains("pass confirmed: true"), "{refused}");
+            assert_eq!(this.run_as("pane.close", json!({ "pane": "pc", "confirmed": true }), false, window, cx), json!({ "ok": true }));
+            assert!(this.model.spaces.is_empty());
+            assert!(question(this).is_none());
+        }));
+    }
+
+    #[gpui::test]
+    fn close_failed_kill(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("close_failed_kill") { return; }
+        let (view, cx, killed) = close_fixture(cx, &[("stuck", claude("idle")), ("gone", json!({}))]);
+        let notices = |this: &super::AppWindow| this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast)
+            .map(|o| this.copies[&o.slot].inst.props.clone()).collect::<Vec<_>>();
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.run("terminal.kill", json!({ "terminal": "gone" }), window, cx);
+            this.run("terminal.kill", json!({ "terminal": "stuck" }), window, cx);
+        }));
+        wait_for(cx, || killed.lock().unwrap().len() == 2);
+        cx.run_until_parked();
+        cx.update(|_, cx| view.update(cx, |this, _| {
+            let notices = notices(this);
+            assert_eq!(notices.len(), 1, "a terminal that is already gone is not a failure: {notices:?}");
+            assert_eq!(notices[0]["title"], "Could not end Claude Code");
+            assert_eq!(notices[0]["level"], "error");
+            assert!(notices[0]["body"].as_str().unwrap().starts_with("It is still running."), "{notices:?}");
+            assert!(!this.closing_terminals.contains_key("stuck"), "it can be shown again");
+        }));
+    }
+
+    /// Kills run off the UI thread and the fake core answers on its own.
+    fn wait_for(cx: &mut gpui::VisualTestContext, done: impl Fn() -> bool) {
+        for _ in 0..500 {
+            cx.run_until_parked();
+            if done() { return; }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("timed out");
     }
 
     #[test]

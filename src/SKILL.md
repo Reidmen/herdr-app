@@ -159,6 +159,11 @@ older than 0.1.13, Herdr also ends hidden children when closing. `terminal.kill`
 always follows the sub-agent tree. Both walks stop at children with a pane or a
 `herdr.space` label. Core still applies parent-lifetime rules to every exit.
 
+A person who closes a pane or tab with a working or waiting agent in it is
+asked first. Your `herdr-app do` commands are never asked: check `herdr-app ls`
+and `hc get` before closing what you did not start. `space.close`, and closing
+a space's last tab, need `--confirmed true`.
+
 ## Customize layouts, keys, or mods
 
 First read `~/.config/herdr-app/AGENTS.md` (or `$HERDR_APP_HOME/AGENTS.md` if

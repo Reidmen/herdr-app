@@ -1190,6 +1190,27 @@ fn confirm_dialog_background_follows_the_frame_corners(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn the_close_question_names_what_ends_and_offers_to_keep_it_running(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let mut p = props();
+    p["title"] = json!("Close this pane?");
+    p["command"] = json!({"name": "pane.close", "args": {"pane": "p1", "confirmed": true}});
+    p["ends"] = json!([{"terminal": "gone", "name": "Claude Code", "state": "working", "status": "working", "helper": false}]);
+    let tree = describe(cx, &staged, "mods/confirm", true, p.clone(), updates("current", "current"), None).unwrap();
+    assert!(tree.contains("Claude Code is still working in this pane. Closing ends it."), "{tree}");
+    let at = |text: &str| tree.find(text).unwrap_or_else(|| panic!("{text} missing: {tree}"));
+    assert!(at("Keep running") < at("End and close"), "the safe answer comes first: {tree}");
+    assert!(!tree.contains("text \"Confirm\"") && !tree.contains("text \"Cancel\""), "{tree}");
+
+    p["ends"].as_array_mut().unwrap().push(json!({"terminal": "t9", "name": "Codex (review)", "state": "asking", "status": "blocked", "helper": true}));
+    let tree = describe(cx, &staged, "mods/confirm", true, p, updates("current", "current"), None).unwrap();
+    for text in ["Claude Code", "Working", "Codex (review), a helper", "Needs an answer"] {
+        assert!(tree.contains(text), "{text} missing: {tree}");
+    }
+}
+
+#[gpui::test]
 fn pane_header_divider_faces_the_terminal(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
