@@ -234,7 +234,10 @@ agent fold under Empty spaces, and only a machine that needs a hand gets a
 header. The tab row is a breadcrumb (project, then the tab or tabs, then
 New) with Changes and Files at the right; with changed files the Changes
 button reads "2 files +24 -6" (lines of new, untracked files not counted).
-Pane headers leave out folder and branch. Pane gaps sets the space between split panes
+Pane headers leave out folder and branch,
+and call an agent what its row does (`name.js`): the pane's name, else what
+its title says, else the tab's name, else the program. An unnamed tab, the
+alert and the close question use the pane's name too. Pane gaps sets the space between split panes
 (off, 4, 8 or 12), and Sidebar button chooses whether the button folds
 the sidebar to a rail or hides it. Space marks shows each space as a
 color dot or as a colored square with its first letter or leading emoji,

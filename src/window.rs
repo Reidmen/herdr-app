@@ -2746,8 +2746,9 @@ impl AppWindow {
         let rec = self.live.get(addr);
         let text = |key: &str| rec.and_then(|r| r.get(key)).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
         let app = self.model.agents.get(addr).and_then(|a| a.app.clone());
-        // As its row calls it: the name it was started with, else what it shows.
-        let name = text("name").or_else(|| text("title"))
+        // As its row calls it: the pane's name, else the one it was started
+        // with, else what it shows.
+        let name = self.model.pane_name(addr).or_else(|| text("name")).or_else(|| text("title"))
             .or_else(|| app.as_deref().map(crate::programs::name))
             .unwrap_or_else(|| "An agent".into());
         // A sub-agent lives where its top agent does.
@@ -3466,7 +3467,7 @@ impl AppWindow {
             .filter_map(|address| {
                 let record = self.live.get(&address)?;
                 let helper = record["parent"].as_str().is_some_and(|p| !p.is_empty());
-                Some((agent_state(record), json!({ "terminal": address, "name": ending_name(&address, record), "state": end_state(record), "helper": helper })))
+                Some((agent_state(record), json!({ "terminal": address, "name": ending_name(&address, record, self.model.pane_name(&address).as_deref()), "state": end_state(record), "helper": helper })))
             })
             .collect();
         ended.sort_by_key(|(state, _)| match state { Some("asking") => 0, Some(_) => 1, None => 2 });
@@ -3504,7 +3505,8 @@ impl AppWindow {
                     this.closing_terminals.remove(&address);
                     let Some(error) = result else { return };
                     tracing::error!("terminal.kill {address}: {error:#}");
-                    let name = this.live.get(&address).map(|r| ending_name(&address, r)).unwrap_or_else(|| address.clone());
+                    let given = this.model.pane_name(&address);
+                    let name = this.live.get(&address).map(|r| ending_name(&address, r, given.as_deref())).unwrap_or_else(|| address.clone());
                     let body = format!("It is still running. {}", error.root_cause());
                     this.error_notice(&format!("Could not end {name}"), &body, window, cx);
                 });
@@ -6476,12 +6478,13 @@ fn end_state(record: &Value) -> Option<&'static str> {
 }
 
 /// How the close question and the kill notice call a terminal: its program,
-/// and the name it was started with, else (an agent) the title it shows.
-fn ending_name(address: &str, record: &Value) -> String {
+/// and its pane's name, else the name it was started with, else (an agent) the
+/// title it shows.
+fn ending_name(address: &str, record: &Value, pane_name: Option<&str>) -> String {
     let program = record["program"]["name"].as_str().filter(|s| !s.is_empty());
     let agent = record["program"]["agent"] == true;
     let title = record["title"].as_str().filter(|_| agent);
-    let name = [record["name"].as_str(), title].into_iter().flatten()
+    let name = [pane_name, record["name"].as_str(), title].into_iter().flatten()
         .find(|s| !s.is_empty() && program.is_none_or(|p| !s.eq_ignore_ascii_case(p)));
     match (program, name) {
         (Some(program), Some(name)) => format!("{program} ({name})"),
@@ -8830,6 +8833,13 @@ export default class extends View {
             assert_eq!(asked["detail"], "Claude Code is still working. Closing ends it.");
             assert_eq!(asked["ends"], json!([{ "terminal": "t1", "name": "Claude Code", "state": "working", "helper": false }]));
             assert!(this.model.pane_of("t1").is_some(), "nothing ends before the answer");
+            let rename = |this: &mut super::AppWindow, name: Option<&str>| {
+                this.model.tab_mut("a").unwrap().root.find_mut("pa").unwrap().title = name.map(str::to_owned);
+            };
+            rename(this, Some("retry fix"));
+            this.run("pane.close", json!({ "pane": "pa" }), window, cx);
+            assert_eq!(question(this).unwrap()["ends"][0]["name"], "Claude Code (retry fix)");
+            rename(this, None);
             // Keep running: the question goes and nothing ran.
             this.close_overlay("close-confirm", window, cx);
             assert!(this.model.pane_of("t1").is_some());
@@ -9010,6 +9020,17 @@ export default class extends View {
             assert_eq!((&props["state"], &props["name"], &props["request"]), (&json!("permission"), &json!("Flaky test"), &json!("Edit retry.py")));
             assert_eq!(props["action"], json!({ "name": "agent.focus", "args": { "terminal": "t1" } }));
             assert!(this.model.tab("a").unwrap().settled.is_none(), "a request brings its tab back");
+            // A renamed pane is called by that name, as its row and header are.
+            this.terminals_listed(say("working", "", ""), window, cx);
+            let rename = |this: &mut super::AppWindow, name: Option<&str>| {
+                this.model.tab_mut("a").unwrap().root.find_mut("p1").unwrap().title = name.map(str::to_owned);
+            };
+            rename(this, Some("retry fix"));
+            this.terminals_listed(say("blocked", "permission", "Edit retry.py"), window, cx);
+            assert_eq!(title(this).as_deref(), Some("Permission, retry fix"));
+            rename(this, None);
+            this.terminals_listed(say("working", "", ""), window, cx);
+            this.terminals_listed(say("blocked", "permission", "Edit retry.py"), window, cx);
 
             this.terminals_listed(say("working", "", ""), window, cx);
             assert_eq!(title(this), None, "answered: the alert goes");

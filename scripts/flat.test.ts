@@ -134,8 +134,11 @@ test("a connected machine has one mark, a lost one says so", () => {
   expect(all(head).some(n => call(n, "size")?.[0] === 6)).toBe(false);
 });
 
+// name.js as the tab bar imports it: beside its own `clean`, `telling` under another name.
+const naming = () => `const titleSays = (() => { ${strip("defaults/mods/sheet-tabs/name.js")}; return telling; })();\n`;
+
 function tabs(style: string, names: string[], changes: unknown = null) {
-  const code = strip("defaults/mods/sheet-tabs/reason.js") + strip("defaults/mods/sheet-tabs/sidebar.js")
+  const code = naming() + strip("defaults/mods/sheet-tabs/reason.js") + strip("defaults/mods/sheet-tabs/sidebar.js")
     + strip("defaults/mods/sheet-tabs/totals.js") + strip("defaults/mods/sheet-tabs/main.js");
   const Tabs = load(code, "Tabs", {
     ...elements, View: class {}, ScrollHandle: { new: () => ({ scroll_to_item() {}, offset: () => ({ x: 0 }), viewport_size: () => ({ width: 0 }) }) },
@@ -179,7 +182,7 @@ test("totals count files from status and lines from numstat", () => {
 
 test("the flat pane header leaves folder and branch to the breadcrumb", () => {
   const head = (style: string) => {
-    const Pane = load(strip("defaults/mods/sheet-pane/main.js"), "Pane", {
+    const Pane = load(strip("defaults/mods/sheet-pane/name.js") + strip("defaults/mods/sheet-pane/main.js"), "Pane", {
       ...elements, View: class {}, props: () => ({ pane: "p" }), theme: () => ({}), home: () => "/home/x",
       panes: () => [{ pane: "p", terminal: "t", tab: "1", cwd: "/home/x/lumen", branch: "main", program: { name: "bash", shell: true } }],
       layoutOptions: () => ({ style }), watch: () => null, reader: () => () => ({ state: null }),
@@ -189,4 +192,53 @@ test("the flat pane header leaves folder and branch to the breadcrumb", () => {
   };
   expect(head("card")).toEqual(["bash", "~/lumen · main"]);
   expect(head("flat")).toEqual(["bash"]);
+});
+
+// One terminal, one name: the sidebar row, the pane header and the breadcrumb.
+const CLAUDE = { name: "Claude Code", key: "claude", agent: true, icon: "icons/claude.svg", tint: true };
+function names({ title = "", paneName = null as string | null, tabName = "claude", named = false, style = "flat" } = {}) {
+  const pane = { pane: "p", terminal: "t9", tab: "tb", title, name: paneName, program: CLAUDE, status: "working", focused: true };
+  const space = { id: "s", name: "lumen-api", active: true, tabs: [{ id: "tb", name: tabName, named, active: true }] };
+  const agent = { address: "t9", pane: "p", tab: "tb", space: "s", space_name: "lumen-api", program: CLAUDE, title, pane_name: paneName, status: "working", seq: 1, since: Date.now() };
+  const world = {
+    ...elements, agents: () => [agent], panes: () => [pane], spaces: () => [space], machines: () => [{ name: null, layout: "ready" }],
+    terminals: () => [{ address: "t9", state: "live", program: CLAUDE, labels: {}, turn: 1, report: { state: "working" } }],
+    shared: () => null, layoutOptions: () => ({ style }), theme: () => ({}), run() {}, window: () => ({ visible: true }),
+    localStorage: { getItem: (k: string) => (k === "shelf.working" ? "true" : null), setItem() {} },
+  };
+  const dir = "defaults/mods/sheet-side/";
+  const AgentList = load(["reason.js", "esc.js", "motion.js", "link.js", "name.js", "agents.js"].map(f => strip(dir + f)).join(""), "AgentList",
+    { ...world, settings: () => ({}), focused: () => null, setAgentOrder() {}, hc() {}, openOverlay() {} });
+  const row = find({ tag: "", args: [], calls: [], kids: new AgentList({ timer: { every() {} } }, false).rows({}, false) }, "agent-t9");
+  const Pane = load(strip("defaults/mods/sheet-pane/name.js") + strip("defaults/mods/sheet-pane/main.js"), "Pane",
+    { ...world, View: class {}, props: () => ({ pane: "p" }), home: () => "/home/x", watch: () => null, reader: () => () => ({ state: null }) });
+  const header = texts(new Pane().render())[0];
+  const Tabs = load(naming() + strip("defaults/mods/sheet-tabs/main.js"),
+    "label", { View: class {}, layoutOptions: () => ({ style }) });
+  return { row: texts(row)[0], header, tab: Tabs(space.tabs[0], pane) };
+}
+
+test("flat: the row, the pane header and an unnamed tab call an agent the same", () => {
+  for (const [given, expected] of [
+    [{ title: "✳ Flaky test" }, "Flaky test"],
+    [{ title: "✳ Flaky test", paneName: "retry fix" }, "retry fix"],
+    // A title that says no more than the program, or is a folder: the tab's name.
+    [{ title: "Claude Code", tabName: "review", named: true }, "review"],
+    [{ title: "~/src/lumen-api", tabName: "claude" }, "claude"],
+    // Nothing to go by: the program.
+    [{ title: "", tabName: "3" }, "Claude Code"],
+  ] as const) {
+    const said = names(given);
+    expect([said.row, said.header]).toEqual([expected, expected]);
+    if (!("named" in given) && said.row !== "claude" && said.row !== "Claude Code") expect(said.tab).toBe(expected);
+  }
+});
+
+test("card: the pane header keeps the program's name", () => {
+  expect(names({ title: "✳ Flaky test", style: "card" }).header).toBe("Claude Code");
+});
+
+test("the four surfaces carry the same naming rule", () => {
+  const copy = (mod: string) => readFileSync(join(import.meta.dir, "..", `defaults/mods/${mod}/name.js`), "utf8");
+  for (const mod of ["sheet-pane", "sheet-tabs", "peek"]) expect(copy(mod)).toBe(copy("sheet-side"));
 });

@@ -3,6 +3,7 @@ import { Button, h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, focused, agents, terminals, machines, hc, setBadge, checking, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, layoutOptions, settings } from "herdr";
 import { STATES, badgeCount, linksOf, reader, stateMark, tabState } from "./reason.js";
 import { readTotals } from "./totals.js";
+import { telling as titleSays } from "./name.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
 
 
@@ -24,6 +25,8 @@ function changesAt() {
 function label(tab, lead) {
   const prog = lead?.program?.name;
   const base = tab.named ? tab.name : prog ?? "Terminal";
+  // In Flat a tab nobody named is called what its pane header and row say.
+  if (flat() && !tab.named) return lead?.name || (lead?.program?.agent && titleSays(lead)) || base;
   if (!lead?.program?.agent) return base;
   const live = clean(lead.title);
   // clean() would strip a path's leading ~ or /: test the title with only its status glyph gone.

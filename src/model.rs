@@ -602,6 +602,11 @@ impl Model {
         self.tabs().flat_map(|c| c.root.terminals()).find(|n| n.terminal() == Some(address)).map(|n| n.id.clone())
     }
 
+    /// The name a person gave the pane that shows this terminal.
+    pub fn pane_name(&self, address: &str) -> Option<String> {
+        self.tabs().flat_map(|c| c.root.terminals()).find(|n| n.terminal() == Some(address)).and_then(|n| n.title.clone())
+    }
+
     /// Every terminal in every tab, in space → tab → pane order.
     pub fn all_addresses(&self) -> Vec<String> {
         self.tabs().flat_map(|c| addresses(&c.root)).collect()

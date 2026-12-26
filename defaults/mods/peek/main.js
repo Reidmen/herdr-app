@@ -6,7 +6,8 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { agents, terminals, panes, spaces, machines, shared, run, theme, props, closeOverlay, window } from "herdr";
+import { agents, terminals, panes, spaces, machines, shared, run, theme, props, closeOverlay, window, layoutOptions } from "herdr";
+import { telling } from "./name.js";
 import { pill } from "./button.js";
 import { elapsed, reader, stateMark } from "./reason.js";
 
@@ -73,7 +74,7 @@ export default class Peek extends View {
       .border_color(t.border)
       .text_size(12)
       .when(Boolean(pic), (el) => el.child(pic))
-      .child(div().truncate().font_semibold().text_color(t.foreground).child(k?.name || k?.template || k?.program?.name || terminal || ""))
+      .child(div().truncate().font_semibold().text_color(t.foreground).child(k?.name || (layoutOptions().style === "flat" && telling(k)) || k?.template || k?.program?.name || terminal || ""))
       .when(Boolean(seen.state) && seen.state !== "seen", (el) => el.child(stateMark(t, seen.state, word ? { word, size: 12 } : { size: 12 })))
       .when(Boolean(parent), (el) => el.child(div().truncate().text_color(t.dim).child(`from ${parent.name || parent.address}`)))
       .child(div().flex_1())

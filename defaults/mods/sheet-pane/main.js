@@ -1,6 +1,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, props, run, theme, home, openOverlay, layout, layoutOptions, agents, terminals, machines, shared, window } from "herdr";
+import { panes, spaces, props, run, theme, home, openOverlay, layout, layoutOptions, agents, terminals, machines, shared, window } from "herdr";
+import { agentName } from "./name.js";
 import { pill } from "./button.js";
 import { NARROW, note, tick, watch } from "./esc.js";
 import { elapsed, reader, stateMark } from "./reason.js";
@@ -94,12 +95,15 @@ export default class Pane extends View {
     const t = background ? programInk(base, background) : base;
     // A program that sets no title leaves the terminal's address ("t16"): that isn't a name.
     const title = p.title && p.title !== p.terminal && !/^t\d+$/.test(p.title) ? p.title : null;
-    const name = p.name || ((p.program?.agent || p.program?.shell) && p.program.name) || title || p.program?.name || "terminal";
     const pic = icon(p.program, 16, p.focused ? t.foreground : t.dim);
     const st = p.status;
     const esc = watch(this, p.terminal, st);
     // Flat names the folder and branch once, in the breadcrumb and the space's row.
     const flat = layoutOptions().style === "flat";
+    // In Flat an agent is called what its row in the sidebar calls it.
+    const tab = flat && p.program?.agent ? spaces().flatMap(s => s.tabs).find(c => c.id === p.tab) : null;
+    const name = flat && p.program?.agent ? agentName(p, p.name, tab?.name)
+      : p.name || ((p.program?.agent || p.program?.shell) && p.program.name) || title || p.program?.name || "terminal";
     const state = this.statusMark(t, p.terminal);
     return h_flex()
       .id(`pane-head-${pane}`)

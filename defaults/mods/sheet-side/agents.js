@@ -5,6 +5,7 @@ import { STATES, age, asks, away, countCallers, calls, descendants, elapsed, fam
 import { signInLink } from "./link.js";
 import { SAYS, watch } from "./esc.js";
 import { Entrances, GLYPH, SHELF } from "./motion.js";
+import { agentName, telling } from "./name.js";
 
 // Card's groups, in the order of its list, by the place of a state: what asks,
 // what failed, what can't be reached, then as before.
@@ -34,9 +35,6 @@ export function look(now = Date.now()) {
 // How many agents ask and how many failed, for the heading.
 export const callers = (list = agents()) => countCallers(list, terminals(), look());
 
-// Keep the same title rules as the shipped Agents list.
-const clean = s => (s ?? "").replace(/^(?:\[ [!.] \] |[✋⏳]\uFE0F?(?=\s)|(?!(?:\p{Emoji}\uFE0F|[#*]\u20E3))[^\p{L}\p{N}\p{Ps}\p{Pi}\p{Emoji_Presentation}])+/u, "").trim();
-
 function labelsFor(list) {
   const leads = new Map();
   for (const pane of panes()) {
@@ -54,16 +52,13 @@ function labelsFor(list) {
     const many = counts.get(a.tab) > 1;
     const lead = many ? a : leads.get(a.tab);
     const program = lead?.program?.name;
-    const live = clean(lead?.title);
-    const path = /^[~/]|^[A-Za-z]:\\/.test((lead?.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
-    const telling = live && live !== (lead?.terminal ?? lead?.address) && live !== program && !path && !live.includes("@") && live.toLowerCase() !== lead?.program?.key;
-    const label = tab ? ((tab.name === program || !tab.named || many) && telling ? live : tab.name) : a.title || a.program?.name || "";
+    const live = telling(lead);
+    const label = tab ? ((tab.name === program || !tab.named || many) && live ? live : tab.name) : a.title || a.program?.name || "";
     const detail = /^\d+$/.test(label) ? null : label;
     const key = JSON.stringify([a.space_name, detail]);
     seen.set(key, (seen.get(key) ?? 0) + 1);
-    // What Flat calls the row: the name someone gave its pane, what the agent
-    // says it is doing, else the tab's name.
-    labels.set(a.address, { label, detail, key, task: a.pane_name || (telling ? live : "") || detail || a.program?.name || label });
+    // Flat calls the row what its pane header does.
+    labels.set(a.address, { label, detail, key, task: agentName(lead, a.pane_name, detail) || a.program?.name || label });
   }
   for (const entry of labels.values()) {
     if (entry.detail === null && seen.get(entry.key) > 1) entry.detail = entry.label;
@@ -73,10 +68,7 @@ function labelsFor(list) {
 
 // A helper is called by its name, else what it says it is doing.
 function helperName(k) {
-  const live = clean(k.title);
-  const telling = live && !/^[~/]/.test(k.title) && !live.includes("@") && live !== k.address
-    && live !== k.program?.name && live.toLowerCase() !== k.program?.key;
-  return k.name || (telling ? live : "") || k.template || k.program?.name || k.address;
+  return k.name || telling(k) || k.template || k.program?.name || k.address;
 }
 
 function appIcon(program, size, t) {

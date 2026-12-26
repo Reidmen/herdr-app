@@ -7,7 +7,7 @@ import { join } from "node:path";
 const strip = (path: string) => readFileSync(join(import.meta.dir, "..", path), "utf8")
   .replace(/^import [\s\S]*?;\n/gm, "").replace(/^export /gm, "");
 const esc = strip("defaults/mods/sheet-side/esc.js");
-const source = strip("defaults/mods/sheet-side/reason.js") + esc + strip("defaults/mods/sheet-side/motion.js") + strip("defaults/mods/sheet-side/agents.js");
+const source = strip("defaults/mods/sheet-side/reason.js") + esc + strip("defaults/mods/sheet-side/motion.js") + strip("defaults/mods/sheet-side/name.js") + strip("defaults/mods/sheet-side/agents.js");
 
 type Node = { tag: string; args: unknown[]; nid?: string; calls: [string, any[]][]; kids: any[] };
 function el(tag: string, ...args: unknown[]): any {
