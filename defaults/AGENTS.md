@@ -1258,9 +1258,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   `image("mods/<name>/logo.svg")` (full color), `svg("mods/<name>/icon.svg")`
   (tinted with the text color). Saving an asset under `mods/` updates every
   mod showing it, including images that were missing or invalid on first load.
-- The shipped icons live in `mods/workspace-chrome/` (Tabler outlines, 24 units
-  with a 2 stroke, one drawing per meaning): use them before drawing your own,
-  and take a new one from Tabler so it sits well beside them. The state glyphs are
+- The shipped icons live in `mods/workspace-chrome/` (Lucide outlines, one
+  drawing per meaning): use them before drawing your own. The state glyphs are
   `shield-filled` (permission), `help-circle-filled` (question), `key-filled`
   (sign in), `user-exclamation-filled` (needs you), `alert-circle-filled`
   (error), `circle-check-filled` (done), `circle` (idle), `spinner` (working,
