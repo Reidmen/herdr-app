@@ -92,7 +92,7 @@ export default class NewMenu extends View {
       .child(svg(`mods/workspace-chrome/${icon}.svg`).size(16).flex_none().text_color(t.muted)).child(text);
     // Which folder it is stands at the end of its path: what leads there gives way.
     const last = folder.lastIndexOf("/") + 1, cut = folder.indexOf("/") + 1 < last ? last : 0, away = this.away();
-    const path = h_flex().min_w(0).when(cut > 0, el => el.child(div().min_w(0).text_right().truncate().child(folder.slice(0, cut))))
+    const path = h_flex().min_w(0).when(cut > 0, el => el.child(div().min_w(0).truncate().child(folder.slice(0, cut))))
       .child(div().flex_none().max_w(200).truncate().child(folder.slice(cut)));
     return h_flex().id("where").flex_none().h(20).mx(20).mb(14).gap(10).min_w(0).text_size(14).line_height("20px").text_color(t.muted)
       .tooltip([machineName(space?.machine), folder].filter(Boolean).join(" · "))

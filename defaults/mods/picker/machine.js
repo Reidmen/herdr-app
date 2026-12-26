@@ -31,6 +31,6 @@ export function tellApart(name, others) {
 // give way only when even the end finds no room.
 export function machineLabel(machine) {
   const [start, end] = tellApart(machineName(machine), [here(), ...machines().map((m) => m.name).filter(Boolean)]);
-  const label = h_flex().min_w(0).child(div().min_w(0).text_right().truncate().child(start));
+  const label = h_flex().min_w(0).child(div().min_w(0).truncate().child(start));
   return end ? label.child(div().flex_none().max_w(110).truncate().child(end)) : label;
 }

@@ -85,9 +85,10 @@ export default class Confirm extends View {
   }
 
   // The program's own mark, a shell's for one that has none. One that ended keeps its mark.
-  program(t, { terminal }, size) {
-    const seen = this.marks ??= {}; // terminal -> its program, as last seen
-    const program = seen[terminal] = terminals().find((k) => k.address === terminal)?.program ?? seen[terminal];
+  program(t, end, size) {
+    const seen = this.marks ??= {}, { terminal } = end; // terminal -> its program, as last seen
+    if (!seen[terminal] || stateNow(end) !== "ended") seen[terminal] = terminals().find((k) => k.address === terminal)?.program ?? seen[terminal];
+    const program = seen[terminal];
     if (!program?.icon) return svg("icons/shell.svg").size(size).flex_none().text_color(t.muted);
     return program.tint ? svg(program.icon).size(size).flex_none().text_color(t.foreground) : image(program.icon).size(size).flex_none();
   }

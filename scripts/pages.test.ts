@@ -149,6 +149,9 @@ test("a close question follows what became of its programs: ended ones say so, a
   // Codex finished and left its shell; Claude Code's terminal is gone.
   world.terminals = [live("vps/t1", null), live("vps/t3", null)];
   expect(three.said()).toBe("Closing ends all of these.|Codex (Add retry jitter)|Ended|Claude Code|Ended|zsh");
+  // Its mark stays the agent's, not that of the shell it left.
+  world.terminals[0].program = { ...claude, icon: "icons/bash.svg" };
+  expect(all(byId(three.view.render(), "end-vps/t1")).find((n) => n.tag === "svg").args[0]).toBe("icons/claude.svg");
   expect(one.said()).toContain("Codex has ended.\nClosing ends nothing more.");
   // The machine goes, and lists nothing: that is no end, and no promise to end it.
   Object.assign(world, { terminals: [], layout: "unavailable" });
