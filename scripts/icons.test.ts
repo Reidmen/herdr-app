@@ -600,6 +600,14 @@ test("each sidebar menu row starts with the icon of its action", () => {
   ]);
 });
 
+// The guide (f10): a filter is an outline like its neighbours; the filled glyph is a state.
+test("the picker's chips are outlines, never a state glyph", () => {
+  const { FILTERS } = load("defaults/mods/picker/list.js", {}, "{ FILTERS }");
+  const files = FILTERS.map(([, , file]: [string, string, string | null]) => file).filter(Boolean);
+  expect(files).toEqual([icon("needs-you-filter"), icon("working"), icon("shell")]);
+  for (const f of files) expect(read(`defaults/${f}`), f).toContain('fill="none"');
+});
+
 test("each New menu row starts with an icon from the map", () => {
   const New = load("defaults/mods/new-menu/main.js", {
     theme: () => ({}), keys: () => [], window: () => ({}), shared: () => null, spaces: () => [{ id: "s1", active: true }], panes: () => [], props: () => ({}), home: () => "",

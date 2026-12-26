@@ -5,7 +5,7 @@ import { telling } from "./name.js";
 
 export const FILTERS = [
   ["all", "All", null],
-  ["needs", "Needs you", "mods/workspace-chrome/user-exclamation-filled.svg"],
+  ["needs", "Needs you", "mods/workspace-chrome/user-exclamation.svg"],
   ["working", "Working", "mods/workspace-chrome/spinner.svg"],
   ["shells", "Shells", "icons/shell.svg"],
 ];
