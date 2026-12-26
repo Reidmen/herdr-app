@@ -239,6 +239,26 @@ test("Send Esc is offered only for an agent that works and can be reached, in a 
   expect([height([]), height(["vps"])]).toEqual([104, 72]);
 });
 
+test("Mark read writes the turn that was looked at and closes; a write that failed says so where it was pressed", async () => {
+  const asked: string[][] = [];
+  const fine = rowMenu({ hc: async args => { asked.push(args); return { code: 0 }; } });
+  await fine.press("Mark read");
+  expect(asked).toEqual([["label", "vps/t1", "herdr.seen=3"]]);
+  expect(fine.closed).toEqual(["o"]);
+  for (const hc of [async () => ({ code: 1 }), async () => { throw new Error("no core"); }]) {
+    let answer: () => Promise<{ code: number }> = hc;
+    const m = rowMenu({ hc: () => answer() });
+    await m.press("Mark read");
+    expect(m.closed).toEqual([]);
+    expect(m.redraws()).toBeGreaterThan(0);
+    const row = m.rows()[1];
+    expect([texts(row)[0], call(row, "text_color")[0]]).toEqual(["Not marked. Try again", "red"]);
+    answer = async () => ({ code: 0 });
+    await m.press("Not marked. Try again");
+    expect(m.closed).toEqual(["o"]);
+  }
+});
+
 test("a row never says Stopped in place of a state that calls, its helper's too, nor Still working while away", () => {
   for (const style of ["flat", "card"]) {
     const spec: Agent[] = [{ key: "vps/a", state: "idle" }];
@@ -262,6 +282,21 @@ test("a row never says Stopped in place of a state that calls, its helper's too,
   const parent = texts(asks.draw().find((r: any) => r.nid === "agent-p"));
   expect(parent).toContain("Question");
   expect(parent).not.toContain("Stopped");
+});
+
+test("helpers that ask or failed can't be folded away, by choice or by the layout", () => {
+  for (const style of ["flat", "card"]) for (const state of ["blocked", "error"]) {
+    const spec: Agent[] = [{ key: "p", state: "working" }, { key: "k", state, kind: "question", parent: "p", pane: false }];
+    const s = scene(spec, { style, helpers: "folded", stored: { "helpers.folded": '{"p":true}' } });
+    const rows = s.draw();
+    expect(s.names(rows), `${style} ${state}`).toContain("helper-p-k");
+    // Nor is there anything to press that would fold it.
+    const line = rows.flatMap(all).find((n: any) => n.nid === "helper-fold-p");
+    expect(call(line, "on_click"), `${style} ${state}`).toBeUndefined();
+    // Once it no longer calls, the choice holds again.
+    s.become("k", "working");
+    expect(s.names(s.draw()), `${style} ${state}`).not.toContain("helper-p-k");
+  }
 });
 
 test("right-click opens the row's menu", () => {

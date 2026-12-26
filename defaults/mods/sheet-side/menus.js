@@ -136,6 +136,21 @@ export class SidebarMenu {
     ];
   }
 
+  // The menu closes once core has the label. A write that failed says so on its
+  // own row, and pressing it again tries again.
+  markRead(address, turn, cx) {
+    if (this.marking) return;
+    this.marking = true;
+    const { overlay } = props();
+    cx.spawn(async cx => {
+      const saved = await hc(["label", address, `herdr.seen=${turn}`]).then(r => r.code === 0, () => false);
+      this.marking = false;
+      this.unmarked = !saved;
+      if (saved) closeOverlay(overlay);
+      else cx.notify();
+    });
+  }
+
   // A row's menu: pin it, mark its finished turn as looked at, stop its turn.
   agentItems() {
     const address = this.options.agent;
@@ -147,7 +162,8 @@ export class SidebarMenu {
       { label: agent.pinned ? "Unpin" : "Pin", icon: agent.pinned ? "pin-off" : "pin",
         action: () => { close(); run("terminal.pin", { terminal: address, pinned: !agent.pinned }); } },
       // The label every Herdr client reads (docs/labels.md).
-      { label: "Mark read", icon: "mail-open", action: () => { close(); hc(["label", address, `herdr.seen=${turn}`]); } },
+      { label: this.unmarked ? "Not marked. Try again" : "Mark read", icon: "mail-open", danger: this.unmarked,
+        action: cx => this.markRead(address, turn, cx) },
       // Only a working row that can be reached, and it sends that one key. The row then says what became of it.
       ...(look()(address).state === "working" ? [{ label: "Send Esc", icon: "square", action: () => { close(); sendEsc(address); } }] : []),
     ];
@@ -202,7 +218,7 @@ export class SidebarMenu {
             : (this.colorAt + (e.key === "right" ? 1 : count - 1)) % count;
         } else if (e.key === "enter") {
           if (this.colors && this.colorAt >= 0) this.chooseColor(PALETTE[this.colorAt][0]);
-          else menu[this.at]?.action();
+          else menu[this.at]?.action(cx);
         } else return;
         cx.stop_propagation();
         cx.notify();
@@ -213,7 +229,7 @@ export class SidebarMenu {
           .text_color(item.danger ? t.error ?? t.blocked : t.foreground).when(i === this.at, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
           .on_click((_e, cx) => {
             this.at = i;
-            item.action();
+            item.action(cx);
             cx.notify();
           })
           .child(icon(item.icon, 16).text_color(item.danger ? t.error ?? t.blocked : t.muted))
