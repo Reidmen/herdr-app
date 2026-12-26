@@ -3,6 +3,7 @@
 //! how they're split. Plus which pane has focus and agent attention (done vs
 //! seen) with Herdr's rollup. Pure data; the window drives it.
 
+use crate::hc::status_word;
 use crate::layout::{Axis, Content, Node};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -56,6 +57,8 @@ pub struct Recent {
 pub enum Alert {
     /// A new request, or a new error: it takes the place of any earlier alert.
     Raise,
+    /// The same error in other words: what the alert says changes, and nothing rings.
+    Update,
     /// Answered, or over: its alert goes.
     Withdraw,
 }
@@ -99,21 +102,43 @@ impl Kind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
     pub kind: Kind,
-    /// The first line of the agent's message; empty when it sent none.
+    /// The first line of the agent's message, as `plain` text; empty when it sent none.
     pub msg: String,
+}
+
+/// How much of a program's message an alert carries.
+const MESSAGE_MAX: usize = 240;
+
+/// Text a program chose, safe to show beside our own words: one line without
+/// control characters, or the marks that reorder or hide what is read, and no
+/// longer than `max` characters.
+pub fn plain(text: &str, max: usize) -> String {
+    let hidden = |c: char| c.is_control() || matches!(c,
+        '\u{61c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
+    let mut shown = text.chars().filter_map(|c| if c == '\t' { Some(' ') } else { (!hidden(c)).then_some(c) });
+    let mut out: String = shown.by_ref().take(max).collect();
+    if shown.next().is_some() {
+        out.pop();
+        out.push('\u{2026}');
+    }
+    out.trim().to_owned()
 }
 
 impl Request {
     /// The 7501 report that speaks for a core record: the root's, else (before
     /// the agent reports itself, as at a startup question) a blocked child's.
     pub fn report(record: &Value) -> Option<&Value> {
-        let said = |r: &&Value| r["state"].as_str().is_some_and(|s| !s.is_empty());
-        Some(&record["report"]).filter(said).or_else(|| record["records"].as_object()?.values().find(|r| r["state"] == "blocked"))
+        let said = |r: &&Value| status_word(r).as_str().is_some_and(|s| !s.is_empty());
+        Some(&record["report"]).filter(said).or_else(|| record["records"].as_object()?.values().find(|r| status_word(r) == "blocked"))
     }
 
     pub fn of(record: &Value) -> Option<Request> {
-        let report = Self::report(record)?;
-        let kind = match report["state"].as_str()? {
+        Self::read(Self::report(record)?)
+    }
+
+    /// What one 7501 report asks; a core can also give it as its word alone.
+    pub fn read(report: &Value) -> Option<Request> {
+        let kind = match status_word(report).as_str()? {
             "blocked" => match report["kind"].as_str() {
                 Some("permission") => Kind::Permission,
                 Some("question") => Kind::Question,
@@ -123,7 +148,7 @@ impl Request {
             "error" => Kind::Error,
             _ => return None,
         };
-        let msg = report["msg"].as_str().unwrap_or_default().lines().next().unwrap_or_default().to_owned();
+        let msg = plain(report["msg"].as_str().unwrap_or_default().lines().next().unwrap_or_default(), MESSAGE_MAX);
         Some(Request { kind, msg })
     }
 }
@@ -634,10 +659,13 @@ impl Model {
     }
 
     /// Herdr's attention rule, on what a terminal asks: a new or different
-    /// request alerts, and the alert goes once it is no longer asked.
+    /// request alerts, and the alert goes once it is no longer asked. An agent
+    /// that asks something else asks again; an error that is worded differently
+    /// is still that error.
     pub fn alert(prev: Option<&Request>, new: Option<&Request>) -> Option<Alert> {
         match new {
             _ if prev == new => None,
+            Some(r) if r.kind == Kind::Error && prev.is_some_and(|p| p.kind == Kind::Error) => Some(Alert::Update),
             Some(_) => Some(Alert::Raise),
             None => Some(Alert::Withdraw),
         }
@@ -645,12 +673,11 @@ impl Model {
 
     /// `alert` for one terminal: only ours ring. A sub-agent reports to its
     /// parent; a terminal in none of the spaces (another machine's, another
-    /// app's) isn't the person's business here.
+    /// app's) isn't the person's business here. What is over is over wherever
+    /// the terminal went: its alert goes also once it has no pane.
     pub fn alert_for(&self, addr: &str, sub_agent: bool, prev: Option<&Request>, new: Option<&Request>) -> Option<Alert> {
-        if sub_agent || self.pane_of(addr).is_none() {
-            return None;
-        }
-        Self::alert(prev, new)
+        let ours = !sub_agent && self.pane_of(addr).is_some();
+        Self::alert(prev, new).filter(|alert| ours || *alert == Alert::Withdraw)
     }
 
     /// Marks what the person is looking at as seen.
@@ -836,6 +863,9 @@ mod tests {
         assert_eq!(Model::alert(permission.as_ref(), question.as_ref()), Some(Alert::Raise));
         assert_eq!(Model::alert(question.as_ref(), of("blocked", "question", "Which port?").as_ref()), Some(Alert::Raise));
         assert_eq!(Model::alert(question.as_ref(), error.as_ref()), Some(Alert::Raise));
+        // The same error in other words says so, and rings no second time.
+        assert_eq!(Model::alert(error.as_ref(), of("error", "", "relation jobs exists").as_ref()), Some(Alert::Update));
+        assert_eq!(Model::alert(error.as_ref(), question.as_ref()), Some(Alert::Raise));
         // Done is quiet; Working and Idle never notify.
         for state in ["working", "idle", "done", ""] {
             assert_eq!(Model::alert(None, of(state, "", "").as_ref()), None, "{state}");
@@ -850,6 +880,33 @@ mod tests {
         assert_eq!(word("blocked", ""), Some("Needs you"));
         assert_eq!(word("blocked", "something-new"), Some("Needs you"));
         assert_eq!(word("error", "permission"), Some("Error"));
+    }
+
+    #[test]
+    fn a_program_s_message_is_one_plain_line_of_bounded_length() {
+        use serde_json::json;
+        let msg = |text: &str| Request::of(&json!({ "report": { "state": "blocked", "msg": text } })).unwrap().msg;
+        assert_eq!(msg("Edit\tretry.py\nmore"), "Edit retry.py");
+        assert_eq!(msg("\x1b[31mRun\u{7}\u{9b} it\r"), "[31mRun it");
+        // "gpj.exe" written to read "exe.jpg".
+        assert_eq!(msg("open \u{202e}gpj.exe\u{202c}\u{2066}\u{200f}\u{61c}\u{feff}"), "open gpj.exe");
+        assert_eq!(msg("\u{202e}\u{7}"), "");
+        let long = msg(&"\u{e9}".repeat(5000));
+        assert_eq!(long.chars().count(), MESSAGE_MAX);
+        assert!(long.ends_with("\u{e9}\u{2026}"));
+        assert_eq!(msg(&"a".repeat(MESSAGE_MAX)), "a".repeat(MESSAGE_MAX));
+        // Joined emoji and other scripts stay whole.
+        assert_eq!(msg("\u{1f469}\u{200d}\u{1f4bb} \u{05e9}\u{05dc}\u{05d5}\u{05dd}"), "\u{1f469}\u{200d}\u{1f4bb} \u{05e9}\u{05dc}\u{05d5}\u{05dd}");
+    }
+
+    #[test]
+    fn a_status_that_is_only_a_word_still_asks() {
+        use serde_json::json;
+        let of = |record: serde_json::Value| Request::of(&record).map(|r| r.kind);
+        assert_eq!(of(json!({ "report": "blocked" })), Some(Kind::NeedsYou));
+        assert_eq!(of(json!({ "report": "error" })), Some(Kind::Error));
+        assert_eq!(of(json!({ "report": "working" })), None);
+        assert_eq!(of(json!({ "report": null, "records": { "trust": "blocked" } })), Some(Kind::NeedsYou));
     }
 
     #[test]
@@ -874,6 +931,9 @@ mod tests {
         assert_eq!(m.alert_for("t9", false, None, asks.as_ref()), None);
         // A sub-agent reports to its parent, not to the person.
         assert_eq!(m.alert_for("t1", true, None, asks.as_ref()), None);
+        // Answered after its pane went away: the alert it still has goes.
+        assert_eq!(m.alert_for("t9", false, asks.as_ref(), None), Some(Alert::Withdraw));
+        assert_eq!(m.alert_for("t1", true, asks.as_ref(), None), Some(Alert::Withdraw));
     }
 
     #[test]

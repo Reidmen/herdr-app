@@ -33,7 +33,9 @@ A missing label is not `0`.
 
 Only the five asking and failing states alert; done, working and idle are
 quiet. An alert belongs to its request: take it down when the terminal is
-answered or gone, and alert again when the state or message changes.
+answered or gone. An asking agent that changes its state or message asks
+something new: alert again. An error whose message changes is still the same
+error: change what its alert says, without a sound or a second alert.
 
 Writing it:
 

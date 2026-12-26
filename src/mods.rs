@@ -1585,7 +1585,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             if tag.is_empty() || title.is_empty() {
                 return Err(HostError::new("systemNotify needs { tag, title }"));
             }
-            request(Request::SystemNotify(crate::alert::notification(&notify_as, &tag, title, field("body"))));
+            request(Request::SystemNotify(crate::alert::notification(&notify_as, &tag, &title, &field("body"))));
             Ok(HostValue::Null)
         })
         .function("withdrawSystemNotification", move |a| {

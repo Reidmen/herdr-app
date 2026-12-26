@@ -2677,7 +2677,7 @@ impl AppWindow {
             let mut word = crate::hc::status_word(&report).clone();
             // A startup question is a blocked child record with no root status:
             // the terminal is asking, as herdr-core already counts it.
-            if word.is_null() && obj.get("records").and_then(Value::as_object).is_some_and(|r| r.values().any(|r| r["state"] == "blocked")) {
+            if word.is_null() && obj.get("records").and_then(Value::as_object).is_some_and(|r| r.values().any(|r| crate::hc::status_word(r) == "blocked")) {
                 word = "blocked".into();
             }
             obj.insert("status".into(), word);
@@ -2737,6 +2737,7 @@ impl AppWindow {
             for (addr, alert, request, looking) in alerts {
                 match (alert, request) {
                     (model::Alert::Raise, Some(request)) => self.alert(&addr, request, looking, window, cx),
+                    (model::Alert::Update, Some(request)) => self.reword_alert(&addr, request, window, cx),
                     _ => self.withdraw_alert(&addr, window, cx),
                 }
             }
@@ -2787,6 +2788,38 @@ impl AppWindow {
         if settings::get().sounds.enabled {
             crate::sound::play("blocked");
         }
+        let notification = self.alert_words(addr, &request);
+        self.open_overlay(format!("{ALERT}{addr}"), json!({ "kind": "toast", "notification": notification }), window, cx);
+    }
+
+    /// Says an error's new words in the alert it already has: no sound, no
+    /// second alert, and none again for one the person put away.
+    fn reword_alert(&mut self, addr: &str, request: model::Request, window: &mut Window, cx: &mut Context<Self>) {
+        let id = format!("{ALERT}{addr}");
+        let mut notification = self.alert_words(addr, &request);
+        if let Some(overlay) = self.overlays.iter().find(|o| o.id == id) {
+            let (slot, fit) = (overlay.slot.clone(), overlay.fit);
+            let Some(old) = self.copies.get(&slot).map(|c| c.inst.clone()) else { return };
+            for key in ["overlay", "fitHeight"] {
+                if let Some(value) = old.props.get(key) { notification[key] = value.clone(); }
+            }
+            let copy = self.load(Instance { name: old.name, props: notification }, window, cx);
+            if fit && let Some(root) = &copy.root {
+                root.update(cx, |r, cx| r.set_fit_content(true, cx));
+            }
+            self.copies.insert(slot, copy);
+            self.publish_shown_copies();
+            cx.notify();
+        } else if cfg!(target_os = "linux") && self.notification_actions.iter().any(|(key, _)| *key == id) {
+            // Only here does the system change a notification in place; macOS and
+            // Windows would show it as a new one.
+            let text = |key: &str| notification[key].as_str().unwrap_or_default();
+            cx.show_system_notification(crate::alert::system(format!("{}{id}", self.notification_prefix), text("title"), text("body")));
+        }
+    }
+
+    /// What a terminal's alert says, and where it leads.
+    fn alert_words(&self, addr: &str, request: &model::Request) -> Value {
         let rec = self.live.get(addr);
         let text = |key: &str| rec.and_then(|r| r.get(key)).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
         let app = self.model.agents.get(addr).and_then(|a| a.app.clone());
@@ -2794,6 +2827,7 @@ impl AppWindow {
         // with, else what it shows.
         let name = self.model.pane_name(addr).or_else(|| text("name")).or_else(|| text("title"))
             .or_else(|| app.as_deref().map(crate::programs::name))
+            .map(|name| model::plain(&name, 120)).filter(|name| !name.is_empty())
             .unwrap_or_else(|| "An agent".into());
         // A sub-agent lives where its top agent does.
         let home = self.root_agent(addr);
@@ -2802,14 +2836,13 @@ impl AppWindow {
             Some(format!("{} / {}", self.model.space_name(p, &self::home()), Model::tab_name(p, c)))
         }).unwrap_or_default();
         let body = [request.msg.as_str(), place.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
-        let notification = json!({
+        json!({
             // Where only text fits (a system notification), the word leads.
             "title": format!("{}, {name}", request.kind.word()), "body": body, "level": "error",
             "state": request.kind.state(), "name": name, "request": request.msg, "place": place,
             "program": rec.map(|r| r["program"].clone()),
             "action": { "name": "agent.focus", "args": { "terminal": addr } },
-        });
-        self.open_overlay(format!("{ALERT}{addr}"), json!({ "kind": "toast", "notification": notification }), window, cx);
+        })
     }
 
     /// Keeps the model true to core, on every listing: drops panes whose terminal
@@ -4687,12 +4720,8 @@ impl AppWindow {
                 cx.dismiss_system_notification(&format!("{}{old_id}", self.notification_prefix)).detach();
             }
             self.notification_actions.push_back((id, note["action"].clone()));
-            cx.show_system_notification(gpui::SystemNotification {
-                tag: tag.into(),
-                title: note["title"].as_str().unwrap_or_default().to_owned().into(),
-                body: note["body"].as_str().unwrap_or_default().to_owned().into(),
-                actions: Vec::new(),
-            });
+            let text = |key: &str| note[key].as_str().unwrap_or_default();
+            cx.show_system_notification(crate::alert::system(tag, text("title"), text("body")));
             return;
         }
         let key = spec.get("key").and_then(Value::as_str).filter(|k| !k.is_empty() && kind == OverlayKind::Window).map(str::to_owned);
@@ -9216,6 +9245,30 @@ export default class extends View {
             this.model.settle("a", 2);
             this.terminals_listed(say("error", "", "relation exists"), window, cx);
             assert_eq!(title(this).as_deref(), Some("Error, Flaky test"), "an error never reads needs you");
+            // The same error in other words: its alert says so where it is, and
+            // one that was put away does not come back.
+            let place = |this: &super::AppWindow| this.overlays.iter().position(|o| o.id == "alert:t1");
+            this.error_notice("Later", "", window, cx);
+            let before = place(this);
+            this.terminals_listed(say("error", "", "relation jobs exists"), window, cx);
+            assert_eq!(alerts(this)[0]["request"], "relation jobs exists");
+            assert_eq!(place(this), before);
+            this.close_overlay("alert:t1", window, cx);
+            this.terminals_listed(say("error", "", "relation exists again"), window, cx);
+            assert_eq!(title(this), None);
+            // Its pane went away while it asked: answered, the alert goes too.
+            this.terminals_listed(say("blocked", "question", "Which port?"), window, cx);
+            assert_eq!(title(this).as_deref(), Some("Question, Flaky test"));
+            this.model.remove_pane("p1");
+            assert!(this.model.pane_of("t1").is_none());
+            this.terminals_listed(say("working", "", ""), window, cx);
+            assert_eq!(title(this), None, "an alert goes also when its terminal has no pane");
+            this.model.add_tab("s1", crate::model::Tab::new("a", "", "p1", "t1"));
+            // A report that is only its word asks too.
+            this.terminals_listed(listed(json!("blocked"), Value::Null), window, cx);
+            assert_eq!(title(this).as_deref(), Some("Needs you, Flaky test"));
+            this.model.settle("a", 2);
+            this.terminals_listed(say("error", "", ""), window, cx);
             assert!(this.model.tab("a").unwrap().settled.is_none(), "an error still brings a settled tab back");
 
             for quiet in ["done", "working", "idle"] {

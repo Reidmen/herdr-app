@@ -1070,7 +1070,7 @@ What's about the user, never a look:
   (Error) alerts: unless the person is looking at it, Herdr plays a sound and
   posts an alert with that word, to click to go there. The alert goes when the
   request is answered or the terminal ends, and a different request takes its
-  place. Done, working and idle are quiet. `blocked` replaces the bundled
+  place. An error whose message changes only changes its alert's text. Done, working and idle are quiet. `blocked` replaces the bundled
   alert MP3 and `done` the one `playSound("done")` plays (path absolute or
   relative to `~/.config/herdr-app`). Changes apply live, including the Play
   button in Settings > Notifications.
@@ -1643,7 +1643,8 @@ All of it is in `herdr.d.ts`. In short:
   ignore it), e.g. `setBadge(blocked ? String(blocked) : null)`. The last call wins; `null` or `""`
   clears it.
 - System notifications: `systemNotify({ tag, title, body })` posts a native notification
-  (Notification Center on macOS) as Herdr. A newer one from this mod with the same `tag`
+  (Notification Center on macOS) as Herdr. Title and body are plain text: markup is not read,
+  control characters are left out and a long text is cut. A newer one from this mod with the same `tag`
   replaces the older one; other mods' tags never clash with yours. `withdrawSystemNotification(tag)`
   takes it down. `nextSystemNotificationClick()` resolves with `{ tag }` when the person clicks
   one this mod posted, after Herdr comes forward; the mod decides what a click does
