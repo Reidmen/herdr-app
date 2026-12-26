@@ -20,34 +20,37 @@ type Answer<T> = T & { wait?: Promise<void>; fail?: boolean };
 // The panel on a machine with git repos /repo-a and /repo-b; any other folder is not a repo.
 // Each git status in a repo, and each read of a file, takes the next answer queued for it, after its
 // wait; without one, a repo has one untracked file (a.txt, b.txt) and a file reads "text".
-async function panel(statuses: Record<string, Answer<{ files: string[] }>[]> = {}, reads: Record<string, Answer<{ text: string }>[]> = {}, both = false, startDelay = 50, given: Record<string, unknown> = {}) {
+async function panel(statuses: Record<string, Answer<{ files: string[] }>[]> = {}, reads: Record<string, Answer<{ text: string }>[]> = {}, both = false, startDelay = 50, given: Record<string, unknown> = {}, wrap = (_exec: unknown) => {}) {
   const at = { cwd: "/repo-a", active: true };
   const directoryEntries = new Set(["a.txt"]);
   const asked: string[] = [], vm = {};
   let now = 1;
   const sleepers: { at: number, wake: () => void }[] = [];
   const watches = new Set<(paths: string[]) => void>();
+  const git = async (command: string, args: string[], { cwd }: { cwd: string }) => {
+    if (command === "sh") return { code: 0, stdout: [...directoryEntries].map(entry => `f\0${entry}\0`).join(""), stderr: "" };
+    const repo = /^\/repo-[ab]/.exec(cwd)?.[0];
+    if (!repo) return { code: 128, stdout: "", stderr: "not a git repository" };
+    if (args.includes("--show-toplevel")) return { code: 0, stdout: `${repo}\n`, stderr: "" };
+    if (args.includes("status")) {
+      asked.push(repo);
+      const answer = statuses[repo]?.shift() ?? { files: [`${repo.slice(-1)}.txt`] };
+      await answer.wait;
+      if (answer.fail) return { code: 128, stdout: "", stderr: "fatal: bad object HEAD" };
+      return { code: 0, stdout: answer.files.map(f => `?? ${f}\0`).join(""), stderr: "" };
+    }
+    if (args.includes("HEAD")) return { code: 128, stdout: "", stderr: "no HEAD" };
+    return { code: 0, stdout: "", stderr: "" };
+  };
   const app: Record<string, unknown> = {
     View: class {},
     InputState: { new: () => ({ on() {}, value: () => "", set_value() {} }) },
     spaces: () => [{ active: true, folder: at.cwd, machine: null }],
     panes: () => [],
     focused: () => null,
-    exec: async (command: string, args: string[], { cwd }: { cwd: string }) => {
-      if (command === "sh") return { code: 0, stdout: [...directoryEntries].map(entry => `f\0${entry}\0`).join(""), stderr: "" };
-      const repo = /^\/repo-[ab]/.exec(cwd)?.[0];
-      if (!repo) return { code: 128, stdout: "", stderr: "not a git repository" };
-      if (args.includes("--show-toplevel")) return { code: 0, stdout: `${repo}\n`, stderr: "" };
-      if (args.includes("status")) {
-        asked.push(repo);
-        const answer = statuses[repo]?.shift() ?? { files: [`${repo.slice(-1)}.txt`] };
-        await answer.wait;
-        if (answer.fail) return { code: 128, stdout: "", stderr: "fatal: bad object HEAD" };
-        return { code: 0, stdout: answer.files.map(f => `?? ${f}\0`).join(""), stderr: "" };
-      }
-      if (args.includes("HEAD")) return { code: 128, stdout: "", stderr: "no HEAD" };
-      return { code: 0, stdout: "", stderr: "" };
-    },
+    machines: () => [],
+    shared: () => null,
+    exec: git,
     readTextFile: async (path: string) => {
       const answer = reads[path]?.shift() ?? { text: "text\n" };
       await answer.wait;
@@ -63,6 +66,7 @@ async function panel(statuses: Record<string, Answer<{ files: string[] }>[]> = {
     Date: { now: () => now },
     VirtualListScrollHandle: { new: () => ({ scroll_to_item() {} }) }, EditorState: {}, ...given,
   };
+  wrap(git);
   const define = (mod: string, name: string) => loadMod(`defaults/mods/${mod}/main.js`, name, app);
   const Changes = define("changes", "Changes"), view = new Changes();
   const ticks: ((cx: unknown) => void)[] = [];
@@ -311,7 +315,7 @@ test("Commit is a neutral pill over the whole row, and asks for its message firs
   const pill = all(h.view.render(h.cx)).find((n) => said(n, "id")?.[0] === "commit");
   expect([words(pill), said(pill, "bg"), said(pill, "w_full")]).toEqual(["Commit", ["neutral"], []]);
   said(pill, "on_click")[0]({}, h.cx);
-  expect([focused, Boolean(h.view.busy)]).toEqual([1, false]);
+  expect([focused, Boolean(h.view.busySince())]).toEqual([1, false]);
 });
 
 test("the panel says how tall its foot is, so notices stay off Commit, and that it is gone", async () => {
@@ -326,6 +330,73 @@ test("the panel says how tall its foot is, so notices stay off Commit, and that 
   expect(words(foot())).toBe("");
   said(foot(), "on_size_change")[0]({ width: 700, height: 0 }, h.cx);
   expect(store["notices.clear"]).toEqual({ mine: 5, changes: 0 });
+});
+
+// A machine that goes while the panel shows its folder, and what a commit does while the person moves on.
+const REMOTE = { spaces: () => [{ active: true, folder: "/repo-a", machine: "laptop" }] };
+const node = (h: any, id: string) => all(h.view.render(h.cx)).find((n) => said(n, "id")?.[0] === id);
+
+test("out of reach, the last list stays and says so, nothing is committed, and it is read again when the machine is back", async () => {
+  let layout = "ready";
+  const h = await panel({}, {}, false, 50, { ...drawing, ...REMOTE, machines: () => [{ name: "laptop", layout }] });
+  h.view.message = "fix";
+  expect(node(h, "changes-kept")).toBeUndefined();
+  layout = "unavailable";
+  const before = h.asked.length;
+  await h.poll();
+  expect(h.paths()).toEqual(["a.txt"]);
+  expect(words(node(h, "changes-kept"))).toBe("Offlinelast list kept");
+  expect(said(node(h, "commit"), "on_click")).toBeUndefined();
+  h.view.commit(h.cx);
+  expect(h.view.commits.size).toBe(0);
+  await h.wait(60_000);
+  await h.poll();
+  expect(h.asked.length).toBe(before);
+  layout = "ready";
+  await h.poll();
+  expect(h.asked.length).toBe(before + 1);
+  expect(node(h, "changes-kept")).toBeUndefined();
+});
+
+test("a folder on a machine that is away says that, not that git keeps no folder there", async () => {
+  const h = await panel({}, {}, false, 50, { ...drawing, ...REMOTE, machines: () => [{ name: "laptop", layout: "unavailable" }], exec: async () => { throw Error("cannot reach /x/via-laptop: the connection closed"); } });
+  expect(words(node(h, "changes-none"))).toBe("laptop is offlineChanges show once it is back.");
+});
+
+test("a commit says how long it takes, holds up no other folder, keeps what was written meanwhile and tells there when it fails", async () => {
+  const answers: ((r: unknown) => void)[] = [], notices: any[] = [], limits: unknown[] = [];
+  let plain: any;
+  const h = await panel({}, {}, false, 50, { ...drawing, notify: (n: unknown) => notices.push(n),
+    exec: (command: string, args: string[], options: any) => {
+      if (args[0] !== "commit" && args[0] !== "add") return plain(command, args, options);
+      limits.push(options.timeout);
+      return args[0] === "add" ? Promise.resolve({ code: 0, stdout: "", stderr: "" }) : new Promise((done) => answers.push(done));
+    } }, (exec: unknown) => { plain = exec; });
+  const commit = async (message: string) => { h.view.message = message; h.view.commit(h.cx); await settled(); };
+  await commit("one");
+  expect(words(node(h, "commit"))).toBe("Committing");
+  await h.wait(72_000);
+  expect(words(node(h, "commit"))).toBe("Committing 1:12");
+  // A hook may take minutes: the app's usual 30 s would end it.
+  expect(limits).toEqual([600_000, 600_000]);
+  h.view.message = "two, written meanwhile";
+  answers[0]({ code: 0, stdout: "", stderr: "" });
+  await settled();
+  await h.wait(50);
+  expect([h.view.message, words(node(h, "commit"))]).toEqual(["two, written meanwhile", "Commit"]);
+  // The person goes to another folder: it is read at once, and the failure is told where they are.
+  await commit("two");
+  await h.show("/repo-b");
+  expect([h.paths(), words(node(h, "commit"))]).toEqual([["b.txt"], "Commit"]);
+  // Back there the commit still runs, and is not started twice.
+  await h.show("/repo-a");
+  await commit("two");
+  expect([answers.length, words(node(h, "commit"))]).toEqual([2, "Committing"]);
+  await h.show("/repo-b");
+  answers[1]({ code: 1, stdout: "", stderr: "lint failed\n3 problems" });
+  await settled();
+  expect(notices).toEqual([{ title: "Commit failed in repo-a", body: "lint failed", level: "error" }]);
+  expect(h.view.note).toBeNull();
 });
 
 test("only the first files open by themselves, the rest when asked", async () => {

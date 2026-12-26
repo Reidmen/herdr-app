@@ -3,10 +3,11 @@
 // written to: only Commit changes the repository.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, shared, setShared, window, props } from "herdr";
+import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, shared, setShared, window, props, machines, notify } from "herdr";
 import { alpha, pill } from "./button.js";
 import { field, nothing } from "./controls.js";
 import { inBar, panelHead, tellWidth } from "./panel-head.js";
+import { STATES, elapsed, linkOf, stateMark } from "./reason.js";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
@@ -59,6 +60,10 @@ function location() {
   return { cwd: pane?.cwd || f?.cwd || space?.folder, on };
 }
 const key = () => JSON.stringify(location());
+// Why the machine the folder is on can't be reached, or null.
+const awayOf = (on) => linkOf(on, machines(), shared("machines.link"));
+// Hooks can take minutes; a commit that is quick says no time.
+const COMMIT = 600000, QUICK = 2000;
 // Reads write nothing under .git (no index refresh or lock, no fsmonitor cookie):
 // the folder watch would see it, and every refresh would start the next one.
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
@@ -103,6 +108,8 @@ function diffRows(lines) {
   });
 }
 
+const said = (error) => String(error?.message ?? error).trim();
+
 // How much of this panel's foot (the Commit button) notices leave in sight.
 function tellFoot({ height }) {
   const px = Math.round(height / settings().zoom), kept = shared("notices.clear") ?? {};
@@ -112,6 +119,7 @@ function tellFoot({ height }) {
 export default class Changes extends View {
   init(_props, cx) {
     this.files = []; this.diffs = new Map(); this.folds = new Map(); this.rows = []; this.longest = 0; this.shift = 0; this.gutterChars = 2;
+    this.commits = new Map(); // folder -> when its commit began
     this.message = ""; this.handle = cx.focus_handle(); this.list = VirtualListScrollHandle?.new?.();
     this.input = InputState.new({ placeholder: "Message" });
     this.input.on("change", (_e, cx) => { this.message = this.input.value(); cx.notify(); });
@@ -119,7 +127,12 @@ export default class Changes extends View {
     this.input.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
     this.input.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
     this.refresh(cx);
-    cx.timer.every(500, cx => this.refreshIfDue(cx));
+    cx.timer.every(500, cx => { if (this.busySince()) cx.notify(); this.refreshIfDue(cx); });
+  }
+
+  // When the commit that runs in the folder on screen began; another folder's holds nothing up here.
+  busySince() {
+    return this.commits.get(this.context?.key);
   }
 
   refreshIfDue(cx) {
@@ -127,8 +140,14 @@ export default class Changes extends View {
     const refocused = active && this.windowActive === false;
     this.windowActive = active;
     if (!context) return;
+    if (this.busySince()) return;
+    // A machine that is back is read at once.
+    const away = Boolean(awayOf(context.on));
+    if (context.away && !away) context.catchUp = true;
+    context.away = away;
+    if (away) return;
     if (refocused && (context.dirtyAt || !context.watch)) context.catchUp = true;
-    if (!active || this.loading || this.busy) return;
+    if (!active || this.loading) return;
     const now = Date.now();
     if (context.catchUp || (context.dirtyAt && now >= context.watchAt) || now >= context.pollAt) this.refresh(cx);
   }
@@ -178,7 +197,7 @@ export default class Changes extends View {
       context.pollAt = now + 10000;
       return;
     }
-    if (this.loading || this.busy) return;
+    if (this.loading || (this.busySince() && !visiting)) return;
     if (force || (context.catchUp && !context.dirtyAt)) context.dirtyAt = now + 1;
     const request = {
       after: visiting ? now + 1 : context.dirtyAt || (context.lastStatus ?? -1) + 1,
@@ -237,7 +256,7 @@ export default class Changes extends View {
           await this.preview(file.path, context);
           if (!this.current(context)) return;
         }
-      } catch (e) { if (this.current(context)) this.error = String(e); }
+      } catch (e) { if (this.current(context)) this.error = said(e); }
       finally {
         if (this.context === context) this.loading = false;
         cx.notify();
@@ -313,20 +332,30 @@ export default class Changes extends View {
   }
 
   commit(cx) {
-    if (!this.root || this.busy || this.loading || this.context?.key !== key()) return;
+    if (!this.root || this.loading || this.context?.key !== key() || this.busySince() || awayOf(this.on)) return;
     // A commit is named first.
     if (!this.message.trim()) { this.input.focus(); return; }
     const root = this.root, on = this.on, context = this.context, message = this.message.trim();
-    this.busy = true; this.note = null;
+    // The person may have left and come back.
+    const here = () => this.context?.key === context.key && key() === context.key;
+    this.commits.set(context.key, Date.now()); this.note = null;
     cx.spawn(async (cx) => {
       try {
         for (const args of [["add", "-A"], ["commit", "-m", message]]) {
-          const r = await exec("git", args, { cwd: root, on });
+          const r = await exec("git", args, { cwd: root, on, timeout: COMMIT });
           if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
         }
-        if (this.current(context)) { this.message = ""; this.input.set_value(""); }
-      } catch (e) { if (this.current(context)) this.note = `Commit failed: ${e}`; }
-      finally { this.busy = false; this.refresh(cx, true); cx.notify(); }
+        // What was written meanwhile is the next commit's.
+        if (here() && this.message.trim() === message) { this.message = ""; this.input.set_value(""); }
+      } catch (e) {
+        if (here()) this.note = `Commit failed: ${said(e)}`;
+        // Another folder is on screen by now: said where it is seen, with its folder.
+        else notify({ title: `Commit failed in ${root.split("/").pop()}`, body: said(e).split("\n", 1)[0], level: "error" });
+      } finally {
+        this.commits.delete(context.key);
+        if (here()) this.refresh(cx, true);
+        cx.notify();
+      }
     });
     cx.notify();
   }
@@ -362,6 +391,11 @@ export default class Changes extends View {
     const t = theme(), { font_size, font_family } = settings(), size = font_size * TEXT, line = Math.round(size * LINE);
     const bare = props()?.bare === true;
     const why = this.error || (this.loading ? null : this.root ? "" : "No folder");
+    const away = awayOf(location().on), busy = this.busySince(), ran = busy ? Date.now() - busy : 0;
+    const none = away ? { icon: STATES[away].icon, title: `${location().on} ${away === "refused" ? "needs a login" : "is offline"}`, text: "Changes show once it is back." }
+      : why && !["Not a git repository", "No folder"].includes(why) ? { icon: "folder", title: "Not read", text: why }
+        : why ? { icon: "folder", title: why, text: "Changes show for a folder that git keeps." }
+          : { icon: "mods/changes/changes.svg", title: "No changes", text: "Files edited since the last commit show here." };
     return v_flex().id("changes").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(13)
       .when(!bare, el => el.rounded(10).border_1().border_color(t.border))
       .when(bare, el => el.on_size_change(tellWidth))
@@ -383,14 +417,17 @@ export default class Changes extends View {
             .size_full().when(Boolean(this.list), (list) => list.track_scroll(this.list))
             .on_item_click((name, cx) => { if (name.startsWith("file:")) { this.handle.focus(); this.fold(name.slice(5), cx); } }))
           .child(Scrollbar.vertical("changes-list").mode("hover").absolute().inset_0()))
-        .when(!this.files.length, el => el.child(why === null ? div().p(24).text_center().text_size(14).text_color(t.muted).child("Loading changes…")
-          : nothing(t, "changes-none", why ? { icon: "folder", title: why, text: "Changes show for a folder that git keeps." }
-            : { icon: "mods/changes/changes.svg", title: "No changes", text: "Files edited since the last commit show here." }))))
+        .when(!this.files.length, el => el.child(why === null && !away ? div().p(24).text_center().text_size(14).text_color(t.muted).child("Loading changes…")
+          : nothing(t, "changes-none", none))))
       .when(this.limited, el => el.child(div().flex_none().px(14).py(4).text_size(12.5).text_color(t.dim).child("Showing the first 1,000 changed files")))
-      .when(Boolean(this.note), (e) => e.child(div().flex_none().px(14).pb(8).text_size(12.5).text_color(t.error ?? t.blocked).child(this.note)))
+      .when(Boolean(this.note), (e) => e.child(div().flex_none().px(14).pb(8).text_size(12.5).text_color(t.error ?? t.blocked)
+        // A hook can say a lot: the files keep their room.
+        .id("changes-note").max_h(120).overflow_y_scroll().child(this.note)))
       // Always there, so its height is told when it empties too: Herdr's notices keep off it.
       .child(v_flex().id("changes-foot").flex_none().on_size_change(tellFoot).when(this.files.length > 0, el => el.pt(10).px(14).pb(14).gap(12)
+        .when(Boolean(away || this.error), (e) => e.child(h_flex().id("changes-kept").flex_none().gap(8).items_center().text_size(12.5).text_color(t.muted)
+          .when(Boolean(away), (line) => line.child(stateMark(t, away))).child(div().min_w(0).truncate().child("last list kept"))))
         .child(div().id("commit-message").on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(field(t, this.input)))
-        .child(pill(t, "commit", "git-branch", this.busy ? "Committing" : "Commit", (_e, cx) => this.commit(cx), { off: this.busy }).w_full())));
+        .child(pill(t, "commit", "git-branch", busy ? `Committing${ran > QUICK ? ` ${elapsed(ran)}` : ""}` : "Commit", (_e, cx) => this.commit(cx), { off: Boolean(busy || away) }).w_full())));
   }
 }

@@ -4,7 +4,8 @@ import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
 import { circle } from "./button.js";
 import { nothing } from "./controls.js";
 import { inBar, panelHead, tellWidth } from "./panel-head.js";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props } from "herdr";
+import { STATES, linkOf } from "./reason.js";
+import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, shared, machines, window, props } from "herdr";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
@@ -205,7 +206,7 @@ export default class Files extends View {
         if (!this.current(context)) return;
         if (context.dirtyAt <= covered) context.dirtyAt = 0;
         this.marks = marks; this.error = null;
-      } catch (e) { if (this.current(context)) this.error = String(e); }
+      } catch (e) { if (this.current(context)) this.error = String(e?.message ?? e); }
       finally {
         if (this.context === context) this.loading = false;
         cx.notify();
@@ -226,7 +227,7 @@ export default class Files extends View {
         this.pending.add(path);
         cx.spawn(async cx => {
           try { await this.loadFolder(path, context); }
-          catch (e) { if (this.current(context)) this.error = String(e); }
+          catch (e) { if (this.current(context)) this.error = String(e?.message ?? e); }
           finally { if (this.context === context) this.pending.delete(path); cx.notify(); }
         });
       }
@@ -276,6 +277,9 @@ export default class Files extends View {
     const t = theme();
     const font = this.code ? settings() : null;
     const bare = props()?.bare === true;
+    const away = linkOf(this.on, machines(), shared("machines.link")), listed = Boolean(this.entries.get("")?.length);
+    const none = away ? { icon: STATES[away].icon, title: `${this.on} ${away === "refused" ? "needs a login" : "is offline"}`, text: "Its files show once it is back." }
+      : { icon: "folder", title: this.error ? "Not listed" : this.root ? "No files" : "No folder", text: this.error || "The focused terminal's folder shows here." };
     return v_flex().id("files").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(13)
       .when(bare, el => el.on_size_change(tellWidth))
       .when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border))
@@ -284,8 +288,9 @@ export default class Files extends View {
         .child(circle(t, "files-back", "chevron-left", "Back to the files", (_e, cx) => { this.show(null); cx.notify(); }, { size: 28, glyph: 16 }))
         .child(div().flex_1().min_w(0).truncate().text_size(13.5).text_color(t.foreground).child(this.file))))
       .when(!this.file, el => el.child(v_flex().id("files-tree").flex_1().min_h(0).overflow_y_scrollbar().p(6).children(this.rows("", 0, [], t))
-        .when(Boolean(this.error) || !this.entries.get("")?.length, el => el.child(this.loading && !this.error ? div().p(24).text_center().text_size(14).text_color(t.muted).child("Loading files…")
-          : nothing(t, "files-none", { icon: "folder", title: this.error ? "Not listed" : this.root ? "No files" : "No folder", text: this.error || "The focused terminal's folder shows here." })))
+        // The last list stays while its machine is away.
+        .when(!listed || (Boolean(this.error) && !away), el => el.child(this.loading && !this.error && !away ? div().p(24).text_center().text_size(14).text_color(t.muted).child("Loading files…")
+          : nothing(t, "files-none", none)))
         .when(this.limited, el => el.child(div().p(8).text_size(12.5).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")))))
       .when(Boolean(this.file), el => el.child(this.code
         ? Editor.new(this.code).font_family(font.font_family).text_size(font.font_size).flex_1().min_h(0)

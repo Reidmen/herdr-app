@@ -616,14 +616,14 @@ test("the picker's chips are outlines, never a state glyph", () => {
 test("Changes draws the diff in its title, a file and a chevron on every file, the branch on Commit", () => {
   const offered = { panels: ["changes"] };
   const Changes = load("defaults/mods/changes/main.js", {
-    theme: () => ({ added: "a", removed: "r" }), settings: () => ({ font_size: 14 }), window: () => ({}), props: () => ({}), spaces: () => [], panes: () => [], focused: () => null,
+    theme: () => ({ added: "a", removed: "r" }), settings: () => ({ font_size: 14 }), window: () => ({}), props: () => ({}), spaces: () => [], panes: () => [], machines: () => [], focused: () => null,
     shared: () => offered.panels, layoutOptions: () => ({}), Input: { new: () => el("input") }, Scrollbar: { vertical: () => el("scrollbar") },
     v_virtual_list: (_id: string, count: number, _sizes: number[], _key: unknown, draw: any) => el("list").children(draw({ start: 0, end: count })),
     pill: (_t: unknown, id: string, name: string) => el("pill", id, name), segmented: (_t: unknown, _id: string, views: string[][]) => el("segments", ...views.map((view) => view[2])),
   }, "Changes");
   const panel = Object.assign(new Changes(), {
     context: { key: JSON.stringify({ on: null }), pollAt: Infinity }, files: ["a.py", "b.py"].map((path) => ({ path, status: "M", add: 1, del: 1 })),
-    diffs: new Map(), folds: new Map([["b.py", false]]), shift: 0, message: "", handle: {}, refreshIfDue() {},
+    diffs: new Map(), folds: new Map([["b.py", false]]), shift: 0, message: "", handle: {}, refreshIfDue() {}, commits: new Map(),
   });
   panel.lay();
   const drawn = (n: any) => all(n).filter((e) => e.tag === "svg").map((e) => e.args[0]);
