@@ -81,14 +81,14 @@ test("colours come from the theme, with blocked standing in for ask and error", 
   expect(["need", "ask", "err", "idle"].map(n => R.hue(onyx, n))).toEqual(["b", "a", "e", "i"]);
 });
 
-test("a state mark is one glyph and one word in the state's colour, and only the working ring turns", () => {
+test("a state mark is one glyph and one word in the state's colour, and what is under way turns", () => {
   const t = { blocked: "b", working: "w", done: "d", dim: "g" };
   for (const state of Object.keys(R.STATES)) {
     const mark = R.stateMark(t, state);
     const kids = mark.calls.filter(([k]: [string]) => k === "child").map(([, a]: [string, unknown[]]) => a[0]);
     expect(kids.map((k: any) => (typeof k === "string" ? k : k.tag))).toEqual(["svg", R.STATES[state].word]);
     expect(mark.calls).toContainEqual(["text_color", [R.hue(t, R.STATES[state].color)]]);
-    expect(kids[0].calls.some(([k]: [string]) => k === "spin")).toBe(state === "working");
+    expect(kids[0].calls.some(([k]: [string]) => k === "spin")).toBe(state === "working" || state === "reconnecting");
   }
   expect(R.stateMark(t, null)).toBeNull();
 });
@@ -118,7 +118,11 @@ test("a helper that asks shows on its parent, with its request; a finished one d
   expect(R.family(look, ["p", "k", "d"])).toMatchObject({ address: "p", state: "permission", request: "Run rm -rf build", place: 1 });
   expect(R.family(look, ["p", "d"])).toMatchObject({ state: "done", place: 4 });
   const busy = R.reader([{ address: "p", status: "idle", since: NOW }], [terminals[0], { ...said("working"), address: "w", parent: "p" }], [], {}, NOW);
-  expect(R.family(busy, ["p", "w"])).toMatchObject({ state: "seen", place: 6 });
+  // Read or not, a parent that finished stays where it is while its helper works.
+  expect(R.family(busy, ["p", "w"])).toMatchObject({ state: "seen", place: 5 });
+  // One at rest for long is work in progress, and its row shows the ring.
+  const old = R.reader([{ address: "p", status: "idle", since: NOW - 48 * 3600000 }], [terminals[0], { ...said("working"), address: "w", parent: "p" }], [], {}, NOW);
+  expect(R.family(old, ["p", "w"])).toMatchObject({ address: "p", state: "working", place: 6 });
 });
 
 test("the badge counts the rows that need you: asks and errors, a family once", () => {
@@ -185,4 +189,11 @@ test("an agent whose record is not listed yet is read from its status, with no k
 test("an agent whose record has no state yet is still read from its status", () => {
   const look = R.reader([{ address: "t1", status: "blocked", since: NOW }], [{ address: "t1", state: "live", report: { app: "pi" } }], [], {}, NOW);
   expect(look("t1").state).toBe("needs");
+});
+
+test("a turn the person stopped is Idle, and the next one that finishes is Done again", () => {
+  const stopped = { ...said("idle"), address: "t1", turn: 4, labels: { "herdr.stopped": "4" } };
+  expect(R.stateOf(stopped, listed("done"), true, NOW)).toBe("idle");
+  expect(R.stateOf({ ...stopped, turn: 5 }, listed("done"), true, NOW)).toBe("done");
+  expect(R.stateOf({ ...stopped, report: { state: "working" } }, listed("working"), true, NOW)).toBe("working");
 });

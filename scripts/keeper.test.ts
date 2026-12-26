@@ -3,23 +3,24 @@
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { loadMod } from "./mods.ts";
 
 const root = join(import.meta.dir, "../defaults");
 const read = (path: string) => readFileSync(join(root, path), "utf8");
-const strip = (path: string) => read(path).replace(/^import [\s\S]*?;\n/gm, "").replace(/^export (default )?/gm, "");
 
 type Machine = { name: string; state: string; since_ms?: number; temporary?: boolean };
 function app() {
   const store: Record<string, any> = {}, writes: string[] = [], badges: (string | null)[] = [], timers: ((cx: any) => void)[] = [];
-  const world = { slots: [{ name: null, layout: "ready" }] as any[], listed: [] as Machine[], code: 0, asked: 0, agents: [] as any[], terminals: [] as any[], checking: false, visible: true };
+  const world = { slots: [{ name: null, layout: "ready" }] as any[], listed: [] as Machine[], code: 0, asked: 0, agents: [] as any[], terminals: [] as any[], checking: false, visible: true, labels: [] as string[][], named: [] as string[], name: { code: 1, stdout: "" } };
   const tasks: Promise<void>[] = [];
   const cx: any = { notify() {}, spawn: (fn: any) => tasks.push(fn(cx)), timer: { every: (_ms: number, fn: any) => timers.push(fn), after() {} } };
   const host = {
     checking: () => world.checking, window: () => ({ visible: world.visible }), machines: () => world.slots, agents: () => world.agents, terminals: () => world.terminals,
     shared: (k: string) => store[k] ?? null, setShared: (k: string, v: unknown) => { store[k] = v; writes.push(k); }, setBadge: (text: string | null) => badges.push(text),
-    hc: async (args: string[]) => { expect(args).toEqual(["machine", "ls", "--json"]); world.asked++; return { code: world.code, stdout: JSON.stringify({ machines: world.listed }) }; },
+    exec: async (command: string, args: string[]) => { world.named.push([command, ...args].join(" ")); return world.name; },
+    hc: async (args: string[]) => { if (args[0] === "label") { world.labels.push(args); return { code: world.code }; } expect(args).toEqual(["machine", "ls", "--json"]); world.asked++; return { code: world.code, stdout: JSON.stringify({ machines: world.listed }) }; },
   };
-  const { Keeper, AWAY, WELL } = new Function(...Object.keys(host), `${strip("mods/sheet-tabs/reason.js")}${strip("mods/sheet-tabs/keeper.js")}\nreturn { Keeper, AWAY, WELL };`)(...Object.values(host));
+  const { Keeper, AWAY, WELL } = loadMod("defaults/mods/sheet-tabs/keeper.js", "{ Keeper, AWAY, WELL }", host);
   return { store, writes, badges, world, cx, AWAY, WELL, keeper: () => new Keeper(cx), settle: () => Promise.all(tasks.splice(0)) };
 }
 
@@ -122,4 +123,42 @@ test("the badge is the rows that need you, set once per change and by each new l
   win98.count();
   win98.count();
   expect(badges).toEqual(["2", null]);
+});
+
+test("this computer's own name is asked once, without its network's part", async () => {
+  const { store, writes, world, keeper, settle } = app();
+  world.name = { code: 0, stdout: "studio.local\n" };
+  keeper();
+  await settle();
+  expect([world.named, store["machine.here"]]).toEqual([["uname -n"], "studio"]);
+  keeper();
+  await settle();
+  expect(writes.filter((k) => k === "machine.here")).toEqual(["machine.here"]);
+  // No answer leaves what was known.
+  world.name = { code: 1, stdout: "" };
+  keeper();
+  await settle();
+  expect(store["machine.here"]).toBe("studio");
+});
+
+test("a turn the person ended with Esc is marked as looked at and stopped, once; one that ends by itself is not", async () => {
+  const { store, world, keeper, settle } = app();
+  const agent = { address: "t1", state: "live", turn: 3, report: { state: "working" } };
+  world.terminals = [agent, { ...agent, address: "t2", turn: 4, report: { state: "done" } }];
+  store["esc.sent"] = { t1: { at: Date.now(), turn: 3 } };
+  const one = keeper();
+  one.count();
+  await settle();
+  // Still at work: nothing ended yet.
+  expect(world.labels).toEqual([]);
+  world.terminals = [{ ...agent, turn: 4, report: { state: "idle" } }, world.terminals[1]];
+  one.count();
+  one.count();
+  await settle();
+  expect(world.labels).toEqual([["label", "t1", "herdr.seen=4", "herdr.stopped=4"]]);
+  // Its next turn is news again.
+  world.terminals = [{ ...agent, turn: 5, report: { state: "done" } }];
+  one.count();
+  await settle();
+  expect(world.labels.length).toBe(1);
 });

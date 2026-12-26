@@ -22,6 +22,8 @@ export function stateOf(t, a, online, now) {
   if (r.state === "blocked") return ASKS[r.kind] ?? "needs";
   if (r.state === "error") return "error";
   if (r.state === "working") return "working";
+  // Stopped with Esc from here: the person knows how that turn ended.
+  if (t.turn > 0 && Number(t.labels?.["herdr.stopped"]) === t.turn) return "idle";
   if (a?.status === "done") return "done";
   return t.turn > 0 && a?.since && now - a.since < DAY ? "seen" : "idle";
 }
@@ -69,7 +71,7 @@ export function stateMark(t, state, { word = STATES[state]?.word, size = 13, ink
   if (!view) return null;
   const color = ink ?? hue(t, view.color);
   let glyph = svg(view.icon).size(16).flex_none().text_color(color);
-  if (state === "working") glyph = glyph.spin(1600);
+  if (state === "working" || state === "reconnecting") glyph = glyph.spin(1600);
   if (move) glyph = move(glyph);
   const pair = h_flex().flex_none().items_center().gap(5).text_color(color).child(glyph);
   if (word === null) return pair;
@@ -135,16 +137,16 @@ export function descendants(found, address) {
 export function family(look, helpers) {
   let [own, ...rest] = helpers;
   let shown = look(own);
-  let working = false;
+  let working = null;
   for (const address of rest) {
     const kid = look(address);
     if (calls(kid.state) && placeOf(kid.state) < placeOf(shown.state)) shown = { ...kid, address: own };
-    working ||= kid.state === "working";
+    if (kid.state === "working") working ??= kid;
   }
-  let place = placeOf(shown.state);
-  // A parent at rest whose helper still works is work in progress.
-  if (working && place >= placeOf("seen")) place = placeOf("working");
-  return { ...shown, place };
+  // An idle parent whose helper still works is work in progress, and its row
+  // says so. One that finished stays where it is, read or not.
+  if (working && shown.state === "idle") shown = { ...shown, state: "working", since: working.since };
+  return { ...shown, place: placeOf(shown.state) };
 }
 
 // How many rows ask and how many failed, a helper counted on its parent's row
