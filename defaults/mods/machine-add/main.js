@@ -1,7 +1,7 @@
 // Connect a machine over SSH, or add a device to your herd: a page in the
 // place of the work area, beside the sidebar. Esc goes back.
 import { View, div, image, svg } from "gpui-kit";
-import { v_flex, h_flex, InputState } from "gpui-base";
+import { v_flex, h_flex, InputState, ScrollHandle } from "gpui-base";
 import { hc, exec, home, readTextFile, settings, shared, theme, props, closeOverlay, run, spaces, terminals } from "herdr";
 import { HerdAdd } from "./herd.js";
 import { alpha, pill } from "./button.js";
@@ -13,6 +13,8 @@ import { surfaces } from "./surface.js";
 
 const I = (name) => `mods/workspace-chrome/${name}.svg`;
 const shellArg = (target) => /^[a-z0-9_@%+=:,./-]+$/i.test(target) ? target : "'" + target.replace(/'/g, "'\\''") + "'";
+// A host's row, and what stands over and under the hosts, with some of the page left free.
+const ROW = 45, AROUND = 72 + 96 + 102 + 66 + 22;
 const mono = () => settings()?.font_family ?? "JetBrains Mono";
 
 // An Include's files, as ssh finds them: ~ is home, a relative path is
@@ -76,8 +78,11 @@ export default class MachineAdd extends View {
     this.refreshing = false;
     this.typed = "";
     this.input = InputState.new({ placeholder: "name or user@host" });
-    this.input.on("change", (_e, cx) => { this.typed = this.input.value(); cx.notify(); });
-    this.input.on("submit", (_e, cx) => this.add(this.typed, cx));
+    this.input.on("change", (_e, cx) => { this.typed = this.input.value(); this.at = null; cx.notify(); });
+    // Enter takes the host the arrows are on, else what was typed.
+    this.input.on("submit", (_e, cx) => this.add(this.at ?? this.typed, cx));
+    this.at = null; // the listed host the arrows are on
+    this.list = ScrollHandle?.new?.();
     this.inputFocused = false;
     this.input.on("focus", (_e, cx) => { this.inputFocused = true; cx.notify(); });
     this.input.on("blur", (_e, cx) => { this.inputFocused = false; cx.notify(); });
@@ -138,6 +143,7 @@ export default class MachineAdd extends View {
     this.tab = "ssh";
     this.pending.delete(target);
     delete this.why[target];
+    this.at = null;
     this.state[target] = "adding";
     this.target = target;
     this.step = "checks";
@@ -251,6 +257,7 @@ export default class MachineAdd extends View {
 
   key(e, cx) {
     if (e.key === "escape") this.dismiss(cx);
+    else if ((e.key === "down" || e.key === "up") && this.tab === "ssh" && this.step === "host") this.walk(e.key === "down" ? 1 : -1, cx);
     // Off the field, Enter presses the blue one.
     else if (e.key === "enter" && this.tab === "ssh" && this.step !== "host" && this.handle?.is_focused?.() && this.main) this.main(e, cx);
     else return;
@@ -289,7 +296,7 @@ export default class MachineAdd extends View {
 
   // The guide's list row: an icon, a name, a grey line under it, what stands at the end.
   row(t, id, icon, label, about, end) {
-    return h_flex().id(id).w_full().flex_none().h(about ? 45 : 32).px(20).gap(10).items_center()
+    return h_flex().id(id).w_full().flex_none().h(about ? ROW : 32).px(20).gap(10).items_center()
       .child(div().w(18).flex_none().flex().justify_center().child(svg(icon).size(16).flex_none().text_color(t.muted)))
       .child(v_flex().flex_1().min_w(0)
         .child(div().truncate().text_size(13.5).line_height("18.2px").text_color(t.foreground).child(label))
@@ -297,19 +304,43 @@ export default class MachineAdd extends View {
       .child(end);
   }
 
+  offered() {
+    return (this.hosts ?? []).filter(h => !this.isAdded(h.alias));
+  }
+
+  // From the field the arrows walk the listed hosts, each brought into view;
+  // up from the first is the field again.
+  walk(by, cx) {
+    const hosts = this.offered();
+    const to = Math.min(hosts.findIndex(h => h.alias === this.at) + by, hosts.length - 1);
+    this.at = to < 0 ? null : hosts[to].alias;
+    if (to >= 0) this.list?.scroll_to_item?.(to);
+    this.input.focus();
+    cx.notify();
+  }
+
+  // How tall the hosts may be: a long list scrolls by itself, so Next stays in sight.
+  room() {
+    return Math.max(2 * ROW, (this.height ?? Infinity) - AROUND);
+  }
+
   hostStep(t) {
-    const hosts = (this.hosts ?? []).filter(h => !this.isAdded(h.alias));
+    const hosts = this.offered();
     this.main = null;
     return v_flex().w_full()
       .child(v_flex().pt(4).px(16).pb(24)
         .child(div().pl(4).pb(10).text_size(14).line_height("20.3px").text_color(t.muted).child("How SSH reaches it"))
         .child(field(t, this.input)))
       // hc can't tell what kind of machine a name is: the plain computer.
-      .children(hosts.map(h => {
-        const from = [h.user, h.hostname].filter(Boolean).join("@") || (h.aliases.length ? `also ${h.aliases.join(", ")}` : "");
-        return this.row(t, `ma-row-${h.alias}`, I("monitor"), h.alias, from ? `${from}, from your SSH config` : "From your SSH config",
-          pill(t, `ma-add-${h.alias}`, "plus", "Add", (_e, cx) => this.add(h.alias, cx), { small: true }));
-      }))
+      .when(hosts.length > 0, el => el.child(v_flex().id("ma-hosts").w_full().flex_none().max_h(this.room()).overflow_y_scroll()
+        .when(Boolean(this.list), list => list.track_scroll(this.list))
+        .children(hosts.map(h => {
+          const from = [h.user, h.hostname].filter(Boolean).join("@") || (h.aliases.length ? `also ${h.aliases.join(", ")}` : "");
+          // Its pill is for the pointer: the arrows and Enter do the same without leaving the field.
+          return this.row(t, `ma-row-${h.alias}`, I("monitor"), h.alias, from ? `${from}, from your SSH config` : "From your SSH config",
+            pill(t, `ma-add-${h.alias}`, "plus", "Add", (_e, cx) => this.add(h.alias, cx), { small: true, passive: true }))
+            .relative().when(h.alias === this.at, row => row.child(div().absolute().left(8).right(8).top(1).bottom(1).rounded(12).border_2().border_color(t.ring)));
+        }))))
       .child(h_flex().pt(12).px(16)
         .child(pill(t, "ma-next", "arrow-right", "Next", (_e, cx) => (this.typed.trim() ? this.add(this.typed, cx) : this.input.focus()), { kind: "main" }).w_full()));
   }
@@ -393,6 +424,10 @@ export default class MachineAdd extends View {
     return v_flex().id("machine-add").track_focus(this.handle)
       .on_key_down((e, cx) => this.key(e, cx))
       .on_action("overlay.close", (_e, cx) => { this.dismiss(cx); cx.stop_propagation(); })
+      .on_size_change(({ height }, cx) => {
+        const tall = height / (settings()?.zoom ?? 1);
+        if (tall !== this.height) { this.height = tall; cx.notify(); }
+      })
       .relative().size_full().min_h(0).bg(t.background).text_color(t.foreground)
       // The column of the guide: 480 wide in the middle, 72 from the top whatever the step.
       .child(div().id("ma-scroll").flex_1().min_h(0).overflow_y_scroll()

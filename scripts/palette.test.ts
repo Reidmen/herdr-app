@@ -1,3 +1,4 @@
+import { loadMod } from "./mods.ts";
 import { expect, test } from "bun:test";
 import { readdir, readFile } from "node:fs/promises";
 
@@ -18,7 +19,6 @@ class Element {
     return proxy;
   }
 }
-const source = await readFile(new URL("../defaults/frame/palette/main.js", import.meta.url), "utf8");
 const element = () => new Element();
 let platform = "linux";
 const icons: string[] = [];
@@ -58,11 +58,7 @@ const values = {
     return disk[path];
   },
 };
-const body = source
-  .replace(/^import .*;\n/gm, "")
-  .replace("export default class Palette", "class Palette")
-  .replace("export async function modPalettes", "async function modPalettes");
-const { Palette, modPalettes, keyOf, formatShortcut } = new Function(...Object.keys(values), `${body}\nreturn { Palette, modPalettes, keyOf, formatShortcut };`)(...Object.values(values));
+const { Palette, modPalettes, keyOf, formatShortcut } = loadMod("defaults/frame/palette/main.js", "{ Palette, modPalettes, keyOf, formatShortcut }", values);
 function find(root: Element, id: string): Element | undefined {
   if (root?.calls?.id?.[0] === id) return root;
   for (const child of root?.nodes ?? []) {
@@ -108,14 +104,14 @@ test("palette follows small pixel movements and converted wheel deltas", () => {
   }
 });
 
-test("palette input shows the command key only on macos", () => {
-  for (const [os, icon] of [["macos", "mods/workspace-chrome/command.svg"], ["windows", "mods/workspace-chrome/search.svg"], ["linux", "mods/workspace-chrome/search.svg"]]) {
+test("the palette looks for a command in the jump list's own field, on every platform", () => {
+  for (const os of ["macos", "windows", "linux"]) {
     platform = os; icons.length = 0;
     const view = new Palette();
     view.query = ""; view.at = 0; view.scroll = 0; view.input = {}; view.handle = {};
-    view.rows = () => [];
+    view.rows = () => [{ e: { id: "tab.new:{}", name: "tab.new", title: "New tab", args: {} } }];
     view.render();
-    expect(icons).toEqual([icon]);
+    expect(icons.toSorted()).toEqual(["mods/workspace-chrome/app-window.svg", "mods/workspace-chrome/search.svg"]);
   }
 });
 

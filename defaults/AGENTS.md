@@ -998,7 +998,7 @@ The main ones:
   invite to join one, or create a one-time QR and join command for another
   device. Closing an open invite cancels its code. The Over SSH tab (Connect a
   machine) is a page beside the sidebar; Esc goes back. Host: type a name or
-  `user@host`, or Add one of the named ssh-config hosts. Checks: `hc machine add`
+  `user@host`, or Add one of the named ssh-config hosts (the arrows walk them, Enter adds). Checks: `hc machine add`
   makes them in one ssh call and answers once, so only the machine is Checking
   until then; after it, the checks reached are listed: Machine reached, Logged
   in and herdr-core found, or the one that failed (Not found, No answer,

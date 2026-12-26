@@ -1387,11 +1387,15 @@ fn machine_picker_keeps_long_lists_scrollable(cx: &mut TestAppContext) {
         cx, &staged, "mods/machine-add", false, props(), updates("current", "current"),
         Some("this.tab = 'ssh'; this.hosts = Array.from({length: 30}, (_, i) => ({alias: `host-${i}`, aliases: []}));"),
     ).unwrap();
-    // The page scrolls as one, and a small window squeezes no row.
-    let scroll = tree.lines().find(|line| line.contains("ma-scroll")).unwrap();
-    assert!(scroll.contains("overflow_y_scroll") && scroll.contains(".min_h[Number(0.0)]"), "{tree}");
-    assert!(tree.contains("ma-row-host-29"), "{tree}");
-    assert_eq!(tree.matches(".flex_none").count(), 60, "rows must not shrink into the viewport: {tree}");
+    // The hosts scroll by themselves, so Next stays in sight; the page does too, for a window smaller still.
+    let line = |id: &str| tree.lines().find(|line| line.contains(&format!(":id[Str(\"{id}\")]"))).unwrap_or_else(|| panic!("{id} missing: {tree}"));
+    let hosts = line("ma-hosts");
+    assert!(hosts.contains("overflow_y_scroll") && hosts.contains(".max_h[") && hosts.contains(":track_scroll"), "{hosts}");
+    assert!(line("ma-scroll").contains("overflow_y_scroll") && line("ma-scroll").contains(".min_h[Number(0.0)]"), "{tree}");
+    assert_eq!(tree.lines().filter(|line| line.contains("ma-row-host-")).count(), 30, "{tree}");
+    for row in tree.lines().filter(|line| line.contains("ma-row-host-")) {
+        assert!(row.contains(".flex_none"), "{row}");
+    }
 }
 
 #[gpui::test]

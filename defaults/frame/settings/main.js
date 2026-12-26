@@ -175,6 +175,8 @@ export default class Settings extends View {
     const scrollId = detail ? "st-detail-body" : "st-body";
     const keys = !detail && this.section === "keyboard";
     return h_flex().id("settings").track_focus(this.handle).size_full().bg(t.background)
+      // Its list is narrower in a narrow window.
+      .on_size_change(({ width }, cx) => { if (width !== this.width) { this.width = width; cx.notify(); } })
       .on_action("overlay.close", (_e, cx) => { this.dismiss(cx); cx.stop_propagation(); })
       .on_key_down((e, cx) => {
         if (e.key === "escape") this.dismiss(cx);

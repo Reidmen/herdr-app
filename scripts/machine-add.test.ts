@@ -485,3 +485,23 @@ test("a connected machine counts what runs on it, agents first", () => {
     term("vps/t1", { agent: false, key: "shell" }), term("vps/t2", claude), term("vps/t3", claude), term("t4", claude),
   ], "vps").map((g: any) => [g.name, g.count])).toEqual([["Claude Code", 2], ["Terminals", 1]]);
 });
+
+test("the arrows walk the listed hosts from the field, each brought into view, and Enter adds the one they are on", async () => {
+  const shown: number[] = [], handlers: Record<string, any> = {};
+  const s = setup({ code: 0, stdout: "{}" }, { ...drawing, ScrollHandle: { new: () => ({ scroll_to_item: (i: number) => shown.push(i) }) },
+    InputState: { new: () => ({ on: (name: string, then: any) => { handlers[name] = then; }, focus() {}, set_value() {}, value: () => "" }) } });
+  await s.poll();
+  s.view.hosts = Array.from({ length: 30 }, (_, i) => ({ alias: `host-${i}`, aliases: [] }));
+  const cx = { notify() {}, stop_propagation() {}, spawn() {} };
+  const press = (key: string) => s.view.key({ key }, cx);
+  for (let i = 0; i < 31; i++) press("down");
+  expect([s.view.at, shown.at(-1)]).toEqual(["host-29", 29]);
+  // The one row with the ring is the one Enter adds.
+  const ringed = all(s.view.render()).filter((n) => /^ma-row-/.test(idOf(n) ?? "") && n.kids.some((k: any) => k?.calls?.some(([c]: [string]) => c === "border_2")));
+  expect(ringed.map(idOf)).toEqual(["ma-row-host-29"]);
+  handlers.submit({}, cx);
+  expect([s.view.target, s.view.state["host-29"]]).toEqual(["host-29", "adding"]);
+  s.view.step = "host";
+  press("down"); press("up");
+  expect(s.view.at).toBeNull();
+});
