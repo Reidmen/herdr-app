@@ -189,7 +189,12 @@ the terminal surface, with Files and Changes beside the panes when open.
 `sheet-tabs` shows tabs, opens the new-tab menu and remembers the Files or
 Changes panel per space. The welcome sets which panels are available in
 shared `"workspace.panels"`. `sheet-pane` draws pane headers. There is no
-status row; the agent count sits in the Agents heading (with how many need
+status row; each pane header ends in a More button that opens the pane menu
+(`terminal_menu`: rename, split, zoom, close), where a row that would end a
+working or asking agent says so ("Close pane, ends Codex"). While an agent
+works the menu also has Send Esc: it sends that one key, and the header then
+says Stopped, or Still working with a Send Esc again button. It never sends
+on its own. The agent count sits in the Agents heading (with how many need
 you when agents are grouped by space), and pane headers
 show their folder's git branch.
 
