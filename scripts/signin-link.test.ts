@@ -49,6 +49,12 @@ test("the Sign in row names the host before it opens anything", () => {
   press().calls.on_click[0]({}, { stop_propagation() {}, open_url: (u: string) => opened.push(u) });
   expect(opened).toEqual(["https://example.com/device?c=1"]);
 
+  // Never cut: its end says whose it is.
+  made.length = 0;
+  const long = `accounts.google.com.${"a".repeat(40)}.evil.example`;
+  expect(texts(view.requestLine({}, { address: "t1" }, "signin", `Open https://${long}/device`, null))).toEqual([`Open ${long}`]);
+  for (const n of made) for (const cut of ["truncate", "overflow_hidden", "whitespace_nowrap", "line_clamp", "h", "max_h"]) expect(n.calls[cut], cut).toBeUndefined();
+
   for (const [state, message] of [["signin", "Open http://example.com"], ["permission", "Run curl https://example.com"]]) {
     made.length = 0;
     expect(texts(view.requestLine({}, { address: "t1" }, state, message, null))).toEqual([message]);
