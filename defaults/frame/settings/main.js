@@ -1,20 +1,23 @@
-import { View, div, image, svg } from "gpui-kit";
+import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
 import { theme, settings, updates, props, run, closeOverlay, nextCommand, window } from "herdr";
 import { MONO, palette, ui } from "./ui.js";
 import { store } from "./store.js";
 import { lookPage } from "./pages/look.js";
 import { keyboardPage } from "./pages/keyboard.js";
+import { inputPage } from "./pages/input.js";
 import { herdEnabled, herdPage } from "./pages/herd.js";
 import { alertsPage } from "./pages/alerts.js";
 import { updatesPage } from "./pages/updates.js";
 import { privacyPage } from "./pages/privacy.js";
 
+// Machines first. "keyboard" keeps its old id: it is the Input page now, on
+// every platform.
 const sections = () => [
-  { id: "look", title: "Look", icon: "palette" },
-  ...(window()?.platform === "macos" ? [{ id: "keyboard", title: "Keyboard", icon: "keyboard" }] : []),
   { id: "machines", title: herdEnabled() ? "Your herd" : "Machines", icon: "server" },
-  { id: "alerts", title: "Alerts", icon: "bell" },
+  { id: "look", title: "Look", icon: "palette" },
+  { id: "keyboard", title: "Input", icon: "keyboard" },
+  { id: "alerts", title: "Notifications", icon: "bell" },
   { id: "updates", title: "Updates", icon: "refresh-cw" },
   { id: "privacy", title: "Privacy", icon: "lock" },
 ];
@@ -28,7 +31,7 @@ export default class Settings extends View {
     this.picking = null;
     this.initLook();
     this.initHerd();
-    this.selectSection(props()?.section ?? "look", cx);
+    this.selectSection(props()?.section ?? "machines", cx);
     cx.spawn(async (cx) => {
       for (;;) {
         const command = await nextCommand();
@@ -51,7 +54,7 @@ export default class Settings extends View {
   }
 
   selectSection(asked, cx) {
-    const section = sections().some((option) => option.id === asked) ? asked : "look";
+    const section = sections().some((option) => option.id === asked) ? asked : "machines";
     const previous = this.section;
     this.picking = null;
     this.stack.length = 0;
@@ -99,21 +102,28 @@ export default class Settings extends View {
     closeOverlay(props().overlay);
   }
 
+  // "Settings / Machines / vps": where you are, each step with its picture.
   header(t, padding, detail, title, action) {
+    const { icon, title: parent } = sections().find(({ id }) => id === this.section) ?? sections()[0];
+    const picture = (name, color) => svg(`mods/workspace-chrome/${name}.svg`).size(16).flex_none().text_color(color);
+    const slash = () => div().flex_none().text_size(14).text_color(t.dim).child("/");
     return h_flex().id("st-header").h(48).flex_none().pl(padding).pr(Math.max(10, padding - 10))
-      .gap(10).items_center().border_b(1).border_color(t.subtleBorder)
+      .gap(8).items_center()
       .on_mouse_down("left", (_e, cx) => this.focus(cx))
+      .child(picture("settings", t.dim))
+      .child(div().flex_none().text_size(14).text_color(t.muted).child("Settings"))
+      .child(slash())
       .when(Boolean(detail), el => el
-        .child(h_flex().id("st-device-back").flex_none().h(26).pl(4).pr(8).gap(3).rounded(6).items_center()
-          .text_size(12.5).text_color(t.dim).cursor_pointer().role("button")
+        .child(h_flex().id("st-device-back").flex_none().h(26).px(6).gap(6).rounded(6).items_center()
+          .text_size(14).text_color(t.muted).cursor_pointer().role("button")
           .hover(s => s.bg(t.controlHover).text_color(t.foreground))
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .on_click((_e, cx) => this.popPage(cx))
-          .child(svg("mods/workspace-chrome/chevron-left.svg").size(16))
-          .child("Your herd"))
-        .child(div().text_size(12.5).text_color(t.dim).child("/")))
-      .child(div().flex_1().min_w(0).truncate().text_size(detail ? 15 : 17)
-        .font_semibold().text_color(t.foreground).child(title))
+          .child(picture(icon, t.dim))
+          .child(parent))
+        .child(slash()))
+      .when(!detail, el => el.child(picture(icon, t.foreground)))
+      .child(div().flex_1().min_w(0).truncate().text_size(14).font_semibold().text_color(t.foreground).child(title))
       .when(Boolean(action), el => el.child(action))
       .child(div().id("st-close").size(26).flex_none().rounded(6).flex().items_center().justify_center()
         .cursor_pointer().text_color(t.dim).hover(s => s.bg(t.controlHover).text_color(t.foreground))
@@ -126,32 +136,31 @@ export default class Settings extends View {
   navigation(t, compact) {
     const u = updates();
     const waiting = Boolean(u.app.ready || (u.app.available && !(u.mode === "auto" && u.app.downloading)) || (u.core.ready && !u.core.managed));
-    return v_flex().id("st-nav").flex_none().w(compact ? 144 : 188).h_full().min_h(0)
-      .bg(t.rail).border_r(1).border_color(t.subtleBorder)
-      .child(h_flex().id("st-brand").h(48).flex_none().px(compact ? 12 : 14).items_center().justify_between().gap(8)
+    return v_flex().id("st-nav").flex_none().w(compact ? 160 : 220).h_full().min_h(0)
+      .border_r(1).border_color(t.subtleBorder)
+      .child(h_flex().id("st-brand").h(48).flex_none().px(compact ? 14 : 20).items_center().justify_between().gap(8)
         .on_mouse_down("left", (_e, cx) => this.focus(cx))
-        .child(h_flex().gap(7).items_center()
-          .child(image("frame/welcome/herdr.png").size(16).rounded(4).flex_none())
-          .child(div().text_size(13).font_semibold().text_color(t.foreground).child("Settings")))
-        .when(Boolean(u.app.version), el => el.child(div().text_size(10.5).font_family(MONO).text_color(t.dim).child(u.app.version))))
+        .child(h_flex().gap(11).items_center()
+          .child(svg("mods/workspace-chrome/settings.svg").size(16).flex_none().text_color(t.dim))
+          .child(div().text_size(14).text_color(t.muted).child("Settings")))
+        .when(Boolean(u.app.version), el => el.child(div().text_size(11).font_family(MONO).text_color(t.dim).child(u.app.version))))
       .child(div().id("st-nav-scroll").flex_1().min_h(0).overflow_y_scrollbar()
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .child(v_flex().min_h_full().px(8).pb(8).gap(2).children(sections().map(({ id, title, icon }) => {
           const selected = id === this.section;
-          return h_flex().id("st-s-" + id).relative().h(30).flex_none().gap(9).px(9).items_center()
-            .rounded(6).cursor_pointer()
-            .when(selected, el => el.bg(t.navActive).font_medium()
-              .child(div().absolute().left(0).top(6).w(2).h(16).rounded(1).bg(t.accent)))
-            .when(!selected, el => el.hover(s => s.bg(t.navHover).text_color(t.foreground)))
-            .text_color(selected ? t.foreground : t.muted)
+          return h_flex().id("st-s-" + id).h(34).flex_none().gap(11).px(12).items_center()
+            .rounded(10).cursor_pointer()
+            .when(selected, el => el.bg(t.navActive))
+            .when(!selected, el => el.hover(s => s.bg(t.navHover)))
+            .text_color(t.foreground)
             .on_click((_e, cx) => this.selectSection(id, cx))
             .child(svg(`mods/workspace-chrome/${icon}.svg`).size(16).flex_none().text_color(selected ? t.foreground : t.dim))
-            .child(div().flex_1().min_w(0).truncate().text_size(13).child(title))
+            .child(div().flex_1().min_w(0).truncate().text_size(14).child(title))
             .when(id === "updates" && waiting, el => el.child(div().w(7).h(7).flex_none().rounded_full().bg(t.accent)));
         }))
         .child(div().flex_1())
         .child(div().mt(8).pt(6).border_t(1).border_color(t.subtleBorder)
-          .child(h_flex().id("st-feedback").h(28).px(9).gap(8).items_center().rounded(6)
+          .child(h_flex().id("st-feedback").h(30).px(12).gap(11).items_center().rounded(10)
             .text_size(12).text_color(t.dim).cursor_pointer().role("button")
             .hover(s => s.bg(t.navHover).text_color(t.foreground))
             .on_click(() => run("app.feedback"))
@@ -170,10 +179,11 @@ export default class Settings extends View {
     const compact = width / zoom < 700;
     const padding = compact ? 14 : 28;
     const detail = this.stack.at(-1);
-    const member = detail && this.herd?.members?.find(({ key }) => key === detail.key);
-    const page = detail ? (member ? this.deviceDetail(t, member) : this.notice(t, "This device is no longer available."))
-      : this[this.section ?? "look"](t, cx);
-    const title = detail ? member?.name ?? detail.name : sections().find(({ id }) => id === this.section)?.title ?? "Look";
+    const member = detail && !detail.machine && this.herd?.members?.find(({ key }) => key === detail.key);
+    const page = detail?.machine ? this.machineDetail(t, detail.machine, updates().core.version)
+      : detail ? (member ? this.deviceDetail(t, member) : this.notice(t, "This device is no longer available."))
+        : this[{ keyboard: "input", machines: "machines" }[this.section] ?? this.section ?? "machines"](t, cx);
+    const title = detail ? member?.name ?? detail.name : sections().find(({ id }) => id === this.section)?.title ?? "Machines";
     const action = !detail && this.section === "machines" ? this.machineHeaderAction(t) : null;
     const scrollId = detail ? "st-detail-body" : "st-body";
     return h_flex().id("settings").track_focus(this.handle).w_full().bg(t.canvas)
@@ -202,4 +212,4 @@ export default class Settings extends View {
   }
 }
 
-Object.assign(Settings.prototype, ui, store, lookPage, keyboardPage, herdPage, alertsPage, updatesPage, privacyPage);
+Object.assign(Settings.prototype, ui, store, lookPage, keyboardPage, inputPage, herdPage, alertsPage, updatesPage, privacyPage);

@@ -1,4 +1,5 @@
 import { test, expect, mock } from "bun:test";
+import ts from "typescript";
 
 // What a click in the Settings window writes to settings.json, without a window or a core.
 // settings.json as the mod sees it through readTextFile / writeTextFile.
@@ -85,6 +86,8 @@ function activeLayout(tree: Rendered, name: string) {
 let record = false;
 let platform = "linux";
 let herdEnabled = true;
+let listedAgents: { address: string }[] = [];
+let boundKeys: { section: string; keys: string; action: string }[] = [];
 const overlayChanges: unknown[][] = [];
 let wslList: { code: number; stdout: string; stderr: string } | Error;
 const commands: string[] = [];
@@ -95,10 +98,12 @@ let herdHc: ((args: string[]) => Promise<{ code: number; stdout: string; stderr:
 mock.module("gpui-kit", () => ({ View: class {}, div: makeElement, svg: makeElement, image: makeElement, PathBuilder: {} }));
 mock.module("gpui-base", () => ({
   h_flex: makeElement, v_flex: makeElement, TextView: {}, Popup: { new: makeElement },
+  Button: { new: (id: string) => makeElement().id(id) },
   Scrollbar: { new: makeElement, vertical: makeElement },
   ScrollHandle: { new: () => ({ release() {} }) }, InputState: { new: makeElement }, Input: { new: makeElement },
 }));
 mock.module("herdr", () => ({
+  agents: () => listedAgents, keys: () => boundKeys,
   theme: () => ({ background: "#17191d", foreground: "#eeeeef", border: "#ffffff18", blocked: "#f0705f" }), themes: () => [], fonts: () => [], settings: () => ({ zoom: 1 }),
   telemetry: () => ({}), playSound: () => {}, props: () => ({ overlay: "settings" }),
   closeOverlay: (id: string) => overlayChanges.push(["close", id]),
@@ -444,7 +449,7 @@ test("Settings saves Windows as no distro", async () => {
 
 test("Your herd keeps the paused cloud link and gates setup and invites by core state", () => {
   const view = new Settings();
-  const t = { dim: "#aaa", working: "#aa0", border: "#333", background: "#111" };
+  const t = { dim: "#aaa", working: "#aa0", border: "#333", background: "#111", blocked: "#f00" };
   record = true;
   try {
     view.herd = { joined: true, admin: true, relay_state: "cut", sync_state: "connected" };
@@ -499,7 +504,7 @@ test("Your herd keeps SSH add available when it cannot offer setup or invites", 
   view.machineList = [];
   const tabs: string[] = [];
   view.openMachineAdd = (tab: string) => tabs.push(tab);
-  const t = { working: "#aa0", border: "#333", background: "#111" };
+  const t = { working: "#aa0", border: "#333", background: "#111", blocked: "#f00" };
   record = true;
   try {
     for (const status of [
@@ -645,4 +650,146 @@ test("Add a machine closes Settings before opening the settings hand-off", () =>
       })],
     ]);
   } finally { Object.assign(globalThis, { window: previous }); }
+});
+
+const { bindingOf, caps, KEY_GROUPS } = await import("../defaults/frame/settings/keys.js");
+const words = (tree: Rendered) => Array.from(renderedItems(tree)).filter((x): x is string => typeof x === "string");
+const stateColours = { muted: "#ccc", dim: "#aaa", blocked: "#f00", ask: "#a3b", idle: "#888", working: "#0af", border: "#333", background: "#111" };
+
+test("Settings opens on Machines, listed first", () => {
+  const view = new Settings();
+  view.handle = { focus() {} };
+  view.stack = [];
+  view.cancelHerdEdit = () => false;
+  view.enterHerd = () => {};
+  view.reload = () => {};
+  view.selectSection("nonsense", { notify() {} });
+  expect(view.section).toBe("machines");
+});
+
+test("a machine's health is a glyph and the shared state word, never a colour alone", () => {
+  const view = new Settings();
+  const health = (state: string) => {
+    const h = view.machineHealth(stateColours, state);
+    return [h.word, h.icon.split("/").pop()];
+  };
+  expect(health("connected")).toEqual(["Connected", "plug.svg"]);
+  expect(health("needs_login")).toEqual(["Key refused", "lock.svg"]);
+  expect(health("connecting")).toEqual(["Reconnecting", "refresh-cw.svg"]);
+  expect(health("unreachable")).toEqual(["Offline", "wifi-off.svg"]);
+});
+
+test("the frame carries the same reason.js and button.js as the mods", async () => {
+  const read = (path: string) => Bun.file(new URL("../defaults/" + path, import.meta.url)).text();
+  expect(await read("frame/settings/reason.js")).toBe(await read("mods/sheet-side/reason.js"));
+  expect(await read("frame/settings/button.js")).toBe(await read("mods/machine-add/button.js"));
+});
+
+test("a machine row says who it is and what it runs, and opens its own page", () => {
+  const view = new Settings();
+  view.machineBusy = {};
+  view.machineResults = {};
+  view.stack = [];
+  view.handle = { focus() {} };
+  view.cancelHerdEdit = () => false;
+  listedAgents = [{ address: "vps/t1" }, { address: "vps/t2" }, { address: "t3" }];
+  record = true;
+  try {
+    const row = view.machineRow(stateColours, { name: "vps", target: "deploy@vps", state: "needs_login" });
+    expect(words(row)).toContain("SSH, 2 agents");
+    expect(words(row)).toContain("Key refused");
+    control(row, "st-machine-vps")!.click!(null, { notify() {} });
+    expect(view.stack).toEqual([{ machine: "vps", name: "vps" }]);
+  } finally { record = false; listedAgents = []; }
+});
+
+test("a machine's page offers the fix for a refused key, and remove only where it is safe", () => {
+  const view = new Settings();
+  view.machineBusy = {};
+  view.machineResults = {};
+  view.stack = [{ machine: "vps", name: "vps" }];
+  view.machineList = [{ name: "vps", target: "deploy@vps", state: "needs_login", version: "0.1.22" }];
+  const copied: string[] = [];
+  view.copyHerdText = (text: string) => copied.push(text);
+  view.closeWindow = () => {};
+  commands.length = 0;
+  record = true;
+  try {
+    const page = view.machineDetail(stateColours, "vps", "0.1.22");
+    control(page, "st-m-login-copy-vps")!.click!(null, {});
+    expect(copied).toEqual(["hc machine login vps"]);
+    control(page, "st-m-login-vps")!.click!(null, {});
+    expect(commands).toEqual(["terminal.open"]);
+    expect(control(page, "st-m-rm-vps")?.click).toBeDefined();
+    expect(control(page, "st-m-update-vps")).toBeUndefined();
+
+    view.herd = { joined: true, admin: true, members: [{ name: "vps-peer", key: "k" }] };
+    view.machineList = [{ name: "vps", state: "connected", shadows_network: "vps-peer" }];
+    const shadowed = view.machineDetail(stateColours, "vps", "0.1.22");
+    expect(control(shadowed, "st-m-rm-vps")).toBeUndefined();
+    expect(control(shadowed, "st-switch-vps")).toBeDefined();
+  } finally { record = false; }
+});
+
+test("a machine that is away says when it was last seen", () => {
+  const view = new Settings();
+  const noon = new Date(2026, 0, 5, 9, 12).getTime();
+  view.machinesSeen = {};
+  expect(view.seenAt("laptop", false, noon)).toBeNull();
+  expect(view.seenAt("laptop", true, noon)).toBe("seen now");
+  expect(view.seenAt("laptop", false, noon + 3600000)).toBe("seen 09:12");
+  expect(view.seenAt("laptop", false, noon + 86400000)).toBe("seen 5.1. 09:12");
+});
+
+test("keys are listed by name, with the key that is bound", () => {
+  expect(caps("ctrl-shift-o", false)).toBe("Ctrl ⇧ O");
+  expect(caps("cmd-,", true)).toBe("⌘,");
+  expect(caps("ctrl--", false)).toBe("Ctrl -");
+  const bound = [
+    { section: "terminal", keys: "ctrl-x", action: "tab.next" },
+    { section: "global", keys: "ctrl-pagedown", action: "tab.next" },
+    { section: "global", keys: "ctrl-tab", action: "tab.next" },
+  ];
+  expect(bindingOf(bound, "tab.next", "ctrl-tab")).toBe("ctrl-tab");
+  expect(bindingOf(bound, "tab.next")).toBe("ctrl-pagedown");
+  expect(bindingOf(bound, "pane.zoom")).toBeNull();
+  // Every row is bound by default, and none is named by its command id.
+  const defaults = require("../defaults/keys.json").global;
+  for (const [, rows] of KEY_GROUPS as [string, [string, string][]][]) {
+    for (const [name, action] of rows) {
+      expect(Object.values(defaults), action).toContain(action);
+      expect(name).not.toMatch(/[.:_]/);
+    }
+  }
+  const view = new Settings();
+  view.person = {};
+  boundKeys = [{ section: "global", keys: "ctrl-shift-o", action: "pane.split:right" }];
+  record = true;
+  try {
+    const page = view.input(stateColours);
+    expect(words(control(page, "st-key-pane.split:right")!)).toEqual(["Split right", "Ctrl ⇧ O"]);
+    expect(words(control(page, "st-key-pane.zoom")!)).toEqual(["Zoom", "Not set"]);
+  } finally { record = false; boundKeys = []; }
+});
+
+test("every Settings action is the one pill, with a drawing that exists", async () => {
+  const root = new URL("../defaults/", import.meta.url);
+  let actions = 0;
+  for (const file of ["ui.js", "pages/alerts.js", "pages/herd.js", "pages/input.js", "pages/look.js", "pages/privacy.js", "pages/updates.js"]) {
+    const source = await Bun.file(new URL("frame/settings/" + file, root)).text();
+    const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+    const visit = (n: ts.Node) => {
+      if (ts.isCallExpression(n) && /^this\.(button|primaryButton)$/.test(n.expression.getText()) && !n.arguments[2].getText().startsWith("label")) {
+        const icon = n.arguments[n.expression.getText() === "this.button" ? 5 : 4];
+        // ui.js hands a caller's icon through; every other call names its own.
+        if (file !== "ui.js") {
+          expect(icon, `${file}: ${n.getText().slice(0, 80)}`).toBeDefined();
+          actions++;
+        }
+      }
+      n.forEachChild(visit);
+    };
+    visit(tree);
+  }
+  expect(actions).toBeGreaterThan(15);
 });

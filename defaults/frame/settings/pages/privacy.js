@@ -55,7 +55,7 @@ export const privacyPage = {
           this.button(t, "st-telemetry-show", this.showData ? "Hide" : "Show", (_e, cx) => {
             this.showData = !this.showData;
             cx.notify();
-          }),
+          }, "secondary", "eye"),
       ),
     ];
     if (!this.showData) return this.group(t, "Usage data", rows);

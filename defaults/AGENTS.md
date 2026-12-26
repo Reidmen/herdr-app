@@ -926,7 +926,13 @@ The main ones:
   or replaced and a different core answers there, its sidebar offers Connect:
   explicitly forget the old identity and pair again with the same name and target.
   Other unreachable machines don't offer this.
-  Settings > Your herd keeps the section id "machines". It shows herd status,
+  Settings opens on Machines (Your herd when the herd is on; section id
+  "machines"): each machine is a row with its state as a glyph and a word
+  (Connected, Offline, Reconnecting, Key refused), and its own page holds
+  Rename, Remove, Update and the login fix. Below the machines, Look, Input and
+  Notifications say what they are set to. Input (section id "keyboard") lists
+  the main keys by name; Notifications keeps the section id "alerts".
+  The herd page also shows herd status,
   machines, and outbound-only members under Other devices. Those devices stay
   out of the sidebar and machine pickers. When an SSH entry shadows a herd
   member, Switch to herd removes only the SSH entry.
@@ -970,9 +976,9 @@ What's about the user, never a look:
   it, Herdr plays a sound and (unless they're looking) posts a notification
   that goes there when clicked. `done` / `blocked` replace the bundled MP3s
   (path absolute or relative to `~/.config/herdr-app`). Changes apply live,
-  including the Play buttons in Settings > Alerts.
+  including the Play buttons in Settings > Notifications.
 - `notifications`: `"in_app"` (default) shows app and agent notifications as
-  toasts. `"system"` sends them to the OS. Change this live in Settings > Alerts.
+  toasts. `"system"` sends them to the OS. Change this live in Settings > Notifications.
 - `core`: the herdr-core binary to use, when it isn't where Herdr looks
   (PATH, the login shell's PATH, `~/.local/bin`, Homebrew, mise, Nix,
   cargo). Read at start.
@@ -1051,7 +1057,7 @@ What's about the user, never a look:
   Finder launches load the login shell's PATH, with the usual install
   folders as a fallback.
 - `option_as_alt`: macOS only, `"auto"` (default), `"on"`, `"off"`, `"left"`, or `"right"`.
-  Available in Settings → Keyboard.
+  Available in Settings → Input.
   `"auto"` sends Option as Alt on US, US International, ABC and ABC-India;
   other layouts keep native Option text and dead keys. `"on"` enables terminal
   Alt shortcuts (including Option+E without composition); `"off"` keeps native
@@ -1467,7 +1473,7 @@ All of it is in `herdr.d.ts`. In short:
   `closeOverlay(id)`; Esc closes the top dialog or popup. `frame: "none"`
   drops Herdr's border, corners and shadow so the mod draws its own.
   `notify({ title, body, level, icon, timeout })` posts a notification using the
-  delivery selected in Settings > Alerts. In-app delivery uses the layout's toast mod.
+  delivery selected in Settings > Notifications. In-app delivery uses the layout's toast mod.
 - Windows (`kind: "window"`): stay open until closed, over the layout and
   under dialogs; a press the mod doesn't stop drags it (stop it on your
   controls, like a title bar's buttons), it stays where dropped, and the one
@@ -1525,7 +1531,7 @@ All of it is in `herdr.d.ts`. In short:
   (e.g. `run("agent.focus", { terminal })`). If the OS launches Herdr from a notification,
   the click waits until a copy of the mod calls `nextSystemNotificationClick()`.
   Check `window().active` if a mod's notification should only show while the person is away.
-  On macOS, run Herdr from an app bundle and use Send a test notification in Settings > Alerts
+  On macOS, run Herdr from an app bundle and use Send a test notification in Settings > Notifications
   (`app.test_notification`) to request permission the first time.
 - `notify({ ..., action: { name, args } })` runs the command when clicked. System
   notification actions for `notify()` are available in the session that posted them.

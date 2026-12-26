@@ -1415,7 +1415,8 @@ fn option_key_settings_are_only_shown_on_macos(cx: &mut TestAppContext) {
         for value in ["auto", "on", "off", "left", "right"] {
             assert_eq!(tree.contains(&format!("st-option-{value}")), platform == "macos", "{platform}: {tree}");
         }
-        assert_eq!(tree.contains("st-s-keyboard"), platform == "macos", "{platform}: {tree}");
+        // The Input page (the keys by name) is on every platform.
+        assert!(tree.contains("st-s-keyboard") && tree.contains("st-key-pane.zoom"), "{platform}: {tree}");
     }
 }
 
@@ -1954,12 +1955,12 @@ fn settings_machines_shows_wsl_distros_on_windows(cx: &mut TestAppContext) {
     .unwrap();
     assert!(tree4.contains("Restart to switch to Ubuntu"), "pending distro must be explicit: {tree4}");
     assert!(tree4.contains("st-wsl-button") && tree4.contains("Ubuntu (WSL)"), "selector must show the saved choice: {tree4}");
-    assert!(tree4.contains("Connected · hc"), "active connection must remain visible: {tree4}");
+    assert!(tree4.contains("Connected") && tree4.contains("hc "), "active connection must remain visible: {tree4}");
     let mut local_lines = tree4.lines().skip_while(|line| !line.contains("st-local-machine"));
     let local_row = local_lines.next().expect("This computer row");
     let indent = local_row.len() - local_row.trim_start().len();
     let local = local_lines.take_while(|line| line.len() - line.trim_start().len() > indent).collect::<Vec<_>>().join("\n");
-    assert!(local.contains(".w[Number(7.0)] .h[Number(7.0)]"), "This computer's status dot must remain visible: {local}");
+    assert!(local.contains("plug.svg") && local.contains("Connected"), "This computer's health must show as a glyph and a word: {local}");
 }
 
 #[gpui::test]

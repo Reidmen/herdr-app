@@ -1,5 +1,6 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
+import { pill } from "./button.js";
 
 export const MONO = "JetBrains Mono";
 
@@ -87,7 +88,7 @@ export const ui = {
       .child(message ? div().flex_grow(1).flex_basis(185).min_w(0)
         .text_size(12).line_height("17px").text_color(t.muted).child(message) : div().flex_grow(1))
       .child(h_flex().flex_none().gap(8).items_center()
-        .child(this.button(t, id + "-cancel", "Cancel", cancel))
+        .child(this.button(t, id + "-cancel", "Cancel", cancel, "secondary", "x"))
         .child(this.button(t, id + "-confirm", "Confirm", confirm, "confirm")));
   },
 
@@ -138,39 +139,42 @@ export const ui = {
       .when(Boolean(control), el => el.child(div().flex_none().max_w_full().child(control)));
   },
 
-  button(t, id, label, onClick, kind = "secondary") {
-    const primary = kind === "primary";
-    const danger = kind === "danger";
-    const confirm = kind === "confirm";
-    return div().id(id).flex_none().px(10).h(26).rounded(6).flex().items_center().justify_center()
-      .text_size(12).font_medium().whitespace_nowrap()
-      .when(primary, el => el.bg(t.solid ?? t.foreground).text_color(t.solid_foreground ?? t.canvas).font_semibold())
-      .when(confirm, el => el.bg(t.dangerFill).text_color("#ffffff").font_semibold())
-      .when(danger, el => el.text_color(t.danger))
-      .when(kind === "secondary", el => el.border_1().border_color(t.border).bg(t.control).text_color(t.foreground))
-      .when(Boolean(onClick), el => el.role("button").cursor_pointer()
-        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .hover(s => primary || confirm ? s.opacity(0.88) : s.bg(danger ? t.dangerWash : t.controlHover))
-        .on_click(onClick))
-      .when(!onClick, el => el.opacity(0.6))
-      .child(label);
+  // The app's one pill (button.js). "confirm" and "danger" are the red tint.
+  button(t, id, label, onClick, kind = "secondary", icon = "check", small = true) {
+    const look = kind === "primary" ? "main" : kind === "danger" || kind === "confirm" ? "danger" : "neutral";
+    return pill(t, id, icon, label, onClick, { kind: look, small, off: !onClick });
   },
 
-  primaryButton(t, id, label, onClick) {
-    return this.button(t, id, label, onClick, "primary");
+  primaryButton(t, id, label, onClick, icon) {
+    return this.button(t, id, label, onClick, "primary", icon, false);
+  },
+
+  // A list row: an icon, the name, a grey second line only if there is one,
+  // then what it says now and a chevron when there is somewhere to go.
+  line(t, id, { icon, title, about, value, mark, onClick }) {
+    return h_flex().id(id).w_full().min_h(about ? 44 : 34).px(8).gap(11).items_center().rounded(8)
+      .when(Boolean(onClick), el => el.role("button").cursor_pointer().hover(s => s.bg(t.rowHover)).on_click(onClick))
+      .child(svg(icon).size(16).flex_none().text_color(t.muted))
+      .child(v_flex().flex_1().min_w(0)
+        .child(div().truncate().text_size(14).font_medium().text_color(t.foreground).child(title))
+        .when(Boolean(about), el => el.child(div().truncate().text_size(12).text_color(t.dim).child(about))))
+      .when(Boolean(value), el => el.child(div().flex_none().max_w(280).truncate().text_size(12).text_color(t.dim).child(value)))
+      .when(Boolean(mark), el => el.child(mark))
+      .child(svg("mods/workspace-chrome/chevron-right.svg").size(16).flex_none()
+        .text_color(onClick ? t.dim : "#00000000"));
   },
 
   stepper(t, id, value, onMinus, onPlus) {
-    const button = (key, name, action) =>
+    const end = (key, name, action) =>
       div().id(`${id}-${key}`).accessibility_label(name).tooltip(name).w(28).h(28).flex().items_center().justify_center()
         .cursor_pointer().text_size(15).text_color(t.dim)
         .hover(s => s.bg(t.controlHover).text_color(t.foreground))
         .on_click(action).child(svg(`mods/workspace-chrome/${key}.svg`).size(16));
     return h_flex().items_center().rounded(7).border_1().border_color(t.border).bg(t.control).overflow_hidden()
-      .child(button("minus", "Decrease", onMinus))
+      .child(end("minus", "Decrease", onMinus))
       .child(div().w(54).text_size(12).font_family(MONO).text_color(t.foreground)
         .border_x(1).border_color(t.subtleBorder).flex().justify_center().child(value))
-      .child(button("plus", "Increase", onPlus));
+      .child(end("plus", "Increase", onPlus));
   },
 
   toggle(t, id, on, onClick) {

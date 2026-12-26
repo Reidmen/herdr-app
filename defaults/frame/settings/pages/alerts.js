@@ -17,8 +17,8 @@ export const alertsPage = {
           this.toggle(t, "st-sounds", on, (_e, cx) => this.change((p) => (p.sounds = { ...(p.sounds ?? {}), enabled: !on }), cx, "sounds")),
           "sounds",
         ),
-        this.row(t, "An agent needs you", file(sounds.blocked), this.button(t, "st-play-blocked", "Play", () => playSound("blocked"))),
-        this.row(t, "An agent finished", file(sounds.done), this.button(t, "st-play-done", "Play", () => playSound("done"))),
+        this.row(t, "An agent needs you", file(sounds.blocked), this.button(t, "st-play-blocked", "Play", () => playSound("blocked"), "secondary", "play")),
+        this.row(t, "An agent finished", file(sounds.done), this.button(t, "st-play-done", "Play", () => playSound("done"), "secondary", "play")),
       ], "Want your own sounds? Ask your agent to set sounds.done and sounds.blocked in settings.json to an MP3."))
       .child(this.group(t, "Notifications", [
         this.row(
@@ -39,7 +39,7 @@ export const alertsPage = {
           window()?.platform === "macos"
             ? "macOS may ask for permission the first time."
             : "See how a notification shows outside Herdr.",
-          this.button(t, "st-test-notification", "Send", () => run("app.test_notification")),
+          this.button(t, "st-test-notification", "Send", () => run("app.test_notification"), "secondary", "bell"),
         ),
       ]));
   },

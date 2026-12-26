@@ -7,6 +7,8 @@ import ts from "typescript";
 const root = join(import.meta.dir, "..");
 const read = (path: string) => readFileSync(join(root, path), "utf8");
 const MODS = ["machine-add"];
+// The app's own screens carry the same pill (scripts/settings.test.ts checks their actions).
+const FRAME = ["settings"];
 const copy = (mod: string) => `defaults/mods/${mod}/button.js`;
 const sources = (mod: string) => [...new Bun.Glob("*.js").scanSync(join(root, "defaults/mods", mod))]
   .filter((f) => f !== "button.js").map((f) => `defaults/mods/${mod}/${f}`);
@@ -14,6 +16,7 @@ const sources = (mod: string) => [...new Bun.Glob("*.js").scanSync(join(root, "d
 test("every copy of button.js is the same file", () => {
   const first = read(copy(MODS[0]));
   for (const mod of MODS) expect(read(copy(mod)), mod).toBe(first);
+  for (const screen of FRAME) expect(read(`defaults/frame/${screen}/button.js`), screen).toBe(first);
 });
 
 function pillCalls(path: string) {

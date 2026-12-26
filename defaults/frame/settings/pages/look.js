@@ -392,7 +392,7 @@ export const lookPage = {
           .gap(8)
           .items_center()
           .child(this.stepper(t, "st-zoom", `${Math.round(s.zoom * 100)}%`, () => run("app.zoom_out"), () => run("app.zoom_in")))
-          .child(this.button(t, "st-zoom-reset", "Reset", () => run("app.zoom_reset"))),
+          .child(this.button(t, "st-zoom-reset", "Reset", () => run("app.zoom_reset"), "secondary", "refresh-cw")),
       ),
       fontRow("font", "font_size", "Terminal font", s.font_family, DEFAULT_FONT, s.font_size),
       this.row(
