@@ -6,7 +6,7 @@ import ts from "typescript";
 
 const root = join(import.meta.dir, "..");
 const read = (path: string) => readFileSync(join(root, path), "utf8");
-const MODS = ["machine-add", "confirm", "prompt", "changes", "toast", "peek"];
+const MODS = ["machine-add", "confirm", "prompt", "changes", "toast", "peek", "picker"];
 // The app's own screens carry the same pill (scripts/settings.test.ts checks their actions).
 const FRAME = ["settings"];
 const copy = (mod: string) => `defaults/mods/${mod}/button.js`;
