@@ -17,6 +17,8 @@ export default class SheetSide extends View {
       this.scroll = ScrollHandle.new();
     } else if (this.part === "agents") {
       this.agents = new AgentList(cx, persist);
+      // Flat has no Spaces block: its spaces are a shelf under the agents.
+      this.shelved = new SpaceList(cx, persist, flat);
       if (shared("herd.enabled") && persist && !shared("herd.discoveryDismissed")) {
         const refresh = cx => {
           if (!window()?.visible || this.loadingHerd || this.herdUnsupported || shared("herd.discoveryDismissed")) return;
@@ -61,6 +63,30 @@ export default class SheetSide extends View {
       .when(Boolean(hint) && width >= 210, el => el.child(div().flex_none().text_size(11).child(hint)));
   }
 
+  openMore() {
+    openOverlay({ mod: "sheet-side", kind: "popup", width: 220, height: 320, props: { menu: "more" } });
+  }
+
+  // Flat's top row: a quiet Search, More and New.
+  flatTop(t, mac) {
+    const hint = formatShortcut(keys().find(k => k.section === "global" && k.action === "app.palette")?.keys, mac);
+    const { app, mode } = updates();
+    const waiting = Boolean(app.ready || (app.available && !(mode === "auto" && app.downloading)));
+    const circle = (id, glyph, label, action) => h_flex().id(id).size(32).flex_none().items_center().justify_center().rounded(16)
+      .text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer()
+      .accessibility_label(label).tooltip(label).on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click(action).child(icon(glyph, 20));
+    return h_flex().size_full().pl(8).pr(12).items_center()
+      .child(h_flex().id("sheet-search").h(32).flex_1().min_w(0).pl(14).gap(12).items_center().rounded(16)
+        .text_size(13.5).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer()
+        .accessibility_label("Search").tooltip(hint ? `Search · ${hint}` : "Search")
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(() => run("app.palette"))
+        .child(icon("search", 16)).child(div().min_w(0).truncate().child("Search")))
+      .child(circle("sheet-more", "ellipsis", "More", () => this.openMore()).relative()
+        .when(waiting, el => el.child(div().absolute().top(5).right(5).size(5).rounded_full().bg(t.accent))))
+      .child(circle("sheet-new", "plus", "New", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 })));
+  }
+
   top(t, narrow, mac, width) {
     const label = narrow ? "Expand sidebar" : sidebarMode() === "hide" ? "Hide sidebar" : "Fold sidebar";
     const toggle = this.button(t, "sheet-sidebar-toggle", "sidebar", label,
@@ -72,6 +98,8 @@ export default class SheetSide extends View {
       return hasLights && window()?.titlebar === "none" ? rail : rail.pt(11).items_center().child(toggle);
     }
 
+    // Flat keeps the toggle in More; under window buttons its whole row moves into the list.
+    if (flat()) return hasLights ? div().size_full() : this.flatTop(t, mac);
     // The window buttons take this row's left side, so the search field sits under them.
     // pt(11): the row's middle meets the tab labels' (46 - 35/2), one line across the top.
     if (hasLights) return h_flex().size_full().pt(11).pr(8).items_center().justify_end().child(toggle);
@@ -178,15 +206,22 @@ export default class SheetSide extends View {
     const sort = this.button(t, "sheet-agent-sort", "arrow-down-wide-narrow",
       `Sort agents: ${grouped ? "Grouped by space" : "Priority"}`,
       () => openOverlay({ mod: "agents", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }));
+    const mac = window()?.platform === "macos";
+    const lights = mac && !window()?.fullscreen;
     return v_flex().size_full().min_h(0).text_size(13)
+      .when(isFlat && !narrow && lights, el => el.child(div().h(45).flex_none().child(this.flatTop(t, mac))))
       .when(!narrow && !isFlat, el => el.child(this.heading(t, this.agentsTitle(t)).mx(8).mt(6).child(sort)))
       .when(!narrow && agents().length === 0, el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
         .tooltip("Older versions and agents inside tmux may not report it.")
         .child("Agents show up here once they report their status.")))
-      .child(v_flex().id("sheet-agents").flex_1().min_h(0).px(narrow ? 0 : 8).when(isFlat, el => el.pt(4).pb(4))
-        .overflow_y_scrollbar().mode("hover").children(this.agents.rows(t, narrow)))
+      .child(v_flex().id("sheet-agents").flex_1().min_h(0).px(narrow ? 0 : 8).when(isFlat, el => el.pb(9))
+        .overflow_y_scrollbar().mode("hover")
+        .children(this.agents.rows(t, narrow, isFlat && !narrow ? this.shelved.flatShelf(t, this.agents) : [])))
       .when(!narrow && this.unpaired && !shared("herd.discoveryDismissed"), el => el.child(this.herdDiscovery(t)))
-      .when(narrow, el => el.child(h_flex().h(28).flex_none().items_center().justify_center()
+      // Flat's rail has no footer: More is at its end.
+      .when(narrow && isFlat, el => el.child(h_flex().h(44).flex_none().items_center().justify_center()
+        .child(this.button(t, "sheet-more", "ellipsis", "More", () => this.openMore()).size(32).rounded(16))))
+      .when(narrow && (!isFlat || lights), el => el.child(h_flex().h(28).flex_none().items_center().justify_center()
         .child(div().id("sheet-agents-expand").text_color(t.dim).hover(s => s.text_color(t.foreground)).accessibility_label("Expand sidebar").tooltip("Expand sidebar")
           .on_click(toggleSidebar).child(icon("chevron-right", 16)))));
   }

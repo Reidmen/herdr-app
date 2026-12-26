@@ -1,13 +1,23 @@
 import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { Button, h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, agents, terminals, machines, hc, setBadge, checking, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, settings } from "herdr";
+import { spaces, panes, focused, agents, terminals, machines, hc, setBadge, checking, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, layoutOptions, settings } from "herdr";
 import { STATES, badgeCount, linksOf, reader, stateMark, tabState } from "./reason.js";
+import { readTotals } from "./totals.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
 
 
 // Same as the agents mod: drops a status glyph, keeps a leading bracket or quote.
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
 const TAB_HEIGHT = 35;
+// Flat joins the tabs to a breadcrumb and drops the card under them.
+const flat = () => layoutOptions().style === "flat";
+
+// The folder the Changes panel would read now, and its machine.
+function changesAt() {
+  const space = spaces().find(s => s.active), f = focused();
+  const pane = f?.pane ? panes().find(p => p.pane === f.pane) : null;
+  return { cwd: pane?.cwd || f?.cwd || space?.folder || null, on: space?.machine ?? null };
+}
 
 // A tab Herdr named (unnamed, or after its program) follows its agent's live
 // title, as the agents list does; a name the person gave stays.
@@ -66,6 +76,33 @@ export default class Tabs extends View {
     this.edges = { left: [], right: [] };
     // This bar is always there, so it asks why a machine is away, for every surface.
     if (!checking()) cx.timer.every(3000, cx => this.askLinks(cx));
+    if (!checking()) cx.timer.every(1000, cx => this.countChanges(cx));
+  }
+
+  // Flat's "2 files +24 -6". Asked again every few seconds, less often where git is slow.
+  countChanges(cx) {
+    if (!flat() || window()?.visible === false) return;
+    const { cwd, on } = changesAt(), key = JSON.stringify([on, cwd]);
+    if (key !== this.changesKey) {
+      this.changesKey = key;
+      this.dueAt = 0;
+      if (this.changes) { this.changes = null; cx.notify(); }
+    }
+    // A window in the background is counted once, then left alone.
+    if (!cwd || this.countingChanges || Date.now() < this.dueAt || (this.dueAt && window()?.active === false)) return;
+    this.countingChanges = true;
+    cx.spawn(async cx => {
+      const started = Date.now();
+      let found = null;
+      try { found = await readTotals(cwd, on); } catch {}
+      this.countingChanges = false;
+      if (this.changesKey !== key) return;
+      this.dueAt = Date.now() + Math.max(5000, 10 * (Date.now() - started));
+      if (JSON.stringify(found) !== JSON.stringify(this.changes ?? null)) {
+        this.changes = found;
+        cx.notify();
+      }
+    });
   }
 
   // `hc machine ls` names the reason (reconnecting, needs a login) that machines() doesn't.
@@ -301,6 +338,7 @@ export default class Tabs extends View {
     const tabWidth = tabRoom - (panelLabels ? panelWidths : panelIcons ? iconWidths : 0);
     const narrowTab = tabWidth < 145;
 
+    const isFlat = flat();
     const stop = (_e, cx) => cx.stop_propagation();
     const button = (id, icon, label, action, round = false, size = round ? 22 : 28) => div().id(id).size(size).flex_none().flex().items_center().justify_center()
       .rounded(round ? size / 2 : 6).when(round, el => el.bg(t.raised)).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
@@ -320,18 +358,38 @@ export default class Tabs extends View {
       const ink = c.active ? sheetInk ?? t.foreground : t.muted;
       const squeeze = c.active && narrowTab;
       const state = stateOfTab(c.id, allPanes);
-      const tab = h_flex().id(`tab-${c.id}`).h(TAB_HEIGHT).px(squeeze ? 4 : 13).gap(squeeze ? 4 : 7).rounded_t(9).items_center().flex_none().text_size(12.5)
-        .when(c.active, el => el.bg(sheetColor ?? t.background).font_medium()
-          .when(Number.isFinite(tabWidth), tab => tab.max_w(Math.max(0, tabWidth - (compact ? 0 : 18))).tooltip(name)))
-        .when(!programSheet, el => el.hover(s => s.bg(t.hover)))
-        .text_color(ink)
+      const handles = el => el
         .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.pressed = c.id; if (e.click_count === 2) run("tab.rename", { id: c.id }); })
         .on_mouse_up("left", () => {
           const from = this.pressed; this.pressed = null;
           if (from && from !== c.id && shown.some(tab => tab.id === from)) run("tab.move", { id: from, index: i + 1 });
           else run("tab.select", { id: c.id });
         })
-        .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 260, props: { tab: "tab", target: { id: c.id, space: space.id } } }); })
+        .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 260, props: { tab: "tab", target: { id: c.id, space: space.id } } }); });
+      // A slot measures itself, so tabs scrolled out of view can be counted.
+      const slot = el => el.on_size_change((size, cx) => {
+        this.widths.set(c.id, size.width / settings().zoom);
+        // A rename or status dot on this or an earlier tab can push the active one out.
+        if (i <= active) { this.scroll.scroll_to_item(active); cx.notify(); }
+        this.measure(cx);
+      });
+      if (isFlat) {
+        // One tab is just the end of the breadcrumb: its pane already shows its state.
+        const only = shown.length === 1;
+        const word = handles(h_flex().id(`tab-${c.id}`).h(32).px(9).gap(8).rounded(8).items_center().flex_none().text_size(14)
+          .cursor_pointer().when(c.active, el => el.font_medium()).text_color(c.active ? t.foreground : t.muted)
+          .hover(s => s.bg(t.hover)).tooltip(name))
+          .when(!only, el => el.child(svg("mods/workspace-chrome/app-window.svg").size(16).flex_none().text_color(c.active ? t.foreground : t.muted)))
+          .child(div().min_w(0).max_w(170).truncate().child(name))
+          .when(Boolean(c.zoomed), el => el.child(svg("mods/pane/zoom.svg").size(16).flex_none().text_color(t.accent)))
+          .when(!only && Boolean(state), el => el.child(this.tabMark(t, c.id, state)));
+        return slot(h_flex().id(`tab-slot-${c.id}`).h_full().items_center().flex_none()).child(word);
+      }
+      const tab = handles(h_flex().id(`tab-${c.id}`).h(TAB_HEIGHT).px(squeeze ? 4 : 13).gap(squeeze ? 4 : 7).rounded_t(9).items_center().flex_none().text_size(12.5)
+        .when(c.active, el => el.bg(sheetColor ?? t.background).font_medium()
+          .when(Number.isFinite(tabWidth), tab => tab.max_w(Math.max(0, tabWidth - (compact ? 0 : 18))).tooltip(name)))
+        .when(!programSheet, el => el.hover(s => s.bg(t.hover)))
+        .text_color(ink))
         .when(Boolean(program?.icon), el => el.child(div().flex_none().opacity(c.active ? 1 : 0.6)
           .child(program.tint ? svg(program.icon).size(16).text_color(ink) : image(program.icon).size(16))))
         .child(div().min_w(0).max_w(170).truncate().child(name))
@@ -341,14 +399,8 @@ export default class Tabs extends View {
         .when(c.active && !squeeze, el => el.child(div().id(`close-${c.id}`).flex_none().text_color(closeInk ?? t.dim).hover(s => s.text_color(ink))
           .accessibility_label("Close tab").tooltip("Close tab")
           .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run("tab.close", { id: c.id }); }).child(svg("mods/workspace-chrome/x.svg").size(16))));
-      return h_flex().id(`tab-slot-${c.id}`).relative().h(TAB_HEIGHT).items_start().flex_none()
-        .when(c.active && !compact, el => el.px(9))
-        // A rename or status dot on this or an earlier tab can push the active one out.
-        .on_size_change((size, cx) => {
-          this.widths.set(c.id, size.width / settings().zoom);
-          if (i <= active) { this.scroll.scroll_to_item(active); cx.notify(); }
-          this.measure(cx);
-        })
+      return slot(h_flex().id(`tab-slot-${c.id}`).relative().h(TAB_HEIGHT).items_start().flex_none()
+        .when(c.active && !compact, el => el.px(9)))
         .child(tab)
         .when(c.active && !compact, el => el.child(foot("left").left(0)))
         .when(c.active && !compact, el => el.child(foot("right").right(0)));
@@ -387,6 +439,68 @@ export default class Tabs extends View {
     };
     const windowIcon = name => svg(`mods/tabs/win-${name}.svg`).size(16);
     const captionSize = compact ? 20 : windows ? 28 : 22;
+    if (isFlat) {
+      const changes = this.changes;
+      const on = id => Boolean(panel && !panel.hidden && body?.active === id);
+      const toggle = id => (_e, cx) => this.choosePanel(space, on(id) ? null : id, cx);
+      const circle = (id, label, icon, action, selected) => div().id(id).size(32).flex_none().flex().items_center().justify_center()
+        .rounded(16).text_color(selected ? t.foreground : t.muted).when(selected, el => el.bg(t.selected))
+        .hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer()
+        .accessibility_label(label).tooltip(label).on_mouse_down("left", stop).on_click(action).child(svg(icon).size(20));
+      const label = changes && `${changes.files} ${changes.files === 1 ? "file" : "files"}`;
+      // Changed files say how much changed; with none, the button alone.
+      const changesButton = () => {
+        if (!changes?.files) return circle("panel-changes", "Changes", "mods/changes/changes.svg", toggle("changes"), on("changes"));
+        const said = `Changes: ${label}, ${changes.add} added, ${changes.del} removed`;
+        return h_flex().id("panel-changes").h(28).px(10).gap(7).flex_none().items_center().rounded(14).cursor_pointer()
+          .bg(on("changes") ? t.selected : t.raised).hover(s => s.bg(t.selected)).text_size(13).text_color(t.foreground)
+          .accessibility_label(said).tooltip(said).on_mouse_down("left", stop).on_click(toggle("changes"))
+          .child(svg("mods/changes/changes.svg").size(16).flex_none())
+          .child(div().font_semibold().child(label))
+          .child(h_flex().gap(5).font_family(settings().font_family ?? "JetBrains Mono").text_size(12)
+            .child(div().text_color(t.done).child(`+${changes.add}`))
+            .child(div().text_color(t.error ?? t.blocked).child(`-${changes.del}`)));
+      };
+      const start = sidebar?.hidden ? Math.max(8, lightsPadding) : Math.max(18, lightsPadding);
+      return h_flex().id("sheet-tab-row").relative().size_full().min_w(0).pl(start).pr(14).items_center()
+        .on_size_change(({ width }, cx) => {
+          if (width === this.rowWidth) return;
+          this.rowWidth = width;
+          cx.notify();
+        })
+        .on_window_mouse_move(e => { if (e.pressed_button !== "left") this.pressed = null; })
+        .on_mouse_up("left", () => { this.pressed = null; })
+        .on_scroll_wheel((e, cx) => { this.wheel(e); this.measure(cx); })
+        .when(Boolean(sidebar?.hidden), el => el.child(circle("restore-sidebar", "Show sidebar", "mods/workspace-chrome/sidebar.svg", toggleSidebar).mr(6)))
+        // The project gives way to its tabs in a narrow window.
+        .when(Boolean(space), el => el.child(h_flex().id("sheet-crumb").flex_initial().min_w(40).gap(8).items_center()
+          .text_size(14).text_color(t.muted).tooltip(space.name)
+          .child(svg("mods/workspace-chrome/folder.svg").size(16).flex_none())
+          .child(div().min_w(0).max_w(200).truncate().child(space.name)))
+          .child(div().flex_none().pl(9).text_size(14).text_color(t.dim).child("/")))
+        .when(hiddenLeft.length > 0, el => el.child(more("left", hiddenLeft).self_center()))
+        .child(div().relative().flex_initial().min_w(0).h_full()
+          .child(h_flex().id("tab-scroll").h_full().items_center().overflow_x_scroll().track_scroll(this.scroll)
+            .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } this.measure(cx); })
+            .children(shown.map(item)))
+          .when(hiddenLeft.length > 0, el => el.child(fade("left")))
+          .when(hiddenRight.length > 0, el => el.child(fade("right"))))
+        .when(hiddenRight.length > 0, el => el.child(more("right", hiddenRight).self_center()))
+        .child(h_flex().id("tab-new").h(32).px(9).gap(7).flex_none().items_center().rounded(8).cursor_pointer()
+          .text_size(14).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
+          .accessibility_label("New tab").tooltip("New tab").on_mouse_down("left", stop)
+          .on_click(() => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }))
+          .child(svg("mods/workspace-chrome/plus.svg").size(16).flex_none())
+          .when(tabRoom >= 260, el => el.child("New")))
+        .child(div().flex_1())
+        .child(h_flex().flex_none().gap(4).items_center()
+          .when(enabled.includes("changes"), el => el.child(changesButton()))
+          .when(enabled.includes("files"), el => el.child(circle("panel-files", "Files", "mods/workspace-chrome/files.svg", toggle("files"), on("files"))))
+          .when(w?.buttons, el => el.child(h_flex().ml(8).gap(compact ? 4 : 8).flex_none()
+            .child(button("minimize", windowIcon("min"), "Minimize", () => run("window.minimize"), !windows, captionSize))
+            .child(button("maximize", windowIcon(w.maximized ? "restore" : "max"), w.maximized ? "Restore" : "Maximize", () => run("window.maximize"), !windows, captionSize))
+            .child(button("close-window", windowIcon("close"), "Close window", () => run("window.close"), !windows, captionSize)))));
+    }
     return h_flex().id("sheet-tab-row").relative().size_full().min_w(0).pl(left).pr(right)
       .on_size_change(({ width }, cx) => {
         if (width === this.rowWidth) return;

@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, props, run, theme, home, openOverlay, layout, agents, terminals, machines, shared, window } from "herdr";
+import { panes, props, run, theme, home, openOverlay, layout, layoutOptions, agents, terminals, machines, shared, window } from "herdr";
 import { pill } from "./button.js";
 import { NARROW, note, tick, watch } from "./esc.js";
 import { elapsed, reader, stateMark } from "./reason.js";
@@ -98,11 +98,15 @@ export default class Pane extends View {
     const pic = icon(p.program, 16, p.focused ? t.foreground : t.dim);
     const st = p.status;
     const esc = watch(this, p.terminal, st);
+    // Flat names the folder and branch once, in the breadcrumb and the space's row.
+    const flat = layoutOptions().style === "flat";
     const state = this.statusMark(t, p.terminal);
     return h_flex()
       .id(`pane-head-${pane}`)
       .size_full()
       .px(14)
+      // The text under it starts 16 from the pane's edge, More ends at it.
+      .when(flat, (el) => el.pl(15).pr(0))
       .gap(8)
       .items_center()
       .when(!background, el => el.bg(t.background))
@@ -114,14 +118,16 @@ export default class Pane extends View {
         cx.notify();
       })
       .when(Boolean(pic), (el) => el.child(div().flex_none().opacity(p.focused || background ? 1 : 0.6).child(pic)))
-      .child(div().flex_none().truncate().max_w(260).font_medium().text_color(p.focused ? t.foreground : t.muted).child(name))
+      .child(div().truncate().max_w(260).when(!flat, (el) => el.flex_none().font_medium()).when(flat, (el) => el.min_w(0).text_size(13.5))
+        .text_color(p.focused ? t.foreground : t.muted).child(name))
       .when(p.zoomed, el => el.child(h_flex().id(`ph-zoomed-${pane}`).flex_none().h(20).px(7).gap(5).items_center().rounded(6)
         .bg(t.accent + "24").text_size(11).font_medium().text_color(t.accent).cursor_pointer()
         .hover(s => s.bg(t.accent + "38")).tooltip("Show all panes")
         .on_click((_e, cx) => { cx.stop_propagation(); run("pane.zoom", { pane }); })
         .child(svg("mods/workspace-chrome/layout-grid.svg").size(16))
         .child(`Zoomed · ${all.filter(o => o.tab === p.tab).length} panes`)))
-      .child(div().flex_1().truncate().text_color(t.dim).child(p.branch ? `${folder(p.cwd)} · ${p.branch}` : folder(p.cwd)))
+      .child(flat ? div().flex_1()
+        : div().flex_1().truncate().text_color(t.dim).child(p.branch ? `${folder(p.cwd)} · ${p.branch}` : folder(p.cwd)))
       .when(Boolean(esc), el => el.child(note(t, esc, `ph-esc-${pane}`, pill, p.terminal, this.narrow)))
       // What became of an Esc says it already: one icon for one fact.
       .when(Boolean(state) && (!esc || esc === "sent"), el => el.child(state))

@@ -16,7 +16,74 @@
           "value": "flat",
           "label": "Flat"
         }
-      ]
+      ],
+      "set": {
+        "flat": {
+          "root": {
+            "terminal_padding": [
+              15,
+              6
+            ],
+            "divider": {
+              "width": 1,
+              "color": "border"
+            }
+          },
+          "sidebar": {
+            "default_size": {
+              "px": 289
+            }
+          },
+          "sidebar-top": {
+            "size": {
+              "px": 45
+            }
+          },
+          "sidebar-lists": {
+            "divider": null
+          },
+          "spaces": {
+            "hidden": true
+          },
+          "sidebar-footer": {
+            "hidden": true
+          },
+          "work": {
+            "divider": {
+              "width": 1,
+              "color": "border"
+            }
+          },
+          "tabs": {
+            "size": {
+              "px": 45
+            }
+          },
+          "sheet-left-margin": {
+            "size": {
+              "px": 0
+            }
+          },
+          "sheet": {
+            "corners": null
+          },
+          "sheet-right-margin": {
+            "hidden": true
+          },
+          "work-bottom": {
+            "hidden": true
+          },
+          "main": {
+            "content": {
+              "pane": {
+                "header": {
+                  "height": 44
+                }
+              }
+            }
+          }
+        }
+      }
     },
     "pane_gaps": {
       "kind": "choice",

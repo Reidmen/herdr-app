@@ -3,6 +3,7 @@ import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { agents, closeOverlay, exec, hc, keys, machines, openOverlay, panes, props, run, setShared, shared, spaces, terminals, window } from "herdr";
 import { sendEsc } from "./esc.js";
 import { coreMachines, DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";
+import { sidebarMode, toggleSidebar } from "./sidebar.js";
 
 export function formatShortcut(keys, mac) {
   const labels = mac
@@ -121,6 +122,19 @@ export class SidebarMenu {
     ];
   }
 
+  // Flat's More: what Card keeps in its footer and beside its search field.
+  moreItems() {
+    const close = () => closeOverlay(props().overlay);
+    const [first, ...rest] = this.machines();
+    const fold = sidebarMode() === "hide" ? "Hide sidebar" : "Fold sidebar";
+    return [
+      { label: "Settings", icon: "settings", action: () => { close(); run("app.settings"); } },
+      { label: "Keys", icon: "keyboard", action: () => { close(); run("app.help"); } },
+      { label: fold, icon: "sidebar", action: () => { close(); toggleSidebar(); } },
+      { ...first, separated: true }, ...rest,
+    ];
+  }
+
   // A row's menu: pin it, mark its finished turn as looked at, stop its turn.
   agentItems() {
     const address = this.options.agent;
@@ -168,7 +182,8 @@ export class SidebarMenu {
 
   render(t) {
     const menu = this.options.menu === "space" ? this.spaceItems()
-      : this.options.menu === "agent" ? this.agentItems() : this.machines();
+      : this.options.menu === "agent" ? this.agentItems()
+      : this.options.menu === "more" ? this.moreItems() : this.machines();
     const selected = shared("space.colors")?.[this.options.space] ?? DEFAULT_COLOR;
     return v_flex().id("sheet-side-menu").track_focus(this.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
       .when(Boolean(this.scroll) && menu.length > 9, el => el.h(300).overflow_y_scrollbar().mode("hover").track_scroll(this.scroll))

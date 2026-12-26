@@ -1,0 +1,192 @@
+// The flat frame around the list: the sidebar's top row and More menu, the
+// Spaces shelf, the breadcrumb with its changes, and the pane header.
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+const strip = (path: string) => readFileSync(join(import.meta.dir, "..", path), "utf8")
+  .replace(/^import [\s\S]*?;\n/gm, "").replace(/^export default /gm, "").replace(/^export /gm, "");
+const load = (code: string, give: string, globals: Record<string, unknown>) =>
+  new Function(...Object.keys(globals), `${code}\nreturn ${give};`)(...Object.values(globals));
+
+type Node = { tag: string; args: unknown[]; nid?: string; calls: [string, any[]][]; kids: any[] };
+function el(tag: string, ...args: unknown[]): any {
+  const node: Node = { tag, args, nid: undefined, calls: [], kids: [] };
+  const proxy: any = new Proxy(node, {
+    get(target, key: string) {
+      if (key in target) return (target as any)[key];
+      return (...a: any[]) => {
+        if (key === "when") { if (a[0]) a[1](proxy); return proxy; }
+        if (key === "id") target.nid = a[0];
+        if (key === "child") target.kids.push(a[0]);
+        if (key === "children") target.kids.push(...a[0]);
+        target.calls.push([key, a]);
+        return proxy;
+      };
+    },
+  });
+  return proxy;
+}
+const all = (n: any): any[] => (n && typeof n === "object" ? [n, ...n.kids.flatMap(all)] : []);
+const texts = (n: any): string[] => (typeof n === "string" ? [n] : n?.kids?.flatMap(texts) ?? []);
+const call = (n: any, name: string) => n.calls.find(([k]: [string]) => k === name)?.[1];
+const find = (n: any, id: string) => all(n).find(x => x.nid === id);
+const icons = (n: any) => all(n).filter(x => x.tag === "svg").map(x => String(x.args[0]).split("/").pop()!.replace(".svg", ""));
+const elements = {
+  div: () => el("div"), h_flex: () => el("h_flex"), v_flex: () => el("v_flex"),
+  svg: (p: string) => el("svg", p), image: (p: string) => el("image", p),
+};
+
+test("the top row is Search, More and New, each named", () => {
+  const ran: string[] = [], opened: any[] = [];
+  const SheetSide = load(strip("defaults/mods/sheet-side/main.js"), "SheetSide", {
+    ...elements, View: class {}, icon: (name: string) => el("svg", `${name}.svg`), formatShortcut: () => "",
+    keys: () => [], updates: () => ({ app: {}, mode: "auto" }), run: (c: string) => ran.push(c), openOverlay: (o: unknown) => opened.push(o),
+  });
+  const view = new SheetSide();
+  const row = view.flatTop({}, false);
+  const [search, more, add] = ["sheet-search", "sheet-more", "sheet-new"].map(id => find(row, id));
+  expect([search, more, add].map(b => call(b, "accessibility_label")[0])).toEqual(["Search", "More", "New"]);
+  expect([search, more, add].map(icons)).toEqual([["search"], ["ellipsis"], ["plus"]]);
+  call(search, "on_click")[0]();
+  call(more, "on_click")[0]();
+  call(add, "on_click")[0]();
+  expect(ran).toEqual(["app.palette"]);
+  expect(opened.map(o => [o.mod, o.props?.menu])).toEqual([["sheet-side", "more"], ["new-menu", undefined]]);
+});
+
+test("More holds what the footer and the toggle held", () => {
+  const ran: string[] = [];
+  let folded = 0;
+  const SidebarMenu = load(strip("defaults/mods/sheet-side/menus.js"), "SidebarMenu", {
+    ...elements, ScrollHandle: { new: () => ({}) }, coreMachines: async () => [],
+    spaces: () => [{ id: "s", active: true, machine: null }], machines: () => [{ name: null }, { name: "vps" }],
+    shared: () => null, run: (c: string) => ran.push(c), closeOverlay() {}, props: () => ({ overlay: "o" }),
+    sidebarMode: () => "rail", toggleSidebar: () => folded++,
+  });
+  const menu = new SidebarMenu({ menu: "more" }, { focus_handle: () => ({ focus() {} }), spawn() {}, notify() {} });
+  const items = menu.moreItems();
+  expect(items.map((i: any) => i.label)).toEqual(["Settings", "Keys", "Fold sidebar", "This computer", "vps", "Add a machine", "Manage machines"]);
+  items[0].action(); items[1].action(); items[2].action();
+  expect(ran).toEqual(["app.settings", "app.help"]);
+  expect(folded).toBe(1);
+});
+
+type Report = { state: string; kind?: string } | null;
+function shelf(open: Record<string, boolean>, spaceList: { name: string; reports: Report[]; active?: boolean; machine?: string }[], machineState = "connected") {
+  const spaces = spaceList.map((s, i) => ({ id: s.name, name: s.name, folder: `/w/${s.name}`, active: s.active, machine: s.machine ?? null, tabs: [{ id: `tab${i}` }] }));
+  const panes = spaceList.flatMap((s, i) => s.reports.map((_, j) => ({ tab: `tab${i}`, terminal: `${s.name}${j}`, cwd: `/w/${s.name}` })));
+  const terminals = spaceList.flatMap(s => s.reports.map((report, j) => ({ address: `${s.name}${j}`, state: "live", report, turn: 1, labels: {} })));
+  const agents = terminals.filter(t => t.report).map(t => ({
+    address: t.address, status: t.report!.state === "working" ? "working" : t.report!.state === "done" ? "done" : "blocked", since: Date.now(),
+  }));
+  const remotes = [...new Set(spaceList.map(s => s.machine).filter(Boolean))];
+  const SpaceList = load(strip("defaults/mods/sheet-side/reason.js") + strip("defaults/mods/sheet-side/spaces.js"), "SpaceList", {
+    ...elements, spaces: () => spaces, panes: () => panes, terminals: () => terminals, agents: () => agents,
+    machines: () => [{ name: null, layout: "ready" }, ...remotes.map(name => ({ name, layout: "ready" }))],
+    shared: () => null, setShared() {}, run() {}, checking: () => true, layoutOptions: () => ({}),
+    localStorage: { getItem: () => null, setItem() {} },
+  });
+  const view = new SpaceList({ timer: { every() {} } }, false);
+  view.git = Object.fromEntries(spaces.map(s => [JSON.stringify([s.machine, s.folder]), { name: s.name, branch: "main", ahead: 0, behind: 0, repo: s.name }]));
+  view.machines = remotes.map(name => ({ name, state: machineState }));
+  const list = { shelves: open, shelf: (_t: unknown, s: { id: string; word: string }, count: number) => el("shelf").id(`shelf-${s.id}`).child(s.word).child(String(count)) };
+  return view.flatShelf({}, list) as any[];
+}
+
+const SPACES = [
+  { name: "lumen", active: true, reports: [{ state: "blocked", kind: "permission" }, { state: "working" }, null] },
+  { name: "tide", reports: [{ state: "working" }, { state: "working" }] },
+  { name: "quiet", reports: [null] },
+];
+
+test("the Spaces shelf counts every space and draws none while closed", () => {
+  const rows = shelf({}, SPACES);
+  expect(rows.map(r => r.nid)).toEqual(["shelf-spaces"]);
+  expect(texts(rows[0])).toEqual(["Spaces", "3"]);
+});
+
+test("a space's row says its most urgent state, its machine, branch and one count", () => {
+  const rows = shelf({ spaces: true }, SPACES);
+  expect(rows.map(r => r.nid)).toEqual(["shelf-spaces", "space-lumen", "space-tide", "shelf-empty"]);
+  expect(texts(rows[1])).toEqual(["lumen", "Permission", "This computer", "main", "1"]);
+  expect(icons(rows[1])).toEqual(["folder", "shield-filled", "monitor", "git-branch", "spinner"]);
+  // Two at work are told in the word; nothing is counted twice.
+  expect(texts(rows[2])).toEqual(["tide", "2 Working", "This computer", "main"]);
+});
+
+test("spaces without an agent fold under Empty spaces, the one on screen never", () => {
+  expect(texts(shelf({ spaces: true }, SPACES).at(-1))).toEqual(["Empty spaces", "1"]);
+  const open = shelf({ spaces: true, empty: true }, SPACES);
+  expect(open.map(r => r.nid)).toContain("space-quiet");
+  const onScreen = shelf({ spaces: true }, [{ name: "quiet", active: true, reports: [null] }]);
+  expect(onScreen.map(r => r.nid)).toEqual(["shelf-spaces", "space-quiet"]);
+});
+
+test("a connected machine has one mark, a lost one says so", () => {
+  const remote = [{ name: "deploy", machine: "vps", reports: [null], active: true }];
+  expect(shelf({ spaces: true }, remote).map(r => r.nid)).toEqual(["shelf-spaces", "space-deploy"]);
+  const lost = shelf({ spaces: true }, remote, "unreachable");
+  const head = lost.find(r => r.nid === "machine-vps");
+  expect(texts(head)).toEqual(["vps", "unreachable"]);
+  expect(icons(head)).toEqual(["server"]);
+  // No dot beside the glyph.
+  expect(all(head).some(n => call(n, "size")?.[0] === 6)).toBe(false);
+});
+
+function tabs(style: string, names: string[], changes: unknown = null) {
+  const code = strip("defaults/mods/sheet-tabs/reason.js") + strip("defaults/mods/sheet-tabs/sidebar.js")
+    + strip("defaults/mods/sheet-tabs/totals.js") + strip("defaults/mods/sheet-tabs/main.js");
+  const Tabs = load(code, "Tabs", {
+    ...elements, View: class {}, ScrollHandle: { new: () => ({ scroll_to_item() {}, offset: () => ({ x: 0 }), viewport_size: () => ({ width: 0 }) }) },
+    PathBuilder: { fill: () => el("path") }, Background: { linear_gradient: () => null }, Button: { new: (id: string) => el("button").id(id) },
+    window: () => null, props: () => null, theme: () => ({}), layout: () => null, layoutOptions: () => ({ style }), settings: () => ({ zoom: 1 }),
+    spaces: () => [{ id: "s1", name: "lumen-api", active: true, tabs: names.map((name, i) => ({ id: `t${i}`, name, named: true, active: i === 0 })) }],
+    panes: () => [], agents: () => [], terminals: () => [], machines: () => [], shared: () => null, checking: () => true,
+    globalThis: { window: { paint_path: () => el("path") } }, localStorage: { getItem: () => null, setItem() {} },
+  });
+  const view = new Tabs();
+  view.init({}, { timer: { every() {} } });
+  view.changes = changes;
+  return view.render({ timer: { after: () => ({ cancel() {} }) } });
+}
+
+test("flat joins the project and its tabs into a breadcrumb", () => {
+  const one = tabs("flat", ["agents"]);
+  expect(texts(find(one, "sheet-crumb"))).toEqual(["lumen-api"]);
+  expect(icons(find(one, "sheet-crumb"))).toEqual(["folder"]);
+  // One tab is the end of the breadcrumb, more are tabs with their icon.
+  expect(icons(find(one, "tab-t0"))).toEqual([]);
+  const two = tabs("flat", ["agents", "docs"]);
+  expect(icons(find(two, "tab-t1"))).toEqual(["app-window"]);
+  expect(texts(find(two, "tab-new"))).toEqual(["New"]);
+  expect(find(tabs("card", ["agents"]), "sheet-crumb")).toBeUndefined();
+});
+
+test("flat shows how much changed, else the Changes button alone", () => {
+  const clean = find(tabs("flat", ["a"], { files: 0, add: 0, del: 0 }), "panel-changes");
+  expect([texts(clean), call(clean, "accessibility_label")[0]]).toEqual([[], "Changes"]);
+  const changed = find(tabs("flat", ["a"], { files: 2, add: 24, del: 6 }), "panel-changes");
+  expect(texts(changed)).toEqual(["2 files", "+24", "-6"]);
+  expect(call(changed, "accessibility_label")[0]).toBe("Changes: 2 files, 24 added, 6 removed");
+});
+
+test("totals count files from status and lines from numstat", () => {
+  const totals = load(strip("defaults/mods/sheet-tabs/totals.js"), "totals", {});
+  expect(totals(" M a.py\0?? new.txt\0 M logo.png\0", "3\t1\ta.py\0-\t-\tlogo.png\0")).toEqual({ files: 3, add: 3, del: 1 });
+  expect(totals("", "")).toEqual({ files: 0, add: 0, del: 0 });
+});
+
+test("the flat pane header leaves folder and branch to the breadcrumb", () => {
+  const head = (style: string) => {
+    const Pane = load(strip("defaults/mods/sheet-pane/main.js"), "Pane", {
+      ...elements, View: class {}, props: () => ({ pane: "p" }), theme: () => ({}), home: () => "/home/x",
+      panes: () => [{ pane: "p", terminal: "t", tab: "1", cwd: "/home/x/lumen", branch: "main", program: { name: "bash", shell: true } }],
+      layoutOptions: () => ({ style }), watch: () => null, reader: () => () => ({ state: null }),
+      agents: () => [], terminals: () => [], machines: () => [], shared: () => null,
+    });
+    return texts(new Pane().render());
+  };
+  expect(head("card")).toEqual(["bash", "~/lumen · main"]);
+  expect(head("flat")).toEqual(["bash"]);
+});
