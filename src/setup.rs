@@ -75,8 +75,12 @@ pub struct Setup {
 }
 
 pub fn open(need: Need, requests: async_channel::Receiver<Request>, cx: &mut App) {
+    // As the window it becomes: its place, its size and the person's look.
+    settings::set(crate::window::first_look(crate::window::is_dark(cx.window_appearance())));
+    let (window_bounds, display_id) = crate::place::initial(cx);
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(620.0), px(460.0)), cx))),
+        window_bounds: Some(window_bounds),
+        display_id,
         titlebar: Some(TitlebarOptions { title: Some("Herdr".into()), ..Default::default() }),
         app_id: Some("herdr-app".into()),
         ..Default::default()
@@ -177,7 +181,8 @@ impl Setup {
         cx.quit();
     }
 
-    /// Title, what's going on, and the line under the buttons.
+    /// Title, what's going on, and the line under the buttons (on a first run,
+    /// what the main button does, told on hover).
     fn words(&self) -> (String, String, String) {
         let wsl = crate::wsl::active();
         let (place, installer) = if wsl.is_some() { ("~/.local/bin", LINUX_CORE_INSTALL) } else { (CORE_PLACE, CORE_INSTALL) };
@@ -191,7 +196,7 @@ impl Setup {
                     Some(d) => format!("herdr-core runs your terminals and agents, and keeps them alive when this window closes. Herdr couldn't find it in WSL ({d})."),
                     None => "herdr-core runs your terminals and agents, and keeps them alive when this window closes. Herdr couldn't find it on this computer.".into(),
                 },
-                format!("Install it for me puts it in {place} (with hc), like its own installer: {installer}"),
+                format!("Puts it in {place} (with hc), like its own installer: {installer}"),
             ),
             Need::Connect(error) => (
                 wsl.map_or_else(|| "Herdr can't connect to herdr-core".into(), |d| format!("Herdr can't reach WSL ({d}) or its herdr-core")),
@@ -299,8 +304,52 @@ fn first_run_steps() -> Div {
         ))
 }
 
+/// What a button does, on hover.
+struct About(SharedString);
+
+impl Render for About {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .max_w(px(420.0))
+            .px(px(10.0))
+            .py(px(7.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(c("border"))
+            .bg(c("popover"))
+            .font_family(settings::get().ui_font_family.clone())
+            .text_size(px(12.0))
+            .line_height(px(18.0))
+            .text_color(c("foreground"))
+            .child(self.0.clone())
+    }
+}
+
+/// Below this the window is all the screen's.
+const SIDEBAR_FROM: f32 = 720.0;
+
+/// The sidebar the main window opens with, before there is anything in it.
+fn empty_sidebar() -> Div {
+    let glyph = |name: &str, size: f32| svg().path(format!("mods/workspace-chrome/{name}.svg")).flex_none().size(px(size)).text_color(c("muted"));
+    let round = |name: &str| div().size(px(32.0)).flex().flex_none().items_center().justify_center().child(glyph(name, 20.0));
+    div()
+        .debug_selector(|| "first-sidebar".to_owned())
+        .flex_none()
+        .w(px(290.0))
+        .h_full()
+        .border_r_1()
+        .border_color(c("hairline"))
+        .text_color(c("muted"))
+        .child(div().h(px(45.0)).pl(px(22.0)).pr(px(12.0)).flex().items_center()
+            .child(glyph("search", 16.0))
+            .child(div().flex_1().pl(px(12.0)).text_size(px(13.5)).child("Search"))
+            .child(round("ellipsis"))
+            .child(round("plus")))
+        .child(div().px(px(20.0)).pt(px(10.0)).text_size(px(13.0)).child("No machines yet"))
+}
+
 impl Render for Setup {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = matches!(self.state, State::Busy(_));
         let (title, body, foot) = self.words();
         let wsl = crate::wsl::active().is_some();
@@ -308,7 +357,10 @@ impl Render for Setup {
             Need::Install => div()
                 .flex()
                 .gap(px(10.0))
-                .child(button("install", "download", "Install it for me", true).off(busy).on_click(cx.listener(|this, _, w, cx| this.install(w, cx))))
+                .child(div().id("install-about").tooltip({
+                    let about = SharedString::from(foot.clone());
+                    move |_, cx| cx.new(|_| About(about.clone())).into()
+                }).child(button("install", "download", "Install it for me", true).off(busy).on_click(cx.listener(|this, _, w, cx| this.install(w, cx)))))
                 .child(button("choose", "check", "I have it…", false).off(busy).on_click(cx.listener(|this, _, w, cx| this.choose(w, cx))))
                 .when(wsl, |d| d.child(button("use-windows", "arrow-right", "Continue without WSL", false).off(busy).on_click(cx.listener(|this, _, _, cx| this.use_windows(cx))))),
             Need::Connect(_) => div()
@@ -343,14 +395,14 @@ impl Render for Setup {
         div()
             .size_full()
             .flex()
-            .items_center()
-            .justify_center()
             .bg(c("background"))
             .text_color(c("foreground"))
             .font_family(settings::get().ui_font_family.clone())
-            .child(
+            .when(window.viewport_size().width >= px(SIDEBAR_FROM), |d| d.child(empty_sidebar()))
+            .child(div().flex_1().min_w_0().h_full().flex().items_center().justify_center().child(
                 div()
-                    .w(px(if first_run { 400.0 } else { 520.0 }))
+                    .w(px(if first_run { 380.0 } else { 520.0 }))
+                    .max_w_full()
                     .flex()
                     .flex_col()
                     .gap(px(18.0))
@@ -360,7 +412,7 @@ impl Render for Setup {
                         div().text_size(px(14.0)).line_height(px(21.0)).text_color(c("muted")).child(body)
                     })
                     .child(actions.flex_wrap().pt(px(8.0)))
-                    .child(div().text_size(px(12.0)).line_height(px(18.0)).text_color(c("dim")).child(foot))
+                    .when(!first_run, |d| d.child(div().text_size(px(12.0)).line_height(px(18.0)).text_color(c("dim")).child(foot)))
                     .child(match &self.state {
                         State::Ready => div(),
                         State::Busy(what) => div().text_size(px(13.0)).text_color(c("accent")).child(*what),
@@ -369,7 +421,7 @@ impl Render for Setup {
                             div().text_size(px(13.0)).text_color(c(red)).child(e.clone())
                         }
                     }),
-            )
+            ))
     }
 }
 
@@ -384,9 +436,16 @@ mod view_tests {
         let icon = Arc::new(Image::from_bytes(ImageFormat::Png, ICON.to_vec()));
         let (_, cx) = cx.add_window_view(|_, _| Setup { need: Need::Install, state: State::Ready, requests: None, icon });
         cx.run_until_parked();
-        for part in ["step-install", "step-open", "step-watch", "install", "choose"] {
+        cx.simulate_resize(gpui::size(gpui::px(1280.0), gpui::px(820.0)));
+        cx.run_until_parked();
+        for part in ["first-sidebar", "step-install", "step-open", "step-watch", "install", "choose"] {
             assert!(cx.debug_bounds(part).is_some(), "{part}");
         }
+        // A window too narrow for both keeps the steps.
+        cx.simulate_resize(gpui::size(gpui::px(500.0), gpui::px(500.0)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("first-sidebar").is_none());
+        assert!(cx.debug_bounds("install").unwrap().right() <= gpui::px(500.0));
         assert!(cx.debug_bounds("retry").is_none());
     }
 }

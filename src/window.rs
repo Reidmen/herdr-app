@@ -82,7 +82,7 @@ fn file(name: &str) -> PathBuf {
     mods::app_dir().join(name)
 }
 
-fn is_dark(a: gpui::WindowAppearance) -> bool {
+pub(crate) fn is_dark(a: gpui::WindowAppearance) -> bool {
     matches!(a, gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark)
 }
 
@@ -214,6 +214,18 @@ fn state_path(name: &str) -> PathBuf {
 }
 
 /// The clicks on a layout (layout_sync.rs), none if unreadable.
+/// The look the main window will open with, for the screens before it: the
+/// person's, on the layout they last used.
+pub(crate) fn first_look(dark: bool) -> settings::Settings {
+    let person = settings::load_person().unwrap_or_default();
+    let name = mods::shared("layout").and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_else(|| "main".into());
+    let file: Node = std::fs::read_to_string(layout_path(&name)).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_else(|| default_layout(&name));
+    let mut chrome = file.clone();
+    read_state(&name).apply(&mut chrome);
+    let projected = chrome.project_options(&file, &chrome.resolve_options(&person.layouts[&name]), |_| true);
+    settings::Settings::compose(&person, &projected.as_ref().map_or(&chrome, |p| &p.tree).look, dark)
+}
+
 fn read_state(name: &str) -> layout_sync::State {
     std::fs::read_to_string(state_path(name)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
