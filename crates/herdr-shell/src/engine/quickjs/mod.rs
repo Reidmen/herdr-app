@@ -6071,9 +6071,9 @@ globalThis.__gpui = (() => {
 
   methods.transition = function (property, options) {
     property = String(property);
-    if (!["opacity", "width", "height", "left", "top"].includes(property)) {
+    if (!["opacity", "width", "height", "left", "top", "background", "scale", "rotate"].includes(property)) {
       throw new TypeError(
-        "transition(property, policy) supports opacity, width, height, left or top; got " +
+        "transition(property, policy) supports opacity, width, height, left, top, background, scale or rotate; got " +
           JSON.stringify(property),
       );
     }
@@ -6081,9 +6081,9 @@ globalThis.__gpui = (() => {
     const duration = finiteDuration(policy.duration ?? 0, "transition duration");
     const delay = finiteDuration(policy.delay ?? 0, "transition delay");
     const easing = policy.easing ?? "ease-out";
-    if (!["linear", "ease-in", "ease-out", "ease-in-out"].includes(easing)) {
+    if (!["linear", "ease-in", "ease-out", "ease-in-out", "ease-out-strong"].includes(easing)) {
       throw new TypeError(
-        "transition easing must be linear, ease-in, ease-out or ease-in-out; got " +
+        "transition easing must be linear, ease-in, ease-out, ease-in-out or ease-out-strong; got " +
           JSON.stringify(easing),
       );
     }
@@ -6146,9 +6146,9 @@ globalThis.__gpui = (() => {
     const period = finiteDuration(policy.period ?? 1000, "loop period");
     if (period < 100) throw new RangeError("loop period must be at least 100 milliseconds");
     const easing = policy.easing ?? "ease-in-out";
-    if (!["linear", "ease-in", "ease-out", "ease-in-out"].includes(easing)) {
+    if (!["linear", "ease-in", "ease-out", "ease-in-out", "ease-out-strong"].includes(easing)) {
       throw new TypeError(
-        "loop easing must be linear, ease-in, ease-out or ease-in-out; got " + JSON.stringify(easing),
+        "loop easing must be linear, ease-in, ease-out, ease-in-out or ease-out-strong; got " + JSON.stringify(easing),
       );
     }
     __apply(this.__id, "loop", [property, policy.from, policy.to, period, easing]);
@@ -6160,6 +6160,34 @@ globalThis.__gpui = (() => {
     const period = finiteDuration(ms ?? 1000, "spin period");
     if (period < 100) throw new RangeError("spin period must be at least 100 milliseconds");
     __apply(this.__id, "spin", [period]);
+    return this;
+  };
+
+  // HERDR: how an svg is drawn in its box, about its middle; neither moves
+  // what is around it.
+  methods.scale = function (factor) {
+    __apply(this.__id, "scale", [finiteNonNegative(factor, "scale")]);
+    return this;
+  };
+
+  methods.rotate = function (degrees) {
+    if (typeof degrees !== "number" || !Number.isFinite(degrees)) {
+      throw new TypeError("rotate(degrees) must be a finite number");
+    }
+    __apply(this.__id, "rotate", [degrees]);
+    return this;
+  };
+
+  // HERDR: the outline an element shows while the keyboard is on it.
+  methods.focus_ring = function (color, offset) {
+    if (typeof color !== "string" || !/^#/.test(color)) {
+      throw new TypeError("focus_ring(color, offset) expects a #rrggbb color");
+    }
+    const outside = offset ?? 2;
+    if (typeof outside !== "number" || !Number.isFinite(outside)) {
+      throw new TypeError("focus_ring offset must be a finite number");
+    }
+    __apply(this.__id, "focus_ring", [color, outside]);
     return this;
   };
 
@@ -8615,6 +8643,9 @@ impl ShellRuntime {
             | "spring"
             | "frames"
             | "spin"
+            | "scale"
+            | "rotate"
+            | "focus_ring"
             | "loop" => {
                 let bridged = args.values(method)?;
                 let name = match method {
@@ -8672,6 +8703,9 @@ impl ShellRuntime {
                     "spring" => "spring",
                     "frames" => "frames",
                     "spin" => "spin",
+                    "scale" => "scale",
+                    "rotate" => "rotate",
+                    "focus_ring" => "focus_ring",
                     "loop" => "loop",
                     "href" => "href",
                     "drag_paths" => "drag_paths",

@@ -224,7 +224,7 @@ impl Decoration {
             return Self::default();
         };
 
-        let (mut refinement, behavior, states, motions, inner) = resolve_ops(arena, node);
+        let (mut refinement, mut behavior, states, motions, inner) = resolve_ops(arena, node);
         // Motion is sampled against an identity the same way every other node's
         // is; the script's own name for the slot wins over its address for the
         // same reason it does there.
@@ -232,6 +232,7 @@ impl Decoration {
             element_id(slot, behavior.key.clone()),
             &motions,
             &mut refinement,
+            &mut behavior,
             window,
             cx,
         );

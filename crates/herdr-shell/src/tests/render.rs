@@ -5301,7 +5301,7 @@ export default class BadMotion extends View {
     assert!(
         error
             .to_string()
-            .contains("linear, ease-in, ease-out or ease-in-out"),
+            .contains("linear, ease-in, ease-out, ease-in-out or ease-out-strong"),
         "the error must name the snapshot-safe easing values: {error}"
     );
 }
@@ -11418,4 +11418,121 @@ fn a_list_reports_which_item_was_clicked(cx: &mut TestAppContext) {
     // Alternating heights: row 0 covers 0..20, row 1 covers 20..60, row 2
     // covers 60..80.
     assert_a_click_reports_the_row_key(cx, measured_list_source(), 70.);
+}
+
+/// Draws one view and hands back its window.
+fn drawn(name: &str, source: &str, cx: &mut TestAppContext) -> VisualTestContext {
+    cx.update(|cx| crate::init(cx));
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let view_type = runtime.load_source(name, source).expect("load");
+    let window = cx.add_window(move |window, cx| {
+        RootedScriptView(runtime.instantiate_view(&view_type, window, cx).expect("instantiate"))
+    });
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    context
+}
+
+/// The outline is for the keyboard: 2 px, its distance outside the edge (or
+/// inside), round the element's own corners, and none after a click.
+#[gpui::test]
+fn a_focus_ring_is_drawn_outside_the_edge_and_only_for_the_keyboard(cx: &mut TestAppContext) {
+    let mut context = drawn(
+        "ring.js",
+        r##"
+import { View, div } from "gpui-kit";
+import { Button } from "gpui-base";
+export default class Rings extends View {
+  render() {
+    return div().relative().size(400)
+      .child(Button.new("pill").absolute().left(20).top(20).w(100).h(32).rounded(16).border_1().border_color("#00000000")
+        .bg("#346bf1").focus_ring("#7ea2f8").on_click(() => {}))
+      .child(div().id("row").absolute().left(20).top(100).w(200).h(58).rounded(12).tab_index(0)
+        .focus_ring("#7ea2f8", -3).on_click(() => {}));
+  }
+}
+"##,
+        cx,
+    );
+    let ring = |context: &mut VisualTestContext| {
+        context.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let scale = window.scale_factor();
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.border_color == gpui::rgb(0x7ea2f8).into())
+                .map(|quad| {
+                    let number = |value: gpui::ScaledPixels| value.0 / scale;
+                    [
+                        number(quad.bounds.origin.x),
+                        number(quad.bounds.origin.y),
+                        number(quad.bounds.size.width),
+                        number(quad.bounds.size.height),
+                        number(quad.corner_radii.top_left),
+                        number(quad.border_widths.top),
+                    ]
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    assert!(ring(&mut context).is_empty(), "nothing has the keyboard yet");
+    context.simulate_click(point(px(60.), px(36.)), Modifiers::default());
+    assert!(ring(&mut context).is_empty(), "a click is not the keyboard");
+    context.simulate_keystrokes("tab");
+    // 3 inside a row's edge, so the outline's own edge is 1 inside.
+    assert_eq!(ring(&mut context), [[21., 101., 198., 56., 11., 2.]]);
+    context.simulate_keystrokes("shift-tab");
+    // 2 outside the pill, then 2 wide; the corner grows with it.
+    assert_eq!(ring(&mut context), [[16., 16., 108., 40., 20., 2.]]);
+}
+
+/// A hovered or pressed look whose property has a transition goes there and back.
+#[gpui::test]
+fn a_hover_look_with_a_transition_moves_there_and_back(cx: &mut TestAppContext) {
+    let mut context = drawn(
+        "hover.js",
+        r##"
+import { View, div } from "gpui-kit";
+import { Button } from "gpui-base";
+export default class Hover extends View {
+  render() {
+    return div().size(400)
+      .child(Button.new("pill").w(100).h(40).bg("#202020")
+        .transition("background", 100).transition("opacity", 100)
+        .hover((s) => s.bg("#404040")).active((s) => s.opacity(0.5)).on_click(() => {}));
+  }
+}
+"##,
+        cx,
+    );
+    let ground = |context: &mut VisualTestContext| {
+        context.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let quad = window.painted_quads().into_iter().find(|quad| quad.bounds.size.width.0 == 100. * window.scale_factor());
+            let color = quad.expect("the pill").background.as_solid().unwrap();
+            ((color.l * 255.).round(), color.a)
+        })
+    };
+    let later = |context: &mut VisualTestContext| {
+        for _ in 0..12 {
+            context.executor().advance_clock(std::time::Duration::from_millis(16));
+            context.run_until_parked();
+            context.update(|window, cx| { window.simulate_next_frame(cx); });
+        }
+    };
+    let over = point(px(20.), px(20.));
+    assert_eq!(ground(&mut context), (32., 1.));
+    context.simulate_mouse_move(over, None, Modifiers::default());
+    assert!(ground(&mut context).0 < 64., "it moves there, it does not jump");
+    later(&mut context);
+    assert_eq!(ground(&mut context), (64., 1.));
+    context.simulate_mouse_down(over, gpui::MouseButton::Left, Modifiers::default());
+    later(&mut context);
+    assert_eq!(ground(&mut context), (64., 0.5));
+    context.simulate_mouse_up(over, gpui::MouseButton::Left, Modifiers::default());
+    context.simulate_mouse_move(point(px(20.), px(300.)), None, Modifiers::default());
+    later(&mut context);
+    assert_eq!(ground(&mut context), (32., 1.));
 }
