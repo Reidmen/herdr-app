@@ -102,7 +102,11 @@ export default class SheetSide extends View {
     const settings = this.button(t, "sheet-settings", "settings", "Settings", () => run("app.settings"))
       .relative().when(Boolean(app.ready || (app.available && !(mode === "auto" && app.downloading))), el => el.child(div().absolute().top(3).right(3).size(5).rounded_full().bg(t.accent)));
     if (narrow) return h_flex().size_full().items_center().justify_center()
-      .child(this.button(t, "sheet-machines", machine ? "server" : "monitor", label, openMachines).w(22))
+      // A server glyph isn't guessed by itself, so on the rail another machine is its name.
+      .child(h_flex().id("sheet-machines").w(22).h(26).flex_none().items_center().justify_center().rounded(7)
+        .text_size(10).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer()
+        .accessibility_label(label).tooltip(label).on_click(openMachines)
+        .child(machine ? div().min_w(0).truncate().child(machine) : icon("monitor", 16)))
       .child(settings.w(22));
 
     // A hairline like the one over Agents: a long list ends here instead of running into the footer.
@@ -168,7 +172,7 @@ export default class SheetSide extends View {
 
   agentList(t, narrow) {
     const grouped = groupedBySpace();
-    const sort = this.button(t, "sheet-agent-sort", grouped ? "layers" : "arrow-down-wide-narrow",
+    const sort = this.button(t, "sheet-agent-sort", "arrow-down-wide-narrow",
       `Sort agents: ${grouped ? "Grouped by space" : "Priority"}`,
       () => openOverlay({ mod: "agents", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }));
     return v_flex().size_full().min_h(0).text_size(13)

@@ -135,9 +135,9 @@ export class SidebarMenu {
     return [
       command("Rename", "pencil", "space.rename"),
       ...(this.git ? [worktree("New worktree", "git-branch-plus", "new"), worktree("Open worktree", "folder-git-2", "open")] : []),
-      ...(this.git === "linked" ? [worktree("Remove worktree", "trash", "remove")] : []),
+      ...(this.git === "linked" ? [{ ...worktree("Remove worktree", "trash", "remove"), danger: true }] : []),
       { label: "Color", icon: "palette", action: () => { this.colors = !this.colors; this.colorAt = -1; } },
-      { ...command("Close", "trash", "space.close"), separated: true },
+      { ...command("Close", "trash", "space.close"), separated: true, danger: true },
     ];
   }
 
@@ -174,13 +174,13 @@ export class SidebarMenu {
       .children(menu.flatMap((item, i) => {
         const color = item.label === "Color";
         const row = h_flex().id(`menu-item-${i}`).h(31).px(8).gap(9).rounded(7).items_center().flex_none()
-          .text_color(t.foreground).when(i === this.at, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
+          .text_color(item.danger ? t.error ?? t.blocked : t.foreground).when(i === this.at, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
           .on_click((_e, cx) => {
             this.at = i;
             item.action();
             cx.notify();
           })
-          .child(icon(item.icon, 16).text_color(t.muted))
+          .child(icon(item.icon, 16).text_color(item.danger ? t.error ?? t.blocked : t.muted))
           .child(div().flex_1().truncate().child(item.label))
           .when(Boolean(item.hint), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(item.hint)))
           .when(item.checked, el => el.child(icon("check", 16)))

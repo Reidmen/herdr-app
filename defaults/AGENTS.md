@@ -910,11 +910,12 @@ The main ones:
   terminals keep running).
   Add a machine opens Your herd by default. Sign in to start a herd, paste an
   invite to join one, or create a one-time QR and join command for another
-  device. Closing an open invite cancels its code. The Over SSH tab lists all
-  named ssh-config hosts in a scrollable list. Machines
-  that need a password, a new host key or herdr-core installed show what to run
-  in your own terminal; the picker updates once it is added. Other machines are
-  added quietly. Update remote cores older than 0.1.13 from Settings → Your herd so children started there end with their parent by default.
+  device. Closing an open invite cancels its code. The Over SSH tab (Connect a
+  machine) has three steps. Host: type a name or `user@host`, or Add one of the
+  named ssh-config hosts. Checks: Machine reached, Login and herdr-core found,
+  each OK, Checking or Refused; a failed one shows the exact command with Copy
+  command and Retry, and the step updates by itself once the machine is added
+  from a terminal. Connected: what runs there, and Show its spaces. Update remote cores older than 0.1.13 from Settings → Your herd so children started there end with their parent by default.
   If a Linux server reports that programs stop at logout, its
   added card warns that agents stop when you disconnect and offers the administrator's
   `sudo loginctl enable-linger -- <user>` command with Copy. A warning mark in

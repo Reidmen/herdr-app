@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+// @ts-ignore: a mod's plain JavaScript
+import * as checks from "../defaults/mods/machine-add/checks.js";
 
 const source = (await readFile(new URL("../defaults/mods/machine-add/main.js", import.meta.url), "utf8"))
   .replace("export function surfaces", "function surfaces");
@@ -16,6 +18,7 @@ function setup(result: any) {
   const values = {
     View: class {}, div() {}, svg() {}, TextView: {}, v_flex() {}, h_flex() {},
     InputState: { new: () => ({ on() {}, focus() {}, set_value() {} }) }, Input: {},
+    needsPerson: checks.needsPerson,
     home: () => "/home/test", readTextFile: async () => null, shared: () => false,
     theme() {}, props: () => ({ tab: "ssh" }), closeOverlay() {},
     openOverlay: (...args: unknown[]) => overlays.push(args),
@@ -368,4 +371,45 @@ test("Escape from the Settings hand-off cancels the invite and returns to Your h
   await screen.settled();
   expect(screen.closed).toEqual(["add"]);
   expect(screen.returned).toEqual([["app.settings", { section: "machines" }]]);
+});
+
+test("the checks claim only what is known, and name the one that failed", () => {
+  expect(checks.CHECKS.map((c: string[]) => c[1])).toEqual(["Machine reached", "Login", "herdr-core found"]);
+  expect(checks.checkStates("adding")).toEqual(["checking", "unchecked", "unchecked"]);
+  expect(checks.checkStates("ok")).toEqual(["ok", "ok", "ok"]);
+  const states = (kind: string, message = "") => checks.checkStates({ kind, message });
+  expect(states("unreachable", "ssh: Could not resolve hostname")).toEqual(["refused", "unchecked", "unchecked"]);
+  for (const kind of ["auth_failed", "login_needed", "host_key"]) expect(states(kind)).toEqual(["ok", "refused", "unchecked"]);
+  expect(states("unreachable", "Permission denied (publickey)")).toEqual(["ok", "refused", "unchecked"]);
+  expect(states("hc_missing")).toEqual(["ok", "ok", "missing"]);
+  expect(states("incompatible")).toEqual(["ok", "ok", "old"]);
+  expect(states("usage", "a machine by that name is here")).toEqual(["unchecked", "unchecked", "unchecked"]);
+});
+
+test("the fix is the exact command for the check that failed", () => {
+  expect(checks.fixCommand({ kind: "unreachable" }, "vps")).toBe("ssh vps");
+  expect(checks.fixCommand({ kind: "host_key" }, "vps")).toBe("hc machine add vps");
+  expect(checks.fixCommand({ kind: "hc_missing" }, "'a b'")).toBe("hc machine add 'a b'");
+});
+
+test("adding walks from the host to its checks to connected", async () => {
+  const failed = setup({ code: 1, stdout: JSON.stringify({ error: { kind: "auth_failed", message: "denied" } }) });
+  expect(failed.view.step).toBe("host");
+  await failed.add();
+  expect([failed.view.step, failed.view.target, failed.view.why["my-host"].kind]).toEqual(["checks", "my-host", "auth_failed"]);
+  failed.machines.push({ target: "my-host", name: "remote" });
+  await failed.poll();
+  expect(failed.view.step).toBe("connected");
+
+  const added = setup({ code: 0, stdout: "{}" });
+  await added.add();
+  expect(added.view.step).toBe("connected");
+});
+
+test("a connected machine counts what runs on it, agents first", () => {
+  const term = (address: string, program: any) => ({ address, state: "live", program });
+  const claude = { agent: true, key: "claude", name: "Claude Code", icon: "icons/claude.svg", tint: false };
+  expect(checks.found([
+    term("vps/t1", { agent: false, key: "shell" }), term("vps/t2", claude), term("vps/t3", claude), term("t4", claude),
+  ], "vps").map((g: any) => [g.name, g.count])).toEqual([["Claude Code", 2], ["Terminals", 1]]);
 });
