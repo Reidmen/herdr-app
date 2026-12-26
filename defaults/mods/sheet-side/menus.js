@@ -1,6 +1,6 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { closeOverlay, exec, hc, keys, machines, openOverlay, panes, props, run, setShared, shared, spaces, window } from "herdr";
+import { agents, closeOverlay, exec, hc, keys, machines, openOverlay, panes, props, run, setShared, shared, spaces, terminals, window } from "herdr";
 import { coreMachines, DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";
 
 export function formatShortcut(keys, mac) {
@@ -63,6 +63,7 @@ export class SidebarMenu {
     this.colors = false;
     this.focus = cx.focus_handle();
     this.focus.focus();
+    if (options.menu === "agent") return;
     if (options.menu !== "space") {
       this.scroll = ScrollHandle.new();
       cx.spawn(async cx => {
@@ -119,6 +120,23 @@ export class SidebarMenu {
     ];
   }
 
+  // A row's menu: pin it, mark its finished turn as looked at, stop its turn.
+  agentItems() {
+    const address = this.options.agent;
+    const agent = agents().find(a => a.address === address);
+    const turn = terminals().find(k => k.address === address)?.turn ?? 0;
+    const close = () => closeOverlay(props().overlay);
+    if (!agent) return [];
+    return [
+      { label: agent.pinned ? "Unpin" : "Pin", icon: agent.pinned ? "pin-off" : "pin",
+        action: () => { close(); run("terminal.pin", { terminal: address, pinned: !agent.pinned }); } },
+      // The label every Herdr client reads (docs/labels.md).
+      { label: "Mark read", icon: "mail-open", action: () => { close(); hc(["label", address, `herdr.seen=${turn}`]); } },
+      // Only a working row, and it sends that one key.
+      ...(agent.status === "working" ? [{ label: "Send Esc", icon: "square", action: () => { close(); hc(["keys", address, "esc"]); } }] : []),
+    ];
+  }
+
   spaceItems() {
     const { space: id } = this.options;
     const command = (label, icon, name) => ({ label, icon, hint: formatShortcut(keys().find(b => b.section === "global"
@@ -148,7 +166,8 @@ export class SidebarMenu {
   }
 
   render(t) {
-    const menu = this.options.menu === "space" ? this.spaceItems() : this.machines();
+    const menu = this.options.menu === "space" ? this.spaceItems()
+      : this.options.menu === "agent" ? this.agentItems() : this.machines();
     const selected = shared("space.colors")?.[this.options.space] ?? DEFAULT_COLOR;
     return v_flex().id("sheet-side-menu").track_focus(this.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
       .when(Boolean(this.scroll) && menu.length > 9, el => el.h(300).overflow_y_scrollbar().mode("hover").track_scroll(this.scroll))

@@ -2,6 +2,22 @@
   "id": "root",
   "type": "row",
   "options": {
+    "style": {
+      "kind": "choice",
+      "label": "Style",
+      "description": "Flat lists the agents that need you first and folds the rest into Working and Idle.",
+      "default": "card",
+      "choices": [
+        {
+          "value": "card",
+          "label": "Card"
+        },
+        {
+          "value": "flat",
+          "label": "Flat"
+        }
+      ]
+    },
     "pane_gaps": {
       "kind": "choice",
       "label": "Pane gaps",

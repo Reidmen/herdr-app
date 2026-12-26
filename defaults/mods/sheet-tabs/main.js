@@ -1,7 +1,7 @@
 import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { Button, h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, agents, terminals, machines, hc, checking, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, settings } from "herdr";
-import { STATES, linksOf, reader, stateMark, tabState } from "./reason.js";
+import { spaces, panes, agents, terminals, machines, hc, setBadge, checking, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, settings } from "herdr";
+import { STATES, badgeCount, linksOf, reader, stateMark, tabState } from "./reason.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
 
 
@@ -87,10 +87,16 @@ export default class Tabs extends View {
     });
   }
 
-  // What each surface of this bar reads a tab's state from.
+  // What each surface of this bar reads a tab's state from. The app's badge is
+  // set here too: the bar is drawn also while the sidebar is hidden.
   states() {
     const listed = agents(), all = terminals();
     const look = reader(listed, all, machines(), shared("machines.link"), Date.now());
+    const need = badgeCount(listed, all, look);
+    if (need !== this.badge && !checking()) {
+      this.badge = need;
+      setBadge(need ? String(need) : null);
+    }
     return (tabId, inTabs) => tabState(look, all, inTabs.filter(p => p.tab === tabId && p.terminal).map(p => p.terminal));
   }
 
