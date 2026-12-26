@@ -219,9 +219,10 @@ function rowMenu({ state = "working", layout = "ready", hc = async (_args: strin
 }
 
 test("the row menu's Send Esc sends the key once and records its turn for the row and the header", async () => {
-  const m = rowMenu();
+  const asked: string[][] = [];
+  const m = rowMenu({ hc: async args => { asked.push(args); return { code: 0 }; } });
   await m.press("Send Esc");
-  expect(m.ran).toEqual([["terminal.send_key", { keys: "escape", terminal: "vps/t1" }]]);
+  expect([asked, m.ran]).toEqual([[["keys", "vps/t1", "esc"]], []]);
   expect(m.store["esc.sent"]).toEqual({ "vps/t1": { at: expect.any(Number), turn: 3 } });
 });
 

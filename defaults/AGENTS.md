@@ -214,7 +214,7 @@ status row; each pane header ends in a More button that opens the pane menu
 (`terminal_menu`: rename, split, zoom, close), where a row that would end a
 working or asking agent says so ("Close pane, ends Codex"). While an agent
 works and its machine can be reached, the menu also has Send Esc: it sends
-that one key, and a note over the bottom of the pane (`paneNote()`) shows the
+that one key (`hc keys`; a notice says so when it did not go), and a note over the bottom of the pane (`paneNote()`) shows the
 turn's time, then Still working, each with Send Esc to press again. It never sends on its own, says nothing about a later turn,
 and gives way to Offline and to a state that needs you. The agent count sits in the Agents heading (with how many need
 you when agents are grouped by space), and pane headers

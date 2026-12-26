@@ -4,7 +4,7 @@
 // Nothing is sent again unless pressed. The menus and the header mods carry
 // copies of shared/esc.js.
 
-import { machines, paneNote, run, shared, setShared, terminals } from "herdr";
+import { hc, machines, notify, paneNote, shared, setShared, terminals } from "herdr";
 import { away, calls, linkOf, machineOf } from "./reason.js";
 
 const KEY = "esc.sent";
@@ -15,11 +15,18 @@ export const WAIT = 3000, SHOWN = 10000, OFFERED = 30000;
 // Core's count of finished turns (it goes up each time the agent stops working).
 const turnOf = (terminal) => terminals().find((t) => t.address === terminal)?.turn ?? null;
 
+// The core presses the key, also in a terminal no pane shows, and answers. Only
+// an Esc that went is told of; one that didn't is said in a notice.
 // The turn goes with the press: a surface first drawn later can tell that turn from the next.
-export function sendEsc(terminal, now = Date.now()) {
-  const recent = Object.entries(shared(KEY) ?? {}).filter(([, sent]) => now - sent.at < OFFERED);
-  setShared(KEY, { ...Object.fromEntries(recent), [terminal]: { at: now, turn: turnOf(terminal) } });
-  run("terminal.send_key", { keys: "escape", terminal });
+export function sendEsc(terminal, now) {
+  const turn = turnOf(terminal);
+  const failed = () => notify({ title: "Esc was not sent", body: "The terminal did not answer.", level: "error" });
+  hc(["keys", terminal, "esc"]).then((answer) => {
+    if (answer.code !== 0) return failed();
+    const at = now ?? Date.now();
+    const recent = Object.entries(shared(KEY) ?? {}).filter(([, sent]) => at - sent.at < OFFERED);
+    setShared(KEY, { ...Object.fromEntries(recent), [terminal]: { at, turn } });
+  }, failed);
 }
 
 // press: { at, turn, told?, over? } for one Esc. seen: { state, since, turn } now,

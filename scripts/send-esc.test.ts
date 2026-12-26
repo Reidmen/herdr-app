@@ -35,19 +35,23 @@ const gpui = { div: () => el("div"), h_flex: () => el("h_flex"), v_flex: () => e
 
 function harness() {
   const store: Record<string, any> = {};
-  const ran: [string, unknown][] = [];
+  const ran: string[][] = [], told: string[] = [];
+  let answer: { code: number } | null = { code: 0 };
   // Notes left over a pane, and how to say what became of one.
   const notes: { terminal: string; note: any; end: (word: string) => void }[] = [];
   // turns: core's count of finished turns, per terminal.
   const turns: Record<string, number> = {};
   const slots: any[] = [{ name: null, layout: "ready" }];
   const host = {
-    shared: (k: string) => store[k], setShared: (k: string, v: unknown) => (store[k] = v), run: (n: string, a: unknown) => ran.push([n, a]),
+    shared: (k: string) => store[k], setShared: (k: string, v: unknown) => (store[k] = v),
+    // The core's answer, at once.
+    hc: (args: string[]) => { ran.push(args); return { then: (done: (r: any) => void, lost: () => void) => (answer ? done(answer) : lost()) }; },
+    notify: (n: { title: string }) => told.push(n.title),
     terminals: () => Object.entries(turns).map(([address, turn]) => ({ address, turn })), machines: () => slots,
     paneNote: (terminal: string, note: any) => new Promise((end) => notes.push({ terminal, note, end })),
   };
   const esc = load(ESC, { ...gpui, ...host }, "{ sendEsc, outcome, watch, tick, WAIT, SHOWN, OFFERED }");
-  return { store, ran, esc, turns, slots, notes };
+  return { store, ran, esc, turns, slots, notes, told, answers: (next: { code: number } | null) => (answer = next) };
 }
 const at = (state: string | null, more = {}) => ({ state, ...more });
 
@@ -55,7 +59,7 @@ test("one press sends one literal Esc to that terminal, and nothing repeats by i
   const { esc, ran, store, turns } = harness();
   turns.t2 = 4;
   esc.sendEsc("t2", 1000);
-  expect(ran).toEqual([["terminal.send_key", { keys: "escape", terminal: "t2" }]]);
+  expect(ran).toEqual([["keys", "t2", "esc"]]);
   // The turn it was meant for goes with it.
   expect(store["esc.sent"]).toEqual({ t2: { at: 1000, turn: 4 } });
   const view = {};
@@ -64,6 +68,22 @@ test("one press sends one literal Esc to that terminal, and nothing repeats by i
   // Old presses don't pile up.
   esc.sendEsc("t3", 1000 + esc.OFFERED + 1);
   expect(Object.keys(store["esc.sent"])).toEqual(["t3"]);
+});
+
+test("an Esc that did not go is never told as sent", () => {
+  // The core refused it, or could not be asked at all.
+  for (const refused of [{ code: 3 }, null]) {
+    const { esc, store, told, answers } = harness();
+    answers(refused);
+    esc.sendEsc("t2", 1000);
+    expect(store["esc.sent"]).toBeUndefined();
+    expect(esc.watch({}, "t2", at("working"), 1200)).toBeNull();
+    expect(told).toEqual(["Esc was not sent"]);
+    answers({ code: 0 });
+    esc.sendEsc("t2", 2000);
+    expect(esc.watch({}, "t2", at("working"), 2200)).toBe("sent");
+    expect(told.length).toBe(1);
+  }
 });
 
 test("an agent that stops reads Stopped, for a while", () => {
