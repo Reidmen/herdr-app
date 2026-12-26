@@ -12,6 +12,7 @@ use crate::layout::{Align, Edge, Float, snap};
 
 /// Space between a floating block and its node's edge, in px at zoom 1.
 const MARGIN: f32 = ui::EDGE;
+
 /// How far the pointer moves before a press becomes a drag.
 const DRAG_START: f32 = 4.0;
 const SNAP_MS: f32 = 360.0;

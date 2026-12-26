@@ -1441,16 +1441,16 @@ Rules:
   running; don't start new long-lived work in `close`. This is best-effort,
   not a guarantee after a crash or forced termination.
 - Use `theme()` colors so the mod follows the user's theme.
+- A control people reach with the keyboard shows it with
+  `.focus_ring(t.ring)`: 2 px, 2 outside the edge (`.focus_ring(t.ring, -3)`:
+  inside a row), not drawn after a click. On a plain element add
+  `.tab_index(0)`; Enter and Space then press its `on_click`.
 - **Animate natively, never with a timer.** Every redraw of a mod redraws
   the whole window, so `cx.timer.every(90, () => cx.notify())` for a
   spinner costs real battery. Use `.frames(["⠋", "⠙", …], 90)` (shows
   each string in turn as the element's text), `svg(arc).spin(900)` (turns
   an icon once every 900 ms: a ring spinner, e.g.
   `mods/workspace-chrome/spinner.svg`), or `.loop("opacity", { from:
-- A control people reach with the keyboard shows it with
-  `.focus_ring(t.ring)`: 2 px, 2 outside the edge (`.focus_ring(t.ring, -3)`:
-  inside a row), not drawn after a click. On a plain element add
-  `.tab_index(0)`; Enter and Space then press its `on_click`.
   0.4, to: 1, period: 1200 })` (also width, height, left, top), and
   `.transition(...)` for changes: `opacity` and `background` also move a
   `hover` or `active` look, and an `svg`'s `.scale(0.6)` and `.rotate(90)`
@@ -1590,6 +1590,9 @@ All of it is in `herdr.d.ts`. In short:
   returns an id; the mod gets `props().overlay` and closes itself with
   `closeOverlay(id)`; Esc closes the top dialog or popup. `frame: "none"`
   drops Herdr's border, corners and shadow so the mod draws its own.
+  `paneNote(terminal, { text, icon, action: { icon, label } })` leaves a small
+  note over the bottom of a terminal's pane and resolves `"pressed"` or
+  `"gone"`; it goes when the terminal's state changes.
   `notify({ title, body, level, icon, timeout })` posts a notification using the
   delivery selected in Settings > Notifications. In-app delivery uses the layout's toast mod.
   Notices stack at the window's lower right, the newest three with "n more" for the rest, above
@@ -1606,9 +1609,6 @@ All of it is in `herdr.d.ts`. In short:
   under dialogs; a press the mod doesn't stop drags it (stop it on your
   controls, like a title bar's buttons), it stays where dropped, and the one
   pressed last is on top. Sized by content unless `width`/`height`; at `at`
-  `paneNote(terminal, { text, icon, action: { icon, label } })` leaves a small
-  note over the bottom of a terminal's pane and resolves `"pressed"` or
-  `"gone"`; it goes when the terminal's state changes.
   (`"corner"`: the lower right) or centered. `key: "name"` remembers its spot (opening that key again
   replaces it); `keep: true` with a key reopens it on the next start. A
   layout switch closes windows; kept ones come back with their layout.

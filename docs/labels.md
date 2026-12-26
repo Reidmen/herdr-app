@@ -55,11 +55,11 @@ Writing it:
   nothing has finished yet, so there is nothing to mark.
 - A terminal a client starts gets `herdr.seen=0`.
 
-Last writer wins. Turn counts observed progress: an agent that goes from
-blocked to idle without working again keeps its turn.
 `herdr.stopped=<turn>` goes with `herdr.seen` when a person ended that turn with
 Esc from a client: nothing finished, so the agent reads as idle, not as done.
 
+Last writer wins. Turn counts observed progress: an agent that goes from
+blocked to idle without working again keeps its turn.
 
 How long a done row stays in place while you look at it is up to each
 client.
