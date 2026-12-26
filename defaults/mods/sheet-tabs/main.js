@@ -209,9 +209,9 @@ export default class Tabs extends View {
         return h_flex().id(`hidden-tab-${tab.id}`).h(31).px(8).gap(9).rounded(7).items_center().flex_none()
           .text_color(t.foreground).when(i === this.menu.at, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
           .on_click(() => pick(tab))
-          .child(div().size(14).flex_none().when(Boolean(program?.icon), el => el.child(program.tint ? svg(program.icon).size(14).text_color(t.muted) : image(program.icon).size(14))))
+          .child(div().size(16).flex_none().when(Boolean(program?.icon), el => el.child(program.tint ? svg(program.icon).size(16).text_color(t.muted) : image(program.icon).size(16))))
           .child(div().flex_1().min_w(0).truncate().child(label(tab, lead)))
-          .when(tab.status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
+          .when(tab.status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(16).flex_none().text_color(t.working).spin(900)))
           .when(tab.status === "blocked" || tab.status === "done", el => el.child(div().size(6).rounded(3).flex_none().bg(t[tab.status])));
       }));
   }
@@ -251,8 +251,8 @@ export default class Tabs extends View {
     const captionWidth = w?.buttons && compact ? 3 * 20 + 2 * 4 : captions;
     const tabRoom = rowWidth - left - right - restore - captionWidth - 28;
     // Keep room for the active tab before giving any of it to the panels.
-    const panelWidths = (enabled.includes("files") ? 64 : 0) + (enabled.includes("changes") ? 86 : 0);
-    const iconWidths = enabled.filter(panel => panel === "files" || panel === "changes").length * 32;
+    const panelWidths = (enabled.includes("files") ? 66 : 0) + (enabled.includes("changes") ? 88 : 0);
+    const iconWidths = enabled.filter(panel => panel === "files" || panel === "changes").length * 34;
     const panelLabels = tabRoom >= 110 + panelWidths;
     const panelIcons = panelLabels || tabRoom >= 110 + iconWidths;
     const tabWidth = tabRoom - (panelLabels ? panelWidths : panelIcons ? iconWidths : 0);
@@ -289,14 +289,14 @@ export default class Tabs extends View {
         })
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } }); })
         .when(Boolean(program?.icon), el => el.child(div().flex_none().opacity(c.active ? 1 : 0.6)
-          .child(program.tint ? svg(program.icon).size(14).text_color(ink) : image(program.icon).size(14))))
+          .child(program.tint ? svg(program.icon).size(16).text_color(ink) : image(program.icon).size(16))))
         .child(div().min_w(0).max_w(170).truncate().child(name))
-        .when(!squeeze && Boolean(c.zoomed), el => el.child(svg("mods/pane/unzoom.svg").size(12).flex_none().text_color(t.accent)))
-        .when(!squeeze && c.status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
+        .when(!squeeze && Boolean(c.zoomed), el => el.child(svg("mods/pane/zoom.svg").size(16).flex_none().text_color(t.accent)))
+        .when(!squeeze && c.status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(16).flex_none().text_color(t.working).spin(900)))
         .when(!squeeze && (c.status === "blocked" || c.status === "done"), el => el.child(div().size(6).rounded(3).bg(t[c.status])))
         .when(c.active && !squeeze, el => el.child(div().id(`close-${c.id}`).flex_none().text_color(closeInk ?? t.dim).hover(s => s.text_color(ink))
           .accessibility_label("Close tab").tooltip("Close tab")
-          .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run("tab.close", { id: c.id }); }).child(svg("mods/pane/close.svg").size(12))));
+          .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run("tab.close", { id: c.id }); }).child(svg("mods/workspace-chrome/x.svg").size(16))));
       return h_flex().id(`tab-slot-${c.id}`).relative().h(TAB_HEIGHT).items_start().flex_none()
         .when(c.active && !compact, el => el.px(9))
         // A rename or status dot on this or an earlier tab can push the active one out.
@@ -336,12 +336,12 @@ export default class Tabs extends View {
     const panelButton = (id, label, icon) => {
       const on = panel && !panel.hidden && body?.active === id;
       return h_flex().id(`panel-${id}`).h(28).px(9).gap(6).flex_none().items_center().rounded(7)
-        .accessibility_label(label).when(!panelLabels, el => el.tooltip(label))
+        .accessibility_label(label).tooltip(label)
         .text_size(12.5).when(on, el => el.bg(t.selected)).text_color(on ? t.foreground : t.muted)
         .hover(s => s.bg(t.hover)).on_mouse_down("left", stop)
-        .on_click((_e, cx) => this.choosePanel(space, on ? null : id, cx)).child(svg(icon).size(14)).when(panelLabels, el => el.child(label));
+        .on_click((_e, cx) => this.choosePanel(space, on ? null : id, cx)).child(svg(icon).size(16)).when(panelLabels, el => el.child(label));
     };
-    const windowIcon = name => svg(`mods/tabs/win-${name}.svg`).size(windows && !compact ? 16 : 14);
+    const windowIcon = name => svg(`mods/tabs/win-${name}.svg`).size(16);
     const captionSize = compact ? 20 : windows ? 28 : 22;
     return h_flex().id("sheet-tab-row").relative().size_full().min_w(0).pl(left).pr(right)
       .on_size_change(({ width }, cx) => {
@@ -356,7 +356,7 @@ export default class Tabs extends View {
         .child(Button.new("restore-sidebar").size(28).flex_none().flex().items_center().justify_center().rounded(6)
           .text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).focus(s => s.bg(t.selected))
           .accessibility_label("Show sidebar").tooltip("Show sidebar").on_mouse_down("left", stop)
-          .on_click(toggleSidebar).child(svg("mods/workspace-chrome/sidebar.svg").size(15)))))
+          .on_click(toggleSidebar).child(svg("mods/workspace-chrome/sidebar.svg").size(16)))))
       .when(hiddenLeft.length > 0, el => el.child(more("left", hiddenLeft)))
       .child(div().relative().flex_initial().min_w(0).h_full()
         .child(h_flex().id("tab-scroll").h_full().items_end().overflow_x_scroll().track_scroll(this.scroll)
@@ -366,10 +366,10 @@ export default class Tabs extends View {
         .when(hiddenRight.length > 0, el => el.child(fade("right"))))
       .when(hiddenRight.length > 0, el => el.child(more("right", hiddenRight)))
       .child(div().h(TAB_HEIGHT).self_end().flex_none().flex().items_center()
-        .child(button("tab-new", svg("mods/workspace-chrome/plus.svg").size(15), "New tab", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }))))
+        .child(button("tab-new", svg("mods/workspace-chrome/plus.svg").size(16), "New tab", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }))))
       .child(div().flex_1())
       .child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
-        .when(panelIcons && enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
+        .when(panelIcons && enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/workspace-chrome/files.svg")))
         .when(panelIcons && enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
         .when(w?.buttons, el => el.child(h_flex().ml(compact ? 0 : 16).gap(compact ? 4 : 8).flex_none()
           .child(button("minimize", windowIcon("min"), "Minimize", () => run("window.minimize"), !windows, captionSize))

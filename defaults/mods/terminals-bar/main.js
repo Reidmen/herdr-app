@@ -45,7 +45,7 @@ function tile(t, p) {
     .items_center()
     .justify_center()
     .when(Boolean(g?.icon), (el) =>
-      el.child(g.tint ? svg(g.icon).size(15).text_color(g.color ?? C.text) : image(g.icon).w(15).h(15)),
+      el.child(g.tint ? svg(g.icon).size(16).text_color(g.color ?? C.text) : image(g.icon).w(16).h(16)),
     )
     .when(Boolean(dot), (el) =>
       el.child(div().absolute().top(-4).right(-4).w(11).h(11).rounded_full().border_2().border_color(C.tray).bg(dot)),
@@ -58,7 +58,7 @@ function own(el) {
   return el.on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_mouse_down("right", (_e, cx) => cx.stop_propagation());
 }
 
-function windowButton(id, icon, command) {
+function windowButton(id, icon, label, command) {
   return own(
     div()
       .id(id)
@@ -72,13 +72,15 @@ function windowButton(id, icon, command) {
       .bg(C.chip)
       .text_color(C.dim)
       .cursor_pointer()
+      .accessibility_label(label)
+      .tooltip(label)
       .hover((s) => s.bg(C.edge).text_color(C.text))
       .on_click(() => run(command))
-      .child(svg(`mods/terminals-bar/${icon}.svg`).size(14)),
+      .child(svg(`mods/tabs/${icon}.svg`).size(16)),
   );
 }
 
-function iconButton(id, icon, onClick) {
+function iconButton(id, icon, label, onClick) {
   return own(div())
     .id(id)
     .flex_none()
@@ -87,8 +89,10 @@ function iconButton(id, icon, onClick) {
     .text_color(C.dim)
     .cursor_pointer()
     .hover((s) => s.bg(C.chip).text_color(C.text))
+    .accessibility_label(label)
+    .tooltip(label)
     .on_click(onClick)
-    .child(svg(`mods/terminals-bar/${icon}.svg`).size(17));
+    .child(svg(icon).size(16));
 }
 
 export default class TerminalsBar extends View {
@@ -155,7 +159,7 @@ export default class TerminalsBar extends View {
           .text_color(C.dim)
           .hover((s) => s.text_color(C.text))
           .on_click(() => openOverlay({ mod: "picker", kind: "popup", at: "top", offset: 40, width: 640, height: 0.8 }))
-          .child(svg("mods/terminals-bar/stack.svg").size(15))
+          .child(svg("mods/workspace-chrome/layers.svg").size(16))
           .child(div().max_w(160).truncate().text_color(C.text).child(space.name)),
       )
       .child(
@@ -170,8 +174,8 @@ export default class TerminalsBar extends View {
           .children(space.tabs.map(tab)),
       )
       .child(div().flex_1())
-      .child(iconButton("tm-keys", "command", () => run("app.palette")))
-      .child(iconButton("tm-new", "plus", () => run("tab.new", { space: space.id })))
+      .child(iconButton("tm-keys", "mods/workspace-chrome/command.svg", "All commands", () => run("app.palette")))
+      .child(iconButton("tm-new", "mods/workspace-chrome/plus.svg", "New tab", () => run("tab.new", { space: space.id })))
       .when(Boolean(w.buttons), (el) =>
         el.child(
           h_flex()
@@ -179,9 +183,9 @@ export default class TerminalsBar extends View {
             .pl(6)
             .pr(4)
             .gap(8)
-            .child(windowButton("tm-min", "win-min", "window.minimize"))
-            .child(windowButton("tm-max", w.maximized ? "win-restore" : "win-max", "window.maximize"))
-            .child(windowButton("tm-close", "win-close", "window.close")),
+            .child(windowButton("tm-min", "win-min", "Minimize", "window.minimize"))
+            .child(windowButton("tm-max", w.maximized ? "win-restore" : "win-max", w.maximized ? "Restore" : "Maximize", "window.maximize"))
+            .child(windowButton("tm-close", "win-close", "Close window", "window.close")),
         ),
       );
   }

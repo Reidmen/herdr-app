@@ -1172,6 +1172,13 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   `image("mods/<name>/logo.svg")` (full color), `svg("mods/<name>/icon.svg")`
   (tinted with the text color). Saving an asset under `mods/` updates every
   mod showing it, including images that were missing or invalid on first load.
+- The shipped icons live in `mods/workspace-chrome/` (Lucide outlines, one
+  drawing per meaning): use them before drawing your own. The state glyphs are
+  `shield-filled` (permission), `help-circle-filled` (question), `key-filled`
+  (sign in), `user-exclamation-filled` (needs you), `alert-circle-filled`
+  (error), `circle-check-filled` (done), `circle` (idle), `spinner` (working,
+  with `.spin(900)`) and `wifi-off` (offline). Draw icons at 16, 20 or 24, and
+  give a control with no words an `accessibility_label` and a `tooltip`.
 - Read the default layout's `sheet-side`, `sheet-tabs` and `sheet-pane`
   as examples of sidebar, tab and pane header mods.
   The shipped `spaces`, `agents`, `tabs`, `pane`, `workspace-chrome`,

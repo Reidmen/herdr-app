@@ -4,8 +4,9 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
 import { spaces, run, theme, props, closeOverlay, setShared, shared, hc, appHome, readTextFile, writeTextFile, settings, layout, keys, window } from "herdr";
 
-const I = (name) => `frame/welcome/${name}.svg`;
-const W = (name) => `mods/workspace-chrome/${name}.svg`;
+// The agent mark and the Changes drawing sit with their owners; the rest is in the shared folder.
+const OWN = { agent: "icons/agent.svg", changes: "mods/changes/changes.svg" };
+const W = (name) => OWN[name] ?? `mods/workspace-chrome/${name}.svg`;
 const PAGES = 4;
 const ASK = "Read ~/.config/herdr-app/AGENTS.md, then tell me what you can change in Herdr.";
 const MIGRATE = "Read `herdr-app --skill`, then migrate my keybinds and settings from ~/.config/herdr/config.toml";
@@ -17,7 +18,7 @@ const APPEARANCES = [
 // The panels the layout offers (its "panel-body" stack), as the tab bar's buttons.
 const PANELS = [
   { id: "files", icon: "files", title: "Files", about: "The folder you're in as a tree. Open a file to read it, highlighted." },
-  { id: "changes", icon: "git-compare", title: "Changes", about: "What your agents changed: every file with its diff, and a commit box." },
+  { id: "changes", icon: "changes", title: "Changes", about: "What your agents changed: every file with its diff, and a commit box." },
 ];
 
 function formatShortcut(keys, mac) {
@@ -201,7 +202,7 @@ export default class Welcome extends View {
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click(onClick)
       .child(label)
-      .when(Boolean(icon), (el) => el.child(svg(I(icon)).size(14)));
+      .when(Boolean(icon), (el) => el.child(svg(W(icon)).size(16)));
   }
 
   segment(t, items, now, onPick) {
@@ -231,22 +232,23 @@ export default class Welcome extends View {
   }
 
   sizeControl(t) {
-    const step = (id, label, cmd) =>
+    const step = (id, icon, name, cmd) =>
       div()
         .id(id)
+        .accessibility_label(name)
+        .tooltip(name)
         .w(28)
         .h(26)
         .rounded(6)
         .flex()
         .items_center()
         .justify_center()
-        .text_size(14)
         .text_color(t.muted)
         .cursor_pointer()
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click(() => run(cmd))
-        .child(label);
+        .child(svg(W(icon)).size(16));
     return h_flex()
       .p(2)
       .gap(2)
@@ -255,16 +257,16 @@ export default class Welcome extends View {
       .border_1()
       .border_color(t.border)
       .bg(t.chrome)
-      .child(step("w-zoom-out", "\u2212", "app.zoom_out"))
+      .child(step("w-zoom-out", "minus", "Smaller", "app.zoom_out"))
       .child(div().w(44).text_size(12.5).text_color(t.foreground).flex().justify_center().child(`${Math.round((settings().zoom ?? 1) * 100)}%`))
-      .child(step("w-zoom-in", "+", "app.zoom_in"));
+      .child(step("w-zoom-in", "plus", "Larger", "app.zoom_in"));
   }
 
   feature(t, icon, title, body) {
     return h_flex()
       .gap(12)
       .items_start()
-      .child(div().flex_none().w(32).h(32).rounded(9).bg(t.raised).border_1().border_color(t.border).flex().items_center().justify_center().child(svg(I(icon)).size(16).text_color(t.accent)))
+      .child(div().flex_none().w(32).h(32).rounded(9).bg(t.raised).border_1().border_color(t.border).flex().items_center().justify_center().child(svg(W(icon)).size(16).text_color(t.accent)))
       .child(v_flex().flex_1().min_w(0).gap(3).child(div().text_size(13.5).font_semibold().text_color(t.foreground).child(title)).child(this.para(t, body)));
   }
 
@@ -316,7 +318,7 @@ export default class Welcome extends View {
         h_flex()
           .gap(10)
           .items_center()
-          .child(svg(I("terminal")).size(16).text_color(t.muted))
+          .child(svg("icons/shell.svg").size(16).text_color(t.muted))
           .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("Coming from herdr?")),
       )
       .child(this.para(t, "This is a new app on a new core. Your herdr workspaces stay where they are; nothing moves over."))
@@ -331,9 +333,9 @@ export default class Welcome extends View {
     return v_flex()
       .gap(18)
       .child(this.title(t, "Herdr runs your terminals in the background", "The terminals and agents you open here don't live in this window. They run in herdr-core, a small background program on your computer. Close Herdr, update it, or let it crash, and your agents keep working. Open it again and everything is where you left it, as long as the computer is on."))
-      .child(this.feature(t, "bot", "Agents tell you when they need you", "A ring while one works, \u201cNeeds you\u201d when it asks something, a sound when it finishes."))
-      .child(this.feature(t, "messages", "Agents can start helpers", "They show up under the agent that started them. Click one to watch it."))
-      .child(this.feature(t, "layers", "Your other machines, in the same window", "A server or a Mac mini runs its own herdr-core, so its agents keep going even while this laptop sleeps."))
+      .child(this.feature(t, "agent", "Agents tell you when they need you", "A ring while one works, \u201cNeeds you\u201d when it asks something, a sound when it finishes."))
+      .child(this.feature(t, "list-tree", "Agents can start helpers", "They show up under the agent that started them. Click one to watch it."))
+      .child(this.feature(t, "server", "Your other machines, in the same window", "A server or a Mac mini runs its own herdr-core, so its agents keep going even while this laptop sleeps."))
       .child(div().h(1).bg(t.border))
       .child(h_flex().gap(10).items_center().child(div().w(84).text_size(13).text_color(t.muted).child("Appearance")).child(this.segment(t, APPEARANCES, this.appearance, (v, cx) => this.setAppearance(v, cx))))
       .child(h_flex().gap(10).items_center().child(div().w(84).text_size(13).text_color(t.muted).child("Size")).child(this.sizeControl(t)))
@@ -348,7 +350,7 @@ export default class Welcome extends View {
       .items_center()
       .border_b(1)
       .border_color(t.border)
-      .child(svg(W(icon)).size(15).text_color(t.muted))
+      .child(svg(W(icon)).size(16).text_color(t.muted))
       .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground).child(name))
       .child(div().text_size(12).text_color(t.dim).child(note))
       .child(div().w(8).h(8).rounded(4).bg(ok ? t.ansi2 : t.dim));
@@ -387,7 +389,7 @@ export default class Welcome extends View {
               .hover((s) => s.bg(t.hover))
               .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
               .on_click(() => run("mod.open", { name: "machine-add" }))
-              .child(svg(W("plus")).size(15))
+              .child(svg(W("plus")).size(16))
               .child(herd ? "Set up your herd or add a machine" : "Add a machine"),
           ),
       )
@@ -556,6 +558,8 @@ export default class Welcome extends View {
           .child(
             div()
               .id("w-close")
+              .accessibility_label("Skip the welcome")
+              .tooltip("Skip the welcome")
               .w(26)
               .h(26)
               .rounded(7)
@@ -567,7 +571,7 @@ export default class Welcome extends View {
               .hover((s) => s.bg(t.hover).text_color(t.foreground))
               .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
               .on_click(() => this.done("skipped"))
-              .child(svg(W("x")).size(14)),
+              .child(svg(W("x")).size(16)),
           ),
       )
       // A bar that always shows: a page taller than the window should look it.

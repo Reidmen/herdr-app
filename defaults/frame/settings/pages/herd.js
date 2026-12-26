@@ -193,7 +193,7 @@ export const herdPage = {
     const members = herdEnabled() ? this.herd?.members ?? [] : [];
     const shadow = m.shadows_network && members.find(member => member.name === m.shadows_network);
     const controls = h_flex().max_w_full().flex_wrap().gap(6).items_center();
-    if (busy) controls.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)).child(div().text_size(12).text_color(t.muted).child(busy === "update" ? "Updating…" : busy === "rename" ? "Renaming…" : "Removing…"));
+    if (busy) controls.child(svg("mods/workspace-chrome/spinner.svg").size(16).text_color(t.working).spin(900)).child(div().text_size(12).text_color(t.muted).child(busy === "update" ? "Updating…" : busy === "rename" ? "Renaming…" : "Removing…"));
     else {
       if (shadow) {
         if (!this.herdBusy) controls.child(this.button(t, `st-switch-${m.name}`, "Switch to herd", (_e, cx) => {
@@ -228,8 +228,8 @@ export const herdPage = {
             .child(this.pill(t, "SSH")))
           .child(div().text_size(12).line_height("17px").text_color(t.muted).child(`${m.target ?? ""}${shadow ? " · Also in your herd" : ""} · ${state} · ${m.version ? `hc ${m.version}` : "hc version unknown"}`)))
         .when(m.keeps_running_after_logout === false, el => el.child(div().id(`st-m-logout-${m.name}`)
-          .text_color(t.danger).cursor_pointer().tooltip("Agents stop when you disconnect. Click for the fix.")
-          .on_click(() => this.openMachineAdd("ssh")).child("⚠")))
+          .text_color(t.danger).cursor_pointer().accessibility_label("Agents stop when you disconnect").tooltip("Agents stop when you disconnect. Click for the fix.")
+          .on_click(() => this.openMachineAdd("ssh")).child(svg("mods/workspace-chrome/alert-triangle.svg").size(16))))
         .child(controls.flex_none())
         .child(div().w(7).h(7).flex_none().rounded(4).bg(color)));
     if (m.state === "needs_login") {
@@ -295,7 +295,7 @@ export const herdPage = {
       .cursor_pointer()
       .hover((s) => s.bg(t.controlHover))
       .child(div().text_size(13).text_color(t.foreground).child(label))
-      .child(svg("mods/workspace-chrome/chevron-down.svg").size(12).text_color(t.muted));
+      .child(svg("mods/workspace-chrome/chevron-down.svg").size(16).text_color(t.muted));
     trigger.on_click((_e, cx) => {
       this.picking = open ? null : "wsl";
       if (open) this.handle.focus();
@@ -336,7 +336,7 @@ export const herdPage = {
             .hover((s) => s.bg(t.rowHover))
             .on_click((_e, cx) => this.selectWsl(value, cx))
             .child(div().text_size(13).text_color(on ? t.foreground : t.muted).child(label))
-            .when(on, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(12).text_color(t.accent)));
+            .when(on, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(16).text_color(t.accent)));
         }),
       );
   },
@@ -452,7 +452,7 @@ export const herdPage = {
       .child(h_flex().flex_none().items_center().gap(8)
         .child(div().size(7).rounded_full().bg(member.blocked ? t.blocked : online ? t.ansi2 : t.dim))
         .child(div().text_size(11.5).text_color(t.dim).child(status))
-        .child(svg("mods/workspace-chrome/chevron-right.svg").size(14).text_color(t.dim)));
+        .child(svg("mods/workspace-chrome/chevron-right.svg").size(16).text_color(t.dim)));
   },
 
   deviceDetail(t, member) {
@@ -494,7 +494,7 @@ export const herdPage = {
             }))
             .child(div().size(16).flex_none().rounded(4).flex().justify_center().items_center()
               .bg(on ? t.accent : t.control).border_1().border_color(on ? t.accent : t.border)
-              .when(on, box => box.child(svg("mods/workspace-chrome/check.svg").size(11).text_color(t.accent_foreground))))
+              .when(on, box => box.child(svg("mods/workspace-chrome/check.svg").size(16).text_color(t.accent_foreground))))
             .child(machine.name);
         }))))
         .when(Boolean(error(scopeKey)), el => el.child(this.notice(t, error(scopeKey)))));
@@ -570,7 +570,7 @@ export const herdPage = {
       ];
       const needsFooter = !this.machineList || remote.length === 0 || this.machineError || this.machineNotice;
       const plainFooter = v_flex().w_full().min_h(52).px(16).py(12).gap(8).justify_center()
-        .when(this.machineList === null && !this.machineError, (el) => el.child(h_flex().gap(8).items_center().child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)).child(div().text_size(12).text_color(t.muted).child("Reading machines…"))))
+        .when(this.machineList === null && !this.machineError, (el) => el.child(h_flex().gap(8).items_center().child(svg("mods/workspace-chrome/spinner.svg").size(16).text_color(t.working).spin(900)).child(div().text_size(12).text_color(t.muted).child("Reading machines…"))))
         .when(this.machineList && remote.length === 0, (el) => el.child(div().text_size(12).text_color(t.muted).child("No other machines yet.")))
         .when(Boolean(this.machineError), (el) => el.child(div().text_size(12).text_color(t.danger).child(this.machineError)))
         .when(Boolean(this.machineNotice), (el) => el.child(div().text_size(12).text_color(t.ansi2).child(this.machineNotice)));
@@ -604,7 +604,7 @@ export const herdPage = {
       || Boolean(this.machineError)
       || Boolean(this.machineNotice);
     const footer = showFooter ? [v_flex().w_full().min_h(44).px(16).py(10).gap(6).justify_center()
-      .when(this.machineList === null && !this.machineError, (el) => el.child(h_flex().gap(8).items_center().child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)).child(div().text_size(12).text_color(t.muted).child("Reading machines…"))))
+      .when(this.machineList === null && !this.machineError, (el) => el.child(h_flex().gap(8).items_center().child(svg("mods/workspace-chrome/spinner.svg").size(16).text_color(t.working).spin(900)).child(div().text_size(12).text_color(t.muted).child("Reading machines…"))))
       .when(this.machineList && remote.length === 0, (el) => el.child(div().text_size(12).text_color(t.muted).child("No other machines yet.")))
       .when(Boolean(this.machineError), (el) => el.child(div().text_size(12).text_color(t.danger).child(this.machineError)))
       .when(Boolean(this.machineNotice), (el) => el.child(div().text_size(12).text_color(t.ansi2).child(this.machineNotice)))] : [];

@@ -730,7 +730,7 @@ fn herdr_tabs_keep_window_controls_and_the_active_tab_in_narrow_windows(cx: &mut
             for visible in ["tab-tab1", "tab-new", "win-min.svg", "win-restore.svg", "win-close.svg"] {
                 assert!(tree.contains(visible), "{platform}, {width}, {sidebar}: {tree}");
             }
-            assert_eq!(tree.contains("mods/files/file.svg"), panels, "{tree}");
+            assert_eq!(tree.contains("mods/workspace-chrome/files.svg"), panels, "{tree}");
             assert_eq!(tree.contains("mods/changes/changes.svg"), panels, "{tree}");
         }
     }
@@ -766,7 +766,7 @@ fn windows_tab_buttons_use_matching_vector_icons(cx: &mut TestAppContext) {
                 }
             } else {
                 assert!(!tree.contains("mods/tabs/win-"), "{tree}");
-                assert!(tree.contains("mods/pane/close.svg"), "{tree}");
+                assert!(tree.contains("mods/workspace-chrome/x.svg"), "{tree}");
             }
         }
     }
@@ -1268,7 +1268,7 @@ fn long_space_names_use_the_sidebar_width(cx: &mut TestAppContext) {
     let remote = lines.iter().position(|l| l.contains("text \"Remote\"")).unwrap();
     let empty = lines[remote + 1..].iter().find(|l| l.contains(".justify_end")).unwrap();
     assert!(empty.contains(".min_w[Number(0.0)]"), "an empty git tail must not take room from the name: {empty}");
-    let icon = lines.iter().find(|l| l.contains("branch.svg")).expect("the worktree space is nested");
+    let icon = lines.iter().find(|l| l.contains("git-branch.svg")).expect("the worktree space is nested");
     assert!(icon.contains(".flex_none"), "a worktree's icon keeps its size while the name gives way: {icon}");
 }
 

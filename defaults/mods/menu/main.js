@@ -80,9 +80,25 @@ function items(p, git) {
   }
 }
 
+// One drawing per action. A row without an entry here is a bug: add its icon.
+const ICONS = {
+  "pane.rename": "pencil", "tab.rename": "pencil", "space.rename": "pencil",
+  "pane.split:right": "mods/pane/split-right.svg", "pane.split:down": "mods/pane/split-down.svg",
+  "pane.zoom": "mods/pane/zoom.svg",
+  "terminal.right_click:program": "mouse", "terminal.right_click:menu": "mouse",
+  "terminal.park": "corner-up-left",
+  "pane.close": "x", "tab.close": "x",
+  // Ending a space ends what runs in it, so it isn't the x that closes a menu.
+  "space.close": "trash",
+  "tab.new": "plus", "space.new": "plus",
+  "worktree:new": "git-branch-plus", "worktree:open": "folder-git-2", "worktree:remove": "trash",
+  "app.help": "keyboard", "app.theme": "palette",
+};
+
 function menuIcon(command, args) {
-  const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : "terminal";
-  return `mods/workspace-chrome/${name}.svg`;
+  const variant = args?.direction ?? args?.to ?? args?.action;
+  const name = ICONS[`${command}:${variant}`] ?? ICONS[command];
+  return name.includes("/") ? name : `mods/workspace-chrome/${name}.svg`;
 }
 
 function formatShortcut(keys, mac) {
@@ -199,7 +215,7 @@ export default class Menu extends View {
             .when(i === this.at, (el) => el.bg(t.selected))
             .hover((s) => s.bg(t.hover))
             .on_click((_e, cx) => this.choose(i, cx))
-            .child(svg(menuIcon(it[1], it[2])).size(14).flex_none().text_color(t.muted))
+            .child(svg(menuIcon(it[1], it[2])).size(16).flex_none().text_color(t.muted))
             .child(div().flex_1().child(it[0]))
             .child(div().text_size(11).text_color(t.dim).child(shortcut(it[1], it[2])))),
         ),

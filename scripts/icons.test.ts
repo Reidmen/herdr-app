@@ -1,0 +1,352 @@
+// The icon rules of the shipped mods: one drawing per meaning (notes/icons.json),
+// a name and a tooltip on every control without words, three sizes, and menu
+// rows that start with the icon of their action.
+import { test, expect } from "bun:test";
+import { readdirSync, readFileSync, existsSync } from "node:fs";
+import { join } from "node:path";
+import ts from "typescript";
+
+const root = join(import.meta.dir, "..");
+const read = (path: string) => readFileSync(join(root, path), "utf8");
+type Entry = { id: string; file: string | null; answers_kind: string; guess_alone: boolean };
+const map: Entry[] = JSON.parse(read("notes/icons.json"));
+const byFile = Map.groupBy(map.filter((e) => e.file), (e) => e.file!);
+const byId = new Map(map.map((e) => [e.id, e]));
+
+// Meanings the guide's map draws with one drawing on purpose.
+const SHARED = [
+  ["machines", "server"],
+  ["pane", "split-right"],
+  ["shell", "ask-run"],
+  ["file", "ask-read"],
+  ["reconnecting", "retry"],
+  ["allow", "selected"],
+  ["decline", "close", "dismiss"],
+  ["rename", "ask-edit"],
+];
+// Pictures that are not icons: tab feet and a layout's preview picture.
+const SHAPES = ["defaults/mods/sheet-tabs/foot-left.svg", "defaults/mods/sheet-tabs/foot-right.svg", "defaults/mods/sheet-tabs/preview.svg"];
+// Windows 98 is a theme with its own complete pixel set.
+const OWN_SET = "defaults/mods/win98";
+
+function walk(dir: string, suffix: string): string[] {
+  return readdirSync(join(root, dir), { withFileTypes: true }).flatMap((e) => {
+    const path = `${dir}/${e.name}`;
+    if (path === OWN_SET) return [];
+    return e.isDirectory() ? walk(path, suffix) : path.endsWith(suffix) ? [path] : [];
+  });
+}
+const svgs = [...walk("defaults/mods", ".svg"), ...walk("defaults/frame", ".svg")];
+const sources = [...walk("defaults/mods", ".js"), ...walk("defaults/frame", ".js")]
+  .filter((p) => !p.endsWith("release-notes.js"))
+  .map((path) => ({ path, file: ts.createSourceFile(path, read(path), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS) }));
+
+function visit(node: ts.Node, fn: (n: ts.Node) => void) {
+  fn(node);
+  node.forEachChild((c) => visit(c, fn));
+}
+
+test("every shipped drawing has a meaning, and every meaning's file exists", () => {
+  expect(svgs.filter((p) => !byFile.has(p) && !SHAPES.includes(p))).toEqual([]);
+  expect([...byFile.keys()].filter((p) => !existsSync(join(root, p)))).toEqual([]);
+  for (const e of map) expect(["who", "happening", "needs_me", "can_do", "did"], e.id).toContain(e.answers_kind);
+});
+
+test("one meaning has one file, and one file has one meaning", () => {
+  expect(new Set(map.map((e) => e.id)).size).toBe(map.length);
+  const shared = [...byFile.values()].filter((v) => v.length > 1).map((v) => v.map((e) => e.id).sort());
+  const key = (groups: string[][]) => groups.map((g) => [...g].sort().join("+")).sort();
+  expect(key(shared)).toEqual(key(SHARED));
+  // Two files with the same shapes are a second drawing of one thing.
+  const shape = (p: string) => read(p).replace(/<!--[\s\S]*?-->/g, "").replace(/^[\s\S]*?<svg[^>]*>/, "").replace(/<\/svg>[\s\S]*$/, "").replace(/\s+/g, "");
+  // The map's "run" and "shell" keep the program table's file; nothing else may repeat.
+  const same = Map.groupBy([...byFile.keys()], shape);
+  expect([...same.values()].filter((v) => v.length > 1)).toEqual([]);
+});
+
+test("every state reads by its shape alone", () => {
+  const states = ["permission", "question", "sign-in", "needs-you", "working", "done", "error", "idle", "offline", "reconnecting"];
+  const files = states.map((id) => byId.get(id)!.file!);
+  expect(new Set(files).size).toBe(states.length);
+  // The asking states, done and error are filled glyphs; quiet ones are outlines.
+  for (const id of states.slice(0, 4).concat("done", "error")) expect(read(byId.get(id)!.file!), id).toContain('fill="currentColor"');
+});
+
+test("every icon path written in a mod is in the map", () => {
+  const bad: string[] = [];
+  const need = (path: string, at: string) => { if (!byFile.has(path) && !SHAPES.includes(path)) bad.push(`${at}: ${path}`); };
+  const named = (name: string, at: string) => need(`defaults/mods/workspace-chrome/${name}.svg`, at);
+  for (const { path, file } of sources) {
+    visit(file, (n) => {
+      if (ts.isStringLiteralLike(n) && n.text.endsWith(".svg") && /^(mods|frame|icons)\//.test(n.text)) need(`defaults/${n.text}`, path);
+      // Helpers that take a bare name: icon("x"), I("x"), W("x"), iconBox(t, "x"), { icon: "x" }.
+      if (ts.isCallExpression(n)) {
+        const callee = n.expression.getText();
+        const arg = callee === "this.iconBox" ? n.arguments[1] : ["icon", "I", "W", "this.feature"].includes(callee) ? n.arguments[callee === "this.feature" ? 1 : 0] : null;
+        if (arg) for (const s of literals(arg)) if (!["agent", "changes"].includes(s)) named(s, path);
+      }
+      if (ts.isPropertyAssignment(n) && n.name.getText() === "icon" && ts.isStringLiteralLike(n.initializer) && !/[/.]/.test(n.initializer.text) && n.initializer.text !== "changes") named(n.initializer.text, path);
+    });
+  }
+  expect(bad).toEqual([]);
+});
+
+// The words a name can be: "x", a ? "server" : "monitor".
+function literals(node: ts.Expression): string[] {
+  if (ts.isStringLiteralLike(node)) return [node.text];
+  if (ts.isConditionalExpression(node)) return [...literals(node.whenTrue), ...literals(node.whenFalse)];
+  return [];
+}
+
+// ---- builder chains: h_flex().id(..).on_click(..).child(..)
+
+type Link = { name: string; args: readonly ts.Expression[] };
+function chain(node: ts.Expression): { head: string; links: Link[] } {
+  const links: Link[] = [];
+  while (ts.isCallExpression(node)) {
+    const callee = node.expression;
+    if (ts.isPropertyAccessExpression(callee) && ts.isCallExpression(callee.expression)) {
+      links.unshift({ name: callee.name.text, args: node.arguments });
+      node = callee.expression;
+      continue;
+    }
+    // Button.new(..) is a root like div(); own(div()) wraps one.
+    if (callee.getText() === "own" && node.arguments[0]) return { head: chain(node.arguments[0]).head, links };
+    return { head: callee.getText(), links };
+  }
+  return { head: node.getText(), links };
+}
+
+const ICON_HEADS = new Set(["svg", "image", "icon", "appIcon"]);
+const BOXES = new Set(["div", "h_flex", "v_flex"]);
+type Part = { kind: "icon" | "text" | "shape"; conditional: boolean };
+
+function classify(node: ts.Expression, conditional: boolean): Part[] {
+  const one = (kind: Part["kind"]) => [{ kind, conditional }];
+  if (ts.isStringLiteralLike(node) || ts.isTemplateExpression(node)) {
+    const text = ts.isTemplateExpression(node) ? node.getText().slice(1, -1) : node.text;
+    return text === "" ? [] : one(/[\p{L}\p{N}]/u.test(text) ? "text" : "icon");
+  }
+  if (ts.isConditionalExpression(node)) return [...classify(node.whenTrue, conditional), ...classify(node.whenFalse, conditional)];
+  if (ts.isIdentifier(node)) return one(["icon", "pic", "glyph"].includes(node.text) ? "icon" : "text");
+  if (!ts.isCallExpression(node)) return one("text");
+  const { head, links } = chain(node);
+  if (ICON_HEADS.has(head)) return one("icon");
+  if (!BOXES.has(head)) return one("text");
+  const inner = children(links, conditional);
+  return inner.length ? inner : one("shape");
+}
+
+function children(links: Link[], conditional: boolean): Part[] {
+  return links.flatMap(({ name, args }) => {
+    if (name === "child") return classify(args[0], conditional);
+    if (name === "children") return [{ kind: "text" as const, conditional }];
+    if (name !== "when" || !args[1] || !ts.isArrowFunction(args[1]) || !ts.isCallExpression(args[1].body)) return [];
+    return children(chain(args[1].body).links, true);
+  });
+}
+
+// Every clickable element written as one chain, with what it shows.
+function controls() {
+  const found: { path: string; line: number; node: ts.CallExpression; links: Link[]; parts: Part[] }[] = [];
+  for (const { path, file } of sources) {
+    visit(file, (n) => {
+      if (!ts.isCallExpression(n)) return;
+      // Only the outermost call of a chain.
+      const p = n.parent;
+      if (ts.isPropertyAccessExpression(p) && ts.isCallExpression(p.parent)) return;
+      const { head, links } = chain(n);
+      if (![...BOXES, "Button.new"].includes(head) || !links.some((l) => l.name === "on_click")) return;
+      found.push({ path, line: file.getLineAndCharacterOfPosition(n.getStart()).line + 1, node: n, links, parts: children(links, false) });
+    });
+  }
+  return found;
+}
+
+// No word that is always there, and a picture or glyph that can stand alone.
+const wordless = (c: { parts: Part[] }) => c.parts.some((p) => p.kind === "icon") && !c.parts.some((p) => p.kind === "text" && !p.conditional);
+
+function names(links: Link[]): Set<string> {
+  return new Set(links.flatMap(({ name, args }) =>
+    name === "when" && args[1] && ts.isArrowFunction(args[1]) && ts.isCallExpression(args[1].body) ? [...names(chain(args[1].body).links)] : [name]));
+}
+
+test("every control without words has a name and a tooltip", () => {
+  const all = controls().filter(wordless);
+  // The check must be looking at something.
+  expect(all.length).toBeGreaterThan(25);
+  const missing = all.flatMap((c) => {
+    const has = names(c.links);
+    // A name may also be chained onto a helper's result, so look at the whole helper call.
+    const lack = ["accessibility_label", "tooltip"].filter((n) => !has.has(n));
+    return lack.length ? [`${c.path}:${c.line} lacks ${lack.join(", ")}`] : [];
+  });
+  expect(missing).toEqual([]);
+});
+
+// A helper such as button(id, svg(..), ..) draws what the caller passes, so its
+// callers must hand over the name too.
+test("helpers that draw a caller's icon take its name", () => {
+  const helpers: [string, string, number][] = [
+    ["defaults/mods/sheet-pane/main.js", "this.button", 6],
+    ["defaults/mods/pane/main.js", "this.button", 6],
+    ["defaults/mods/terminals-pane/main.js", "this.button", 5],
+    ["defaults/mods/terminals-bar/main.js", "iconButton", 4],
+    ["defaults/mods/terminals-bar/main.js", "windowButton", 4],
+    ["defaults/mods/tabs/main.js", "iconButton", 4],
+    ["defaults/mods/workspace-chrome/main.js", "this.button", 4],
+  ];
+  for (const [path, callee, arity] of helpers) {
+    let calls = 0;
+    visit(sources.find((s) => s.path === path)!.file, (n) => {
+      if (!ts.isCallExpression(n) || n.expression.getText() !== callee) return;
+      calls++;
+      expect(n.arguments.length, `${path}: ${n.getText().slice(0, 80)}`).toBe(arity);
+    });
+    expect(calls, `${path} ${callee}`).toBeGreaterThan(0);
+  }
+});
+
+// A "+" or "✕" set in type is an icon too: it comes from the set instead.
+test("no helper is handed a text glyph in place of an icon", () => {
+  const found: string[] = [];
+  for (const { path, file } of sources) {
+    visit(file, (n) => {
+      if (!ts.isCallExpression(n) || ["child", "key"].includes(ts.isPropertyAccessExpression(n.expression) ? n.expression.name.text : "")) return;
+      for (const a of n.arguments) if (ts.isStringLiteralLike(a) && /^[+\u2212\u2715\u00d7\u2190\u00bb\u26a0]$/.test(a.text)) found.push(`${path}: ${n.getText().slice(0, 60)}`);
+    });
+  }
+  // The default tabs draw Linux's minimize and maximize as type, as they always have.
+  expect(found.filter((f) => !f.startsWith('defaults/mods/tabs/main.js: caption('))).toEqual([]);
+});
+
+// Icons a new person does not guess, still standing alone. Each keeps its name in
+// a tooltip; the pane header ones move behind More with the one-button change.
+const ALONE_FOR_NOW = new Set(["machines", "server", "split-right", "split-down", "zoom", "pane"]);
+
+test("an icon nobody guesses does not stand alone", () => {
+  const bad = new Set<string>();
+  for (const c of controls().filter(wordless)) {
+    // A word shown beside it in the wide layout counts: only the narrow one hides it.
+    if (c.parts.some((p) => p.kind === "text")) continue;
+    visit(c.node, (n) => {
+      if (!ts.isStringLiteralLike(n) || !n.text.endsWith(".svg")) return;
+      for (const e of byFile.get(`defaults/${n.text}`) ?? []) if (e.guess_alone && !ALONE_FOR_NOW.has(e.id)) bad.add(`${c.path}:${c.line} ${e.id}`);
+    });
+  }
+  expect([...bad]).toEqual([]);
+});
+
+// ---- sizes
+
+test("icons are 16, 20 or 24", () => {
+  const sizes = new Set(["16", "20", "24"]);
+  const bad: string[] = [];
+  for (const { path, file } of sources) {
+    visit(file, (n) => {
+      if (!ts.isCallExpression(n) || !ts.isPropertyAccessExpression(n.expression)) return;
+      if (!["size", "w", "h"].includes(n.expression.name.text)) return;
+      const { head } = chain(n);
+      if (!ICON_HEADS.has(head) || n.getText().includes("herdr.png") || n.getText().includes("foot-")) return;
+      // Screenshots and layout previews are pictures, not icons.
+      if (head === "image" && /^image\((path|preview)\)/.test(n.getText())) return;
+      const value = n.arguments[0].getText();
+      const numbers = value.match(/\d+/g) ?? [];
+      if (numbers.some((v) => !sizes.has(v))) bad.push(`${path}: ${n.getText().slice(-60)}`);
+    });
+    visit(file, (n) => {
+      if (!ts.isCallExpression(n)) return;
+      const callee = n.expression.getText();
+      if (callee !== "icon" && callee !== "appIcon") return;
+      const size = n.arguments[1];
+      if (size && ts.isNumericLiteral(size) && !sizes.has(size.text)) bad.push(`${path}: ${n.getText()}`);
+    });
+  }
+  expect(bad).toEqual([]);
+});
+
+// ---- menus: render them and read the rows
+
+type El = { tag: string; args: unknown[]; calls: [string, unknown[]][] };
+function el(tag: string, ...args: unknown[]): any {
+  const node: El = { tag, args, calls: [] };
+  const proxy: any = new Proxy(node, {
+    get(target, key: string) {
+      if (key in target) return (target as any)[key];
+      return (...a: unknown[]) => {
+        if (key === "when") { if (a[0]) (a[1] as (e: unknown) => void)(proxy); }
+        else target.calls.push([key, a]);
+        return proxy;
+      };
+    },
+  });
+  return proxy;
+}
+const kids = (n: any): any[] => n.calls.flatMap(([k, a]: [string, any[]]) => (k === "child" ? [a[0]] : k === "children" ? a[0] : []));
+const all = (n: any): any[] => (n && typeof n === "object" ? [n, ...kids(n).flatMap(all)] : []);
+const rows = (tree: any, id: RegExp) => all(tree).filter((n) => n.calls.some(([k, a]: [string, any[]]) => k === "id" && id.test(a[0])));
+const lead = (row: any) => kids(row)[0];
+
+function load(path: string, names: Record<string, unknown>, result: string) {
+  const source = read(path).replace(/^import [\s\S]*?;\n/gm, "").replace(/^export default /gm, "").replace(/^export /gm, "");
+  const globals = { View: class {}, div: () => el("div"), h_flex: () => el("h_flex"), v_flex: () => el("v_flex"), svg: (p: string) => el("svg", p), image: (p: string) => el("image", p), ...names };
+  return new Function(...Object.keys(globals), `${source}\nreturn ${result};`)(...Object.values(globals));
+}
+const icon = (id: string) => byId.get(id)!.file!.replace("defaults/", "");
+
+test("each context menu row starts with the icon of its action", () => {
+  let target: any;
+  const herd = {
+    theme: () => ({}), keys: () => [], window: () => ({}), props: () => target,
+    terminals: () => [{ address: "t1", labels: {} }, { address: "t2", parent: "t1", labels: {} }],
+    panes: () => [{ pane: "p1" }],
+  };
+  const Menu = load("defaults/mods/menu/main.js", herd, "Menu");
+  const draw = (props: unknown, git: string | null = null) => {
+    target = props;
+    const menu = Object.assign(new Menu(), { at: 0, git });
+    return rows(menu.render({}), /^mi-/).map((row) => [kids(row)[1].calls.find(([k]: [string]) => k === "child")[1][0], lead(row).args[0]]);
+  };
+  expect(draw({ tab: "pane", target: { pane: "p1", terminal: "t2" } })).toEqual([
+    ["Rename", icon("rename")],
+    ["Split right", icon("split-right")],
+    ["Split down", icon("split-down")],
+    ["Zoom", icon("zoom")],
+    ["Send right-clicks to pane", icon("right-click")],
+    ["Send back to t1", icon("send-back")],
+    ["Close pane", icon("close")],
+  ]);
+  expect(draw({ tab: "tab", target: {} })).toEqual([["Rename", icon("rename")], ["New tab", icon("new")], ["Close", icon("close")]]);
+  // Ending a space is not drawn like closing a menu.
+  expect(draw({ tab: "space", target: {} }, "linked")).toEqual([
+    ["Rename", icon("rename")],
+    ["New worktree", icon("new-worktree")],
+    ["Open worktree", icon("worktree")],
+    ["Remove worktree", icon("end-close")],
+    ["Close", icon("end-close")],
+  ]);
+  expect(draw({ tab: "global" })).toEqual([
+    ["New space", icon("new")],
+    ["Keybinds", icon("keybar")],
+    ...["graphite", "ink", "moss", "atom one dark"].map((name) => [`Theme: ${name}`, icon("look")]),
+  ]);
+});
+
+test("each sidebar menu row starts with the icon of its action", () => {
+  const SidebarMenu = load("defaults/mods/sheet-side/menus.js", {
+    keys: () => [], window: () => ({}), props: () => ({}), shared: () => null, spaces: () => [{ id: "s1", active: true }], panes: () => [],
+  }, "SidebarMenu");
+  const space = Object.assign(Object.create(SidebarMenu.prototype), { options: { space: "s1" }, git: "linked" });
+  expect(space.spaceItems().map((i: any) => [i.label, i.icon])).toEqual([
+    ["Rename", "pencil"], ["New worktree", "git-branch-plus"], ["Open worktree", "folder-git-2"], ["Remove worktree", "trash"], ["Color", "palette"], ["Close", "trash"],
+  ]);
+});
+
+test("each New menu row starts with an icon from the map", () => {
+  const New = load("defaults/mods/new-menu/main.js", {
+    theme: () => ({}), keys: () => [], window: () => ({}), shared: () => null, spaces: () => [{ id: "s1", active: true }], panes: () => [], props: () => ({}),
+  }, "NewMenu");
+  const menu = Object.assign(new New(), { agents: [] });
+  const found = rows(menu.render(), /^(terminal|space|worktree|worktree-open)$/).map((row) => [lead(row).tag, lead(row).args[0]]);
+  expect(found).toEqual([["svg", icon("shell")], ["svg", icon("new")], ["svg", icon("new-worktree")], ["svg", icon("worktree")]]);
+});

@@ -15,8 +15,8 @@ const sections = () => [
   ...(window()?.platform === "macos" ? [{ id: "keyboard", title: "Keyboard", icon: "keyboard" }] : []),
   { id: "machines", title: herdEnabled() ? "Your herd" : "Machines", icon: "server" },
   { id: "alerts", title: "Alerts", icon: "bell" },
-  { id: "updates", title: "Updates", icon: "refresh" },
-  { id: "privacy", title: "Privacy", icon: "shield" },
+  { id: "updates", title: "Updates", icon: "refresh-cw" },
+  { id: "privacy", title: "Privacy", icon: "lock" },
 ];
 
 export default class Settings extends View {
@@ -109,7 +109,7 @@ export default class Settings extends View {
           .hover(s => s.bg(t.controlHover).text_color(t.foreground))
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .on_click((_e, cx) => this.popPage(cx))
-          .child(svg("mods/workspace-chrome/chevron-left.svg").size(13))
+          .child(svg("mods/workspace-chrome/chevron-left.svg").size(16))
           .child("Your herd"))
         .child(div().text_size(12.5).text_color(t.dim).child("/")))
       .child(div().flex_1().min_w(0).truncate().text_size(detail ? 15 : 17)
@@ -120,7 +120,7 @@ export default class Settings extends View {
         .role("button").accessibility_label("Close Settings").tooltip("Close Settings")
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click(() => this.closeWindow())
-        .child(svg("mods/workspace-chrome/x.svg").size(14)));
+        .child(svg("mods/workspace-chrome/x.svg").size(16)));
   }
 
   navigation(t, compact) {
@@ -145,7 +145,7 @@ export default class Settings extends View {
             .when(!selected, el => el.hover(s => s.bg(t.navHover).text_color(t.foreground)))
             .text_color(selected ? t.foreground : t.muted)
             .on_click((_e, cx) => this.selectSection(id, cx))
-            .child(svg("frame/settings/" + icon + ".svg").size(14).flex_none().text_color(selected ? t.foreground : t.dim))
+            .child(svg(`mods/workspace-chrome/${icon}.svg`).size(16).flex_none().text_color(selected ? t.foreground : t.dim))
             .child(div().flex_1().min_w(0).truncate().text_size(13).child(title))
             .when(id === "updates" && waiting, el => el.child(div().w(7).h(7).flex_none().rounded_full().bg(t.accent)));
         }))
@@ -155,7 +155,7 @@ export default class Settings extends View {
             .text_size(12).text_color(t.dim).cursor_pointer().role("button")
             .hover(s => s.bg(t.navHover).text_color(t.foreground))
             .on_click(() => run("app.feedback"))
-            .child(svg("frame/welcome/messages.svg").size(13))
+            .child(svg("mods/workspace-chrome/messages-square.svg").size(16))
             .child("Send feedback")))));
   }
 

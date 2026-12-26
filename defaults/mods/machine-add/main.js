@@ -351,9 +351,9 @@ export default class MachineAdd extends View {
     const done = this.isAdded(target);
     const machine = this.added.find(m => m.target === target || m.name === target || m.host === target);
     const right = done
-      ? h_flex().gap(5).items_center().text_size(12).text_color(t.ansi2).child(svg(I("circle-check")).size(13)).child("Added")
+      ? h_flex().gap(5).items_center().text_size(12).text_color(t.ansi2).child(svg(I("circle-check-filled")).size(16)).child("Added")
       : st === "adding"
-        ? h_flex().gap(6).items_center().text_size(12).text_color(t.muted).child(svg(I("spinner")).size(12).text_color(t.working).spin(900)).child("Connecting")
+        ? h_flex().gap(6).items_center().text_size(12).text_color(t.muted).child(svg(I("spinner")).size(16).text_color(t.working).spin(900)).child("Connecting")
         : div()
               .id(`ma-add-${target}`)
               .px(10)
@@ -382,7 +382,7 @@ export default class MachineAdd extends View {
           .items_center()
           .rounded(8)
           .when(idle, (el) => el.cursor_pointer().hover(s => s.bg(t.controlHover)).on_click((_e, cx) => this.add(target, cx)))
-          .child(svg(I("server")).size(15).text_color(t.muted))
+          .child(svg(I("server")).size(16).text_color(t.muted))
           .child(div().flex_none().text_size(13).text_color(t.foreground).child(label))
           .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.dim).child(sub ?? ""))
           .child(right),
@@ -466,9 +466,9 @@ export default class MachineAdd extends View {
         .when(this.fromSettings, el => el.child(div().text_size(13).text_color(t.dim).child("/")))
         .child(div().flex_1().min_w(0).truncate().text_size(this.fromSettings ? 16 : 20).font_semibold().child(title))
         .child(div().id("ma-esc").size(28).min_w(28).rounded(7).flex().items_center().justify_center().text_color(t.dim)
-          .cursor_pointer().role("button").accessibility_label("Close Add a machine")
+          .cursor_pointer().role("button").accessibility_label("Close Add a machine").tooltip("Close Add a machine")
           .hover(s => s.bg(t.controlHover).text_color(t.foreground)).on_click((_e, cx) => this.dismiss(cx))
-          .child(svg(I("x")).size(15))))
+          .child(svg(I("x")).size(16))))
       .when(this.dismissing, el => el.child(div().text_size(12).text_color(t.muted).child("Closing…")))
       .when(!this.dismissing, el => el.when(this.herdOn, row => row.child(this.tabs(t)))
         .child(this.tab === "ssh" ? this.ssh(t) : this.herd.render(t)));

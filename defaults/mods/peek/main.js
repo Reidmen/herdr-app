@@ -68,7 +68,7 @@ export default class Peek extends View {
     const { terminal, overlay } = props() ?? {};
     const k = this.term();
     const st = this.status();
-    const pic = icon(k?.program, 14, t.foreground);
+    const pic = icon(k?.program, 16, t.foreground);
     const parent = k?.parent ? terminals().find((p) => p.address === k.parent) : null;
     const home = panes().some((p) => p.terminal === terminal);
     const space = home ? null : this.keepSpace(terminal, k?.parent);
@@ -97,6 +97,7 @@ export default class Peek extends View {
           }),
         ),
       )
-      .child(this.button(t, "close", "✕", () => closeOverlay(overlay)));
+      .child(this.button(t, "close", svg("mods/workspace-chrome/x.svg").size(16), () => closeOverlay(overlay))
+        .accessibility_label("Close").tooltip("Close"));
   }
 }
