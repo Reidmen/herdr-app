@@ -4,6 +4,7 @@
 import { test, expect } from "bun:test";
 import { readdirSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
+import { loadMod } from "./mods.ts";
 import ts from "typescript";
 
 const root = join(import.meta.dir, "..");
@@ -448,7 +449,7 @@ test("an icon nobody guesses does not stand alone", () => {
   }
   // The sidebar's round buttons take a bare name.
   visit(sources.find((s) => s.path === "defaults/mods/sheet-side/main.js")!.file, (n) => {
-    if (!ts.isCallExpression(n) || n.expression.getText() !== "this.button") return;
+    if (!ts.isCallExpression(n) || !["this.button", "this.round"].includes(n.expression.getText())) return;
     for (const s of literals(n.arguments[2])) check("sheet-side/main.js", `defaults/mods/workspace-chrome/${s}.svg`);
   });
   expect([...bad]).toEqual([]);
@@ -465,10 +466,10 @@ test("a pane header has one More button that opens the pane menu", () => {
     let opened: any;
     const View = load(`defaults/mods/${mod}/main.js`, {
       theme: () => ({}), layoutOptions: () => ({}), layout: () => ({ terminal_menu: "my-menu" }), openOverlay: (spec: unknown) => (opened = spec),
-      panes: () => [], props: () => ({}), run: () => {}, home: () => "", Button: {}, pill: () => null, note: () => null, tick: () => {}, watch: () => null,
+      panes: () => [], props: () => ({}), run: () => {}, home: () => "", pill: () => null, note: () => null, tick: () => {}, watch: () => null,
     }, mod === "terminals-pane" ? "TerminalsPane" : "Pane");
     const more: any = new View().more({}, { pane: "p1", terminal: "t1" }, "Codex");
-    const call = (name: string) => more.calls.find(([k]: [string]) => k === name)?.[1];
+    const call = (name: string) => more.calls.findLast(([k]: [string]) => k === name)?.[1];
     expect([call("accessibility_label")[0], call("tooltip")[0]], mod).toEqual(["More actions for Codex", "More"]);
     expect(kids(more)[0].args[0], mod).toBe(icon("more"));
     call("on_click")[0]({}, { stop_propagation() {} });
@@ -550,9 +551,8 @@ const rows = (tree: any, id: RegExp) => all(tree).filter((n) => n.calls.some(([k
 const lead = (row: any) => kids(row)[0];
 
 function load(path: string, names: Record<string, unknown>, result: string) {
-  const source = read(path).replace(/^import [\s\S]*?;\n/gm, "").replace(/^export default /gm, "").replace(/^export /gm, "");
-  const globals = { View: class {}, div: () => el("div"), h_flex: () => el("h_flex"), v_flex: () => el("v_flex"), svg: (p: string) => el("svg", p), image: (p: string) => el("image", p), ...names };
-  return new Function(...Object.keys(globals), `${source}\nreturn ${result};`)(...Object.values(globals));
+  const globals = { settings: () => ({}), Button: { new: (id: string) => el("button").id(id) }, View: class {}, div: () => el("div"), h_flex: () => el("h_flex"), v_flex: () => el("v_flex"), svg: (p: string) => el("svg", p), image: (p: string) => el("image", p), ...names };
+  return loadMod(path, result, globals);
 }
 const icon = (id: string) => byId.get(id)!.file!.replace("defaults/", "");
 
@@ -566,11 +566,11 @@ test("each context menu row starts with the icon of its action", () => {
   const Menu = load("defaults/mods/menu/main.js", herd, "Menu");
   const draw = (props: unknown, git: string | null = null) => {
     target = props;
-    const menu = Object.assign(new Menu(), { at: 0, git });
-    return rows(menu.render({}), /^mi-/).map((row) => [kids(row)[1].calls.find(([k]: [string]) => k === "child")[1][0], lead(row).args[0]]);
+    const menu = Object.assign(new Menu(), { keys: { on: () => false }, git });
+    return rows(menu.render({}), /^menu-item-/).map((row) => [kids(row)[1].calls.find(([k]: [string]) => k === "child")[1][0], kids(lead(row))[0].args[0]]);
   };
   expect(draw({ tab: "pane", target: { pane: "p1", terminal: "t2" } })).toEqual([
-    ["Rename", icon("rename")],
+    ["Rename pane", icon("rename")],
     ["Split right", icon("split-right")],
     ["Split down", icon("split-down")],
     ["Zoom", icon("zoom")],
@@ -640,7 +640,7 @@ test("each New menu row starts with an icon from the map", () => {
   const New = load("defaults/mods/new-menu/main.js", {
     theme: () => ({}), keys: () => [], window: () => ({}), shared: () => null, spaces: () => [{ id: "s1", active: true }], panes: () => [], props: () => ({}), home: () => "",
   }, "NewMenu");
-  const menu = Object.assign(new New(), { agents: [] });
-  const found = rows(menu.render(), /^(terminal|space|worktree|worktree-open)$/).map((row) => [lead(row).tag, lead(row).args[0]]);
-  expect(found).toEqual([["svg", icon("shell")], ["svg", icon("space")], ["svg", icon("new-worktree")], ["svg", icon("worktree")]]);
+  const menu = Object.assign(new New(), { agents: [], keys: { on: () => false } });
+  const found = rows(menu.render(), /^menu-item-(terminal|tab|space|worktree|worktree-open)$/).map((row) => [kids(lead(row))[0].tag, kids(lead(row))[0].args[0]]);
+  expect(found).toEqual([["svg", icon("shell")], ["svg", icon("tab")], ["svg", icon("space")], ["svg", icon("new-worktree")], ["svg", icon("worktree")]]);
 });

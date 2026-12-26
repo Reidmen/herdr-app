@@ -3,6 +3,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { loadMod } from "./mods.ts";
 
 const root = join(import.meta.dir, "..");
 const read = (path: string) => readFileSync(join(root, path), "utf8");
@@ -78,9 +79,8 @@ function world(report: { state: string; kind?: string }) {
 }
 
 const strip = (path: string) => read(path).replace(/^import [\s\S]*?;\n/gm, "").replace(/^export default /gm, "").replace(/^export /gm, "");
-function load(mod: string, file: string, names: Record<string, unknown>, result: string, extra: string[] = []) {
-  const source = [`defaults/mods/${mod}/reason.js`, ...extra, `defaults/mods/${mod}/${file}`].map(strip).join("\n");
-  return new Function(...Object.keys(names), `${source}\nreturn ${result};`)(...Object.values(names));
+function load(mod: string, file: string, names: Record<string, unknown>, result: string) {
+  return loadMod(`defaults/mods/${mod}/${file}`, result, { settings: () => ({ zoom: 1 }), ...names });
 }
 
 // name -> what the surface draws for the world
@@ -140,7 +140,7 @@ test("Herdr 98 names a failure as one, in words and in its badge", () => {
 });
 
 test("the picker's Needs you filter holds requests only; a failed agent leads All under Error", () => {
-  const listRows = load("picker", "list.js", {}, "listRows", ["defaults/mods/picker/name.js"]);
+  const listRows = load("picker", "list.js", {}, "listRows");
   const draw = (state: string, filter: string) => {
     const w = world({ state });
     return listRows({ spaces: [w.space], panes: w.globals.panes(), agents: w.globals.agents(), terminals: w.globals.terminals(), slots: [], links: null, filter, now: Date.now() })
@@ -160,7 +160,7 @@ test("the close question names why a machine is away, as its row does", () => {
       shared: (key: string) => (key === "machines.link" ? { vps: link } : null), pill: () => el("pill"), theme: () => ({}),
       props: () => ({ title: "Close this tab?", command: { name: "tab.close" }, ends: [{ terminal: "vps/t1", name: "Codex", state: "working" }, { terminal: "vps/t2", name: "zsh", state: null }] }),
     };
-    const Confirm = load("confirm", "main.js", names, "Confirm", ["defaults/mods/confirm/motion.js"]);
+    const Confirm = load("confirm", "main.js", names, "Confirm");
     expect(said(new Confirm().render({})), link).toContain(word);
   }
 });

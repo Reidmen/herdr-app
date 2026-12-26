@@ -1,5 +1,6 @@
 import { afterAll, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { loadMod } from "./mods.ts";
 
 // Exercise the shipped tab bars without a window or a core.
 type Handler = (event: unknown) => void;
@@ -116,7 +117,6 @@ const label = new Function("View", `${source.replace(/^import .*;\n/gm, "").repl
 const claude = { program: { name: "Claude Code", key: "claude", agent: true }, title: "my-task" };
 
 test("opening an agent from the + menu leaves the tab label free to follow the shell and the next agent", async () => {
-  const menuSource = await readFile(new URL("../defaults/mods/new-menu/main.js", import.meta.url), "utf8");
   const launches: { name?: string; space: string; argv: string[] }[] = [];
   const globals = {
     ...values, v_flex: element, home: () => "/home/test", keys: () => [], props: () => ({}), closeOverlay() {},
@@ -125,12 +125,13 @@ test("opening an agent from the + menu leaves the tab label free to follow the s
       launches.push(args);
     },
   };
-  const Menu = new Function(...Object.keys(globals), menuSource.replace(/^import .*;\n/gm, "").replace("export default class NewMenu", "return class NewMenu"))(...Object.values(globals));
+  const Menu = loadMod("defaults/mods/new-menu/main.js", "NewMenu", globals);
   const menu = new Menu();
+  menu.keys = { on: () => false, press() {} };
   menu.agents = [{ ...claude.program, run: ["claude"], installed: true }];
   const root: Element = menu.render();
-  (root.findById("claude")!.calls.on_click[0] as () => void)();
-  (root.calls.on_key_down[0] as Handler)({ key: "1", modifiers: {} });
+  (root.findById("menu-item-agent:claude")!.calls.on_click[0] as () => void)();
+  (root.calls.on_key_down[0] as (e: unknown, cx: unknown) => void)({ key: "1", modifiers: {} }, { stop_propagation() {} });
 
   expect(launches).toHaveLength(2);
   for (const launch of launches) {
@@ -179,10 +180,6 @@ test("a shell's title never replaces its tab's name", () => {
   expect(label({ name: "", named: false }, undefined)).toBe("Terminal");
 });
 
-const sheetSource = await readFile(new URL("../defaults/mods/sheet-tabs/main.js", import.meta.url), "utf8");
-const reasonSource = (await readFile(new URL("../defaults/mods/sheet-tabs/reason.js", import.meta.url), "utf8"))
-  .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
-
 function sheetTabs(tabIds: string[], hidden?: string[]) {
   let ids = tabIds;
   const viewport = { width: 0, x: 0 };
@@ -207,7 +204,7 @@ function sheetTabs(tabIds: string[], hidden?: string[]) {
     SIDEBAR: { id: "sidebar" }, findNode: () => null, rememberWidth() {}, sidebarMode: () => "rail",
     checking: () => false, agents: () => [], terminals: () => [], machines: () => [], shared: () => null, layoutOptions: () => ({}), focused: () => null,
   };
-  const SheetTabs = new Function(...Object.keys(globals), reasonSource + sheetSource.replace(/^import .*;\n/gm, "").replace("export default class Tabs", "return class Tabs"))(...Object.values(globals));
+  const SheetTabs = loadMod("defaults/mods/sheet-tabs/main.js", "Tabs", globals);
   const view = new SheetTabs();
   const pending = new Set<() => void>();
   const cx = {
@@ -290,12 +287,13 @@ test("an empty or collapsed strip leaves no retry timer and measures again when 
 });
 
 test("a long overflow menu scrolls to the keyboard selection in both directions", () => {
-  const ids = Array.from({ length: 12 }, (_, i) => `tab-${i}`);
+  const ids = Array.from({ length: 20 }, (_, i) => `tab-${i}`);
   const sheet = sheetTabs(ids, ids);
   const root = sheet.render();
   expect(root.calls.track_scroll).toEqual([sheet.scroll]);
   const press = root.calls.on_key_down[0] as (event: { key: string }, cx: unknown) => void;
+  // Nothing is highlighted before a key moves: up starts at the end.
   for (const key of ["up", "down", "down", "up", "up", "enter"]) press({ key }, sheet.cx);
-  expect(sheet.scrolledTo).toEqual([11, 0, 1, 0, 11]);
-  expect(sheet.picked).toEqual(["tab-11"]);
+  expect(sheet.scrolledTo).toEqual([19, 0, 1, 0, 19]);
+  expect(sheet.picked).toEqual(["tab-19"]);
 });

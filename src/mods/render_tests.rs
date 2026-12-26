@@ -289,6 +289,10 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
                     Some(json!({"code":128,"stdout":"","stderr":"fixture: not a git repository"}))
                 }
                 _ => None,
+                // A layout's bar asks this computer its name; here it stays "This computer".
+                "exec" if first == "hostname" || (first == "uname" && a.get(1).map(from_host) == Some(json!(["-n"]))) => {
+                    Some(json!({"code":1,"stdout":"","stderr":""}))
+                }
             };
             let result = if let Some(reply) = reply {
                 Ok(to_host(&reply))

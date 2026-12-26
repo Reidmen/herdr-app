@@ -4,11 +4,12 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { loadMod } from "./mods.ts";
 
 const read = (path: string) => readFileSync(join(import.meta.dir, "..", path), "utf8")
   .replace(/^import [\s\S]*?;\n/gm, "").replace(/^export default /gm, "").replace(/^export /gm, "");
 function load(paths: string[], names: Record<string, unknown>, result: string): any {
-  return new Function(...Object.keys(names), `${paths.map(read).join("\n")}\nreturn ${result};`)(...Object.values(names));
+  return loadMod(paths.at(-1)!, result, { settings: () => ({}), ...names });
 }
 function el(): any {
   const node: any = { calls: {}, kids: [] };
@@ -31,11 +32,12 @@ const all = (n: any): any[] => (n && typeof n === "object" ? [n, ...(n.kids ?? [
 const words = (n: any) => all(n).filter((x) => typeof x === "string");
 const row = (tree: any, word: string) => all(tree).findLast((n) => n?.calls?.on_click && words(n).includes(word));
 const cx = { notify() {}, stop_propagation() {}, spawn() {}, focus_handle: () => ({ focus() {} }), timer: { after() {}, every() {} } };
-const SELECTED = "selected";
-const highlighted = (tree: any) => all(tree).filter((n) => n?.calls?.on_click && n.calls.bg?.[0] === SELECTED).map((n) => words(n)[0]);
+const RING = "ring";
+// The row the keyboard is on wears the ring.
+const highlighted = (tree: any) => all(tree).filter((n) => n?.calls?.on_click && n.kids.some((k: any) => k?.calls?.border_color?.[0] === RING)).map((n) => words(n)[0]);
 const press = (tree: any, key: string) => all(tree).find((n) => n?.calls?.on_key_down).calls.on_key_down[0]({ key, modifiers: {} }, cx);
-const theme = () => ({ selected: SELECTED });
-const gpui = { View: class {}, div: el, svg: el, image: el, h_flex: el, v_flex: el, ScrollHandle: { new: () => ({ scroll_to_item() {} }) } };
+const theme = () => ({ ring: RING });
+const gpui = { View: class {}, div: el, svg: el, image: el, h_flex: el, v_flex: el, Button: { new: el }, ScrollHandle: { new: () => ({ scroll_to_item() {} }) } };
 
 const codex = { address: "t1", state: "live", status: "working", turn: 1, report: { state: "working" }, program: { name: "Codex" }, labels: {} };
 
@@ -58,7 +60,8 @@ test("Enter on Send Esc never closes the pane when the agent finishes first", ()
   for (const redrawn of [false, true]) {
     const { menu, did, finish } = paneMenu();
     let tree = menu.render(cx);
-    expect(highlighted(tree)).toEqual(["Rename"]);
+    // Opened with the pointer, no row has the keyboard yet.
+    expect(highlighted(tree)).toEqual([]);
     press(tree, "up"); press(menu.render(cx), "up");
     tree = menu.render(cx);
     expect(highlighted(tree)).toEqual(["Send Esc"]);
@@ -135,7 +138,7 @@ test("the hidden tabs list goes to the tab that was highlighted", () => {
   const view = new Tabs();
   view.init({}, cx);
   view.states = () => () => null;
-  press(view.renderMenu(theme()), "down");
+  press(view.renderMenu(theme()), "down"); press(view.renderMenu(theme()), "down");
   tabs = tabs.slice(1);
   press(view.renderMenu(theme()), "enter");
   expect(picked).toEqual([["tab.select", "c2"]]);
