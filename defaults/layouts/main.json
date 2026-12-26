@@ -37,7 +37,7 @@
           },
           "sidebar-top": {
             "size": {
-              "px": 45
+              "px": 46
             }
           },
           "sidebar-lists": {
@@ -57,7 +57,7 @@
           },
           "tabs": {
             "size": {
-              "px": 45
+              "px": 46
             }
           },
           "sheet-left-margin": {
@@ -83,7 +83,7 @@
             "content": {
               "pane": {
                 "header": {
-                  "height": 44
+                  "height": 39
                 }
               }
             }

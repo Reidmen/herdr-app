@@ -1,8 +1,12 @@
 import { View, div, image } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { agents, checking, hc, keys, layout, openOverlay, props, run, setShared, shared, spaces, theme, updates, window } from "herdr";
+import { agents, checking, hc, layout, nextCommand, openOverlay, props, run, setShared, shared, spaces, theme, updates, window } from "herdr";
 import { AgentList, callers, flat, groupedBySpace } from "./agents.js";
-import { SidebarMenu, formatShortcut, icon } from "./menus.js";
+import { SidebarMenu, icon } from "./menus.js";
+import { circle } from "./button.js";
+import { machineName } from "./here.js";
+import { FIT, under } from "./menu-panel.js";
+import { shortcut } from "./shortcut.js";
 import { SpaceList } from "./spaces.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
 
@@ -12,6 +16,8 @@ export default class SheetSide extends View {
     if (options?.menu) { this.menu = new SidebarMenu(options, cx); return; }
     this.part = options?.part ?? "spaces";
     const persist = !checking();
+    this.handle = cx.focus_handle();
+    if (persist) cx.spawn(async cx => { for (;;) if (await nextCommand() === "focus") { this.takeKeyboard(); cx.notify(); } });
     if (this.part === "spaces") {
       this.spaces = new SpaceList(cx, persist);
       this.scroll = ScrollHandle.new();
@@ -47,15 +53,30 @@ export default class SheetSide extends View {
     }
   }
 
+  // `pane.go` moved here: the list has the keyboard, or this part's first button.
+  takeKeyboard() {
+    const list = this.part === "agents" ? this.agents.keys : this.part === "spaces" ? this.spaces.keys : null;
+    if (list) list.focus();
+    else this.handle.focus();
+  }
+
+  // The keys of a part with buttons: the arrows leave it for the list beside it.
+  leave(e, cx) {
+    const to = { down: "down", up: "up", right: "right", escape: "right" }[e.key];
+    if (!to || e.modifiers?.alt || e.modifiers?.control || e.modifiers?.platform) return;
+    run("pane.go", { direction: to });
+    cx.stop_propagation();
+  }
+
   button(t, id, glyph, label, action, size = 16) {
-    return h_flex().id(id).size(26).flex_none().items_center().justify_center().rounded(7)
-      .text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().accessibility_label(label).tooltip(label)
+    return h_flex().id(id).size(26).flex_none().items_center().justify_center().rounded(7).tab_index(0).focus_ring(t.ring, -2)
+      .active(s => s.opacity(0.7)).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().accessibility_label(label).tooltip(label)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(action).child(icon(glyph, size));
   }
 
-  search(t, mac, width) {
-    const hint = formatShortcut(keys().find(k => k.section === "global" && k.action === "app.palette")?.keys, mac);
-    return h_flex().id("sheet-search").h(28).flex_1().min_w(0).items_center().px(9).gap(8).rounded(7)
+  search(t, width) {
+    const hint = shortcut("app.palette");
+    return h_flex().id("sheet-search").track_focus(this.handle).tab_index(0).focus_ring(t.ring, -2).h(28).flex_1().min_w(0).items_center().px(9).gap(8).rounded(7)
       .bg(t.hover).text_color(t.dim).hover(s => s.bg(t.selected).text_color(t.foreground)).cursor_pointer()
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(() => run("app.palette"))
       .child(image("frame/welcome/herdr.png").size(16).rounded(4).flex_none())
@@ -63,28 +84,33 @@ export default class SheetSide extends View {
       .when(Boolean(hint) && width >= 210, el => el.child(div().flex_none().text_size(11).child(hint)));
   }
 
-  openMore() {
-    openOverlay({ mod: "sheet-side", kind: "popup", width: 220, height: 320, props: { menu: "more" } });
+  openMore(at) {
+    openOverlay({ mod: "sheet-side", kind: "popup", width: FIT, at, props: { menu: "more" } });
   }
 
-  // Flat's top row: a quiet Search, More and New.
-  flatTop(t, mac) {
-    const hint = formatShortcut(keys().find(k => k.section === "global" && k.action === "app.palette")?.keys, mac);
+  // A round button of the bar. A press on it never drags the window, and what it
+  // opens lies under it.
+  round(t, id, glyph, label, action) {
+    return circle(t, id, glyph, label, () => action(this.under ?? "pointer"))
+      .on_mouse_down("left", (e, cx) => { this.under = under(e); cx.stop_propagation(); });
+  }
+
+  // Flat's top row: a quiet Search, More and New. Search goes to an agent, a tab
+  // or a space; every command is on its own key.
+  flatTop(t) {
+    const hint = shortcut("mod.open:picker");
     const { app, mode } = updates();
     const waiting = Boolean(app.ready || (app.available && !(mode === "auto" && app.downloading)));
-    const circle = (id, glyph, label, action) => h_flex().id(id).size(32).flex_none().items_center().justify_center().rounded(16)
-      .text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer()
-      .accessibility_label(label).tooltip(label).on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click(action).child(icon(glyph, 20));
-    return h_flex().size_full().pl(8).pr(12).items_center()
-      .child(h_flex().id("sheet-search").h(32).flex_1().min_w(0).pl(14).gap(12).items_center().rounded(16)
-        .text_size(13.5).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer()
-        .accessibility_label("Search").tooltip(hint ? `Search · ${hint}` : "Search")
-        .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(() => run("app.palette"))
+    return h_flex().size_full().pl(8).pr(12).pb(2).items_center().on_key_down((e, cx) => this.leave(e, cx))
+      .child(h_flex().id("sheet-search").h(36).flex_1().min_w(0).pl(14).pr(12).gap(12).items_center().rounded(12)
+        .track_focus(this.handle).tab_index(0).focus_ring(t.ring, -3)
+        .text_size(13.5).text_color(t.muted).cursor_pointer().active(s => s.opacity(0.7))
+        .role("button").accessibility_label("Search").tooltip(hint ? `Search · ${hint}` : "Search")
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(() => run("mod.open", { name: "picker" }))
         .child(icon("search", 16)).child(div().min_w(0).truncate().child("Search")))
-      .child(circle("sheet-more", "ellipsis", "More", () => this.openMore()).relative()
+      .child(this.round(t, "sheet-more", "ellipsis", "More", at => this.openMore(at)).relative()
         .when(waiting, el => el.child(div().absolute().top(5).right(5).size(5).rounded_full().bg(t.accent))))
-      .child(circle("sheet-new", "plus", "New", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 })));
+      .child(this.round(t, "sheet-new", "plus", "New", () => run("mod.open", { name: "new-menu" })));
   }
 
   top(t, narrow, mac, width) {
@@ -96,16 +122,17 @@ export default class SheetSide extends View {
       // The bottom expand button stays clear of the native title bar at any zoom.
       const rail = h_flex().size_full().justify_center();
       // Flat's rail draws it in the same circle as More at its end.
-      const open = flat() ? this.button(t, "sheet-sidebar-toggle", "sidebar", label, toggleSidebar, 20).size(32).rounded(16).text_color(t.muted) : toggle;
-      return hasLights && window()?.titlebar === "none" ? rail : rail.pt(11).items_center().child(open);
+      if (hasLights && window()?.titlebar === "none") return rail;
+      if (flat()) return rail.pt(8).items_start().child(this.round(t, "sheet-sidebar-toggle", "sidebar", label, toggleSidebar));
+      return rail.pt(11).items_center().child(toggle);
     }
 
     // Flat keeps the toggle in More; under window buttons its whole row moves into the list.
-    if (flat()) return hasLights ? div().size_full() : this.flatTop(t, mac);
+    if (flat()) return hasLights ? div().size_full() : this.flatTop(t);
     // The window buttons take this row's left side, so the search field sits under them.
     // pt(11): the row's middle meets the tab labels' (46 - 35/2), one line across the top.
     if (hasLights) return h_flex().size_full().pt(11).pr(8).items_center().justify_end().child(toggle);
-    return h_flex().size_full().pt(11).pl(10).pr(8).gap(3).items_center().child(this.search(t, mac, width)).child(toggle);
+    return h_flex().size_full().pt(11).pl(10).pr(8).gap(3).items_center().child(this.search(t, width)).child(toggle);
   }
 
   // "Agents 12": the window has no status row to count them. Grouped by space, no
@@ -126,23 +153,22 @@ export default class SheetSide extends View {
 
   footer(t, narrow) {
     const machine = spaces().find(s => s.active)?.machine ?? null;
-    const label = machine ?? "This computer";
-    const openMachines = () => openOverlay({ mod: "sheet-side", kind: "popup", width: 220, height: 320,
-      props: { menu: "machines" } });
+    const label = machineName(machine);
+    const openMachines = () => openOverlay({ mod: "sheet-side", kind: "popup", width: FIT, props: { menu: "machines" } });
     const { app, mode } = updates();
     const settings = this.button(t, "sheet-settings", "settings", "Settings", () => run("app.settings"))
       .relative().when(Boolean(app.ready || (app.available && !(mode === "auto" && app.downloading))), el => el.child(div().absolute().top(3).right(3).size(5).rounded_full().bg(t.accent)));
     if (narrow) return h_flex().size_full().items_center().justify_center()
       // Every machine is drawn as a computer, so on the rail another one is its name.
-      .child(h_flex().id("sheet-machines").w(22).h(26).flex_none().items_center().justify_center().rounded(7)
+      .on_key_down((e, cx) => this.leave(e, cx)).child(h_flex().id("sheet-machines").track_focus(this.handle).tab_index(0).focus_ring(t.ring, -2).w(22).h(26).flex_none().items_center().justify_center().rounded(7)
         .text_size(10).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer()
         .accessibility_label(label).tooltip(label).on_click(openMachines)
         .child(machine ? div().min_w(0).truncate().child(machine) : icon("monitor", 16)))
       .child(settings.w(22));
 
     // A hairline like the one over Agents: a long list ends here instead of running into the footer.
-    return h_flex().size_full().px(8).items_center().justify_between().border_t(1).border_color(t.border)
-      .child(h_flex().id("sheet-machines").h(28).min_w(0).px(8).gap(9).items_center().rounded(7)
+    return h_flex().size_full().px(8).items_center().justify_between().border_t(1).border_color(t.border).on_key_down((e, cx) => this.leave(e, cx))
+      .child(h_flex().id("sheet-machines").track_focus(this.handle).tab_index(0).focus_ring(t.ring, -2).h(28).min_w(0).px(8).gap(9).items_center().rounded(7)
         .text_size(12.5).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().on_click(openMachines)
         .child(icon("monitor", 16))
         .child(div().min_w(0).truncate().child(label)).child(icon("chevron-down", 16)))
@@ -162,19 +188,21 @@ export default class SheetSide extends View {
   spaceList(t, narrow, mac, width) {
     const searchRow = mac && !narrow && !window()?.fullscreen;
     const allSpaces = spaces();
+    this.spaces.keys.begin();
     const spaceRows = this.spaces.rows(t, narrow, allSpaces);
     const active = allSpaces.find(s => s.active)?.id;
+    this.spaces.keys.end(`space ${active}`);
     if (active !== this.revealed || this.spaces.activeAt !== this.revealedAt || this.narrow !== narrow) {
       this.revealed = active;
       this.revealedAt = this.spaces.activeAt;
       this.narrow = narrow;
       this.revealSpace();
     }
-    return v_flex().size_full().min_h(0).text_size(13)
+    return v_flex().size_full().min_h(0).text_size(13).on_key_down((e, cx) => this.spaces.keys.press(e, cx))
       .on_window_mouse_move((e, cx) => {
         if (e.pressed_button !== "left") this.cancelSpaceDrag(cx);
       })
-      .when(searchRow, el => el.child(h_flex().flex_none().px(8).child(this.search(t, mac, width))))
+      .when(searchRow, el => el.child(h_flex().flex_none().px(8).child(this.search(t, width))))
       .child(this.heading(t, narrow ? "" : "Spaces").mt(1).mx(narrow ? 0 : 8)
         .when(narrow, el => el.justify_center().px(0))
         .child(this.button(t, "sheet-new-space", "plus", "New space", () => run("space.new"))))
@@ -207,24 +235,27 @@ export default class SheetSide extends View {
     const isFlat = flat();
     const sort = this.button(t, "sheet-agent-sort", "arrow-down-wide-narrow",
       `Sort agents: ${grouped ? "Grouped by space" : "Priority"}`,
-      () => openOverlay({ mod: "agents", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }));
+      () => openOverlay({ mod: "agents", kind: "popup", width: FIT, props: { sortMenu: true } }));
     const mac = window()?.platform === "macos";
     const lights = mac && !window()?.fullscreen;
+    const list = isFlat && !narrow;
     return v_flex().size_full().min_h(0).text_size(13)
-      .when(isFlat && !narrow && lights, el => el.child(div().h(45).flex_none().child(this.flatTop(t, mac))))
+      .when(list && lights, el => el.child(div().h(46).flex_none().child(this.flatTop(t))))
       .when(!narrow && !isFlat, el => el.child(this.heading(t, this.agentsTitle(t)).mx(8).mt(6).child(sort)))
       .when(!narrow && agents().length === 0, el => el.child(div()
         .when(isFlat, line => line.px(20).pt(10).text_size(13).line_height("19px").text_color(t.muted))
         .when(!isFlat, line => line.px(16).text_size(12).line_height("18px").text_color(t.dim))
         .tooltip("Older versions and agents inside tmux may not report it.")
         .child("Agents show up here once they report their status.")))
-      .child(v_flex().id("sheet-agents").flex_1().min_h(0).px(narrow ? 0 : 8).when(isFlat, el => el.pb(9))
+      .when(list, el => el.child(div().flex_1().min_h(0).child(this.agents.flatList(t, of => this.shelved.flatShelf(t, of)))))
+      .when(!list, el => el.child(v_flex().id("sheet-agents").flex_1().min_h(0).px(narrow ? 0 : 8).when(isFlat, rail => rail.pt(2))
+        .on_key_down((e, cx) => this.agents.keys.press(e, cx))
         .overflow_y_scrollbar().mode("hover")
-        .children(this.agents.rows(t, narrow, isFlat && !narrow ? this.shelved.flatShelf(t, this.agents) : [])))
+        .children(this.agents.rows(t, narrow))))
       .when(!narrow && this.unpaired && !shared("herd.discoveryDismissed"), el => el.child(this.herdDiscovery(t)))
       // Flat's rail has no footer: More is at its end.
       .when(narrow && isFlat, el => el.child(h_flex().h(44).flex_none().items_center().justify_center()
-        .child(this.button(t, "sheet-more", "ellipsis", "More", () => this.openMore(), 20).size(32).rounded(16).text_color(t.muted))))
+        .child(this.round(t, "sheet-more", "ellipsis", "More", at => this.openMore(at)))))
       .when(narrow && (!isFlat || lights), el => el.child(h_flex().h(28).flex_none().items_center().justify_center()
         .child(div().id("sheet-agents-expand").text_color(t.dim).hover(s => s.text_color(t.foreground)).accessibility_label("Expand sidebar").tooltip("Expand sidebar")
           .on_click(toggleSidebar).child(icon("chevron-right", 16)))));

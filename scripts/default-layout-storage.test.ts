@@ -1,23 +1,7 @@
 import { expect, test } from "bun:test";
-import { readFile } from "node:fs/promises";
+import { loadMod } from "./mods.ts";
 
-async function load(mod: string, file: string, name: string, bindings = {}) {
-  const url = new URL("../defaults/mods/" + mod + "/" + file, import.meta.url);
-  const strip = (text: string) => text.replace(/^import .*;\n/gm, "").replace(/^export (default )?/gm, "");
-  let source = strip(await readFile(url, "utf8"));
-  // What the mods import from beside them.
-  if ((await readFile(url, "utf8")).includes('from "./motion.js"')) {
-    source = strip(await readFile(new URL("../defaults/mods/" + mod + "/motion.js", import.meta.url), "utf8")) + source;
-  }
-  if ((await readFile(url, "utf8")).includes('from "./esc.js"')) {
-    source = strip((await readFile(new URL("../defaults/mods/" + mod + "/esc.js", import.meta.url), "utf8")).replace(/^import .*;\n/gm, "")) + source;
-  }
-  // The mods that draw a state carry its table beside them.
-  if ((await readFile(url, "utf8")).includes('from "./reason.js"')) {
-    source = strip(await readFile(new URL("../defaults/mods/" + mod + "/reason.js", import.meta.url), "utf8")) + source;
-  }
-  return new Function(...Object.keys(bindings), source + "\nreturn " + name)(...Object.values(bindings));
-}
+const load = (mod: string, file: string, name: string, bindings = {}) => loadMod(`defaults/mods/${mod}/${file}`, name, bindings);
 
 async function harness() {
   const data = new Map<string, string>();
@@ -27,7 +11,7 @@ async function harness() {
   const after = new Map<number, ((context: unknown) => void)[]>();
   const delay = Promise.withResolvers<void>();
   const globals = {
-    View: class {}, checking: () => false, props: () => null, ScrollHandle: { new: () => ({}) },
+    View: class {}, checking: () => false, props: () => null, window: () => null, shared: () => null, exec: async () => ({ code: 1 }), ScrollHandle: { new: () => ({}) },
     localStorage: {
       getItem: (key: string) => data.get(key),
       setItem: (key: string, value: string) => data.set(key, value),
@@ -56,7 +40,7 @@ async function harness() {
 }
 
 test("the sidebar formats shortcut chords and secondary modifiers like the key guide", async () => {
-  const formatShortcut = await load("sheet-side", "menus.js", "formatShortcut");
+  const formatShortcut = await load("sheet-side", "shortcut.js", "formatShortcut");
   const chord = "secondary-shift-PageDown ctrl--";
   expect(formatShortcut(chord, false)).toBe("Ctrl ⇧ Page Down, Ctrl -");
   expect(formatShortcut(chord, true)).toBe("⇧⌘Page Down, ⌃-");

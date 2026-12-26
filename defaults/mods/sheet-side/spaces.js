@@ -7,6 +7,10 @@ import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, terminals, spaces, machines, panes, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions } from "herdr";
 import { STATES, age, away, calls, descendants, families, family, placeOf, reader, stateMark, tabState } from "./reason.js";
+import { pill } from "./button.js";
+import { here, machineName } from "./here.js";
+import { ListKeys } from "./list-keys.js";
+import { FIT } from "./menu-panel.js";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 // `ps`: panes(), read once by the caller (each read copies every pane).
@@ -35,6 +39,22 @@ const RAIL_CELL = 32;
 // A space's name and its git tail never shrink below this, so a short one ("api")
 // stays readable instead of turning into an ellipsis next to a long branch.
 const SIDE_MIN = 48;
+// The heights of Flat's rows, as the agents' list has them (agents.js), and about
+// that of a machine that needs a hand.
+const ROW = 57.5, SHELF = 32, NOTICE = 40;
+
+// Spaces by their most urgent state, a worktree with its checkout; the order the
+// person made holds among equals.
+export function byState(rows) {
+  const groups = [];
+  for (const row of rows) {
+    if (row.r.tree && groups.length) groups.at(-1).push(row);
+    else groups.push([row]);
+  }
+  const place = group => Math.min(...group.map(({ info }) => (info.top ? placeOf(info.top) : 8)));
+  return groups.map((group, i) => ({ group, i, at: place(group) })).sort((a, b) => a.at - b.at || a.i - b.i).flatMap(({ group }) => group);
+}
+
 const railCell = (el) => h_flex().flex_none().justify_center().child(el);
 const base = (path) => path.replace(/\/+$/, "").split("/").pop();
 // A repo's name from its git folder: the folder holding .git, a bare repo's own
@@ -108,6 +128,8 @@ export class SpaceList {
   // `active`: whether this copy is the one drawing spaces, so it alone asks git and the core.
   constructor(cx, persist, active = () => true) {
     this.persist = persist;
+    // The keyboard's place in the list; Flat's Spaces shelf is a part of the agents' list.
+    this.keys = new ListKeys(cx);
     this.git = {}; // location key -> { name, branch, ahead, behind, repo, linked }, null: not a repo
     this.checked = {}; // location key -> when it was last looked at
     this.unsure = new Set(); // locations git couldn't answer for (a machine away)
@@ -351,8 +373,8 @@ export class SpaceList {
     });
   }
 
-  menu(w) {
-    openOverlay({ mod: "sheet-side", kind: "popup", width: 216, height: 260, props: { menu: "space", space: w.id } });
+  menu(w, at) {
+    openOverlay({ mod: "sheet-side", kind: "popup", width: FIT, ...(at ? { at } : {}), props: { menu: "space", space: w.id } });
   }
 
   orderingDue(now, ms) {
@@ -447,16 +469,17 @@ export class SpaceList {
       const folded = this.folded.has(m);
       const icon = svg("mods/workspace-chrome/monitor.svg").size(16).flex_none();
       const badge = div().absolute().right(-3).bottom(-2).size(6).rounded(3).border_1().border_color(t.chrome).bg(connected ? t.ansi2 : t.dim);
-      const head = h_flex().id(`machine-${m ?? "local"}`).h(26).flex_none().px(collapsed ? 0 : 8).gap(7).items_center().text_size(11).text_color(t.dim)
-        .accessibility_label(m ?? "This computer")
-        .when(collapsed, el => el.mt(4).w(RAIL_CELL).justify_center().rounded(6).tooltip(login ? `${m} needs a login: run ${login}. Click for Copy.` : m ? `${m} · ${connected ? "connected" : (machine?.state ?? "asleep").replace(/_/g, " ")}` : "This computer"))
+      const fold = cx => {
+        if (collapsed && login) { run("app.settings", { section: "machines" }); return; }
+        folded ? this.folded.delete(m) : this.folded.add(m);
+        this.save("machines.folded", [...this.folded]);
+        cx.notify();
+      };
+      const head = this.keys.reach(t, h_flex().id(`machine-${m ?? "local"}`).rounded(6), { id: `machine ${m ?? ""}`, press: fold, open: collapsed ? undefined : !folded }, 6).h(26).flex_none().px(collapsed ? 0 : 8).gap(7).items_center().text_size(11).text_color(t.dim)
+        .accessibility_label(machineName(m))
+        .when(collapsed, el => el.mt(4).w(RAIL_CELL).justify_center().rounded(6).tooltip(login ? `${m} needs a login: run ${login}. Click for Copy.` : m ? `${m} · ${connected ? "connected" : (machine?.state ?? "asleep").replace(/_/g, " ")}` : here()))
         .cursor_pointer().hover(s => s.bg(t.hover))
-        .on_click((_e, cx) => {
-          if (collapsed && login) { run("app.settings", { section: "machines" }); return; }
-          folded ? this.folded.delete(m) : this.folded.add(m);
-          this.save("machines.folded", [...this.folded]);
-          cx.notify();
-        })
+        .on_click((_e, cx) => fold(cx))
         .when(machine?.keeps_running_after_logout === false, el => el.child(div().id(`machine-logout-${m}`)
           .flex_none().text_color(t.blocked)
           .accessibility_label("Agents stop when you disconnect").tooltip("Agents stop when you disconnect. Click for the fix.")
@@ -465,7 +488,7 @@ export class SpaceList {
         // A server glyph isn't guessed by itself: on the rail another machine is its name.
         .when(collapsed, el => el.child(div().relative().flex_none().child(m ? div().max_w(RAIL_CELL - 8).truncate().text_size(10).child(m) : icon)
           .when(Boolean(m), el => el.child(badge))))
-        .when(!collapsed, el => el.child(div().flex_1().truncate().child(m ?? "This computer"))
+        .when(!collapsed, el => el.child(div().flex_1().truncate().child(machineName(m)))
           .when(Boolean(machine?.shadows_network), el => el.child(div().px(4).rounded(3).bg(t.raised).child("SSH")))
           .when(!connected && !rebuilt && !login, el => el.child(div().flex_none().child((machine?.state ?? "asleep").replace(/_/g, " "))))
           .when(rebuilt, el => el.child(h_flex().flex_none().gap(3).items_center()
@@ -476,15 +499,16 @@ export class SpaceList {
               .on_click((_e, cx) => { cx.stop_propagation(); this.reconnect(machine, cx); })
               .child(repair?.busy ? "Connecting…" : "Connect"))))
           .when(connected, el => el.child(div().id(`machine-add-${m ?? "local"}`).flex_none().px(4).rounded(4).hover(s => s.bg(t.hover).text_color(t.foreground))
-            .accessibility_label(`New space on ${m ?? "this computer"}`).tooltip(`New space on ${m ?? "this computer"}`)
+            .accessibility_label(`New space on ${machineName(m)}`).tooltip(`New space on ${machineName(m)}`)
             .on_click((_e, cx) => { cx.stop_propagation(); run("space.new", { machine: m ?? "" }); }).child(svg("mods/workspace-chrome/plus.svg").size(16))))
           .when(!notices, el => el.child(div().size(6).rounded(3).flex_none().bg(connected ? t.ansi2 : t.dim))
             .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(16).flex_none())));
-      const empty = h_flex().id(`machine-new-${m ?? "local"}`).h(28).flex_none().px(collapsed ? 0 : 8).gap(7).items_center().rounded(7)
+      const add = () => run("space.new", { machine: m ?? "" });
+      const empty = this.keys.reach(t, h_flex().id(`machine-new-${m ?? "local"}`).rounded(7), { id: `new ${m ?? ""}`, press: add }, 7).h(28).flex_none().px(collapsed ? 0 : 8).gap(7).items_center()
         .text_size(12).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
-        .on_click(() => run("space.new", { machine: m ?? "" }))
-        .accessibility_label(`New space on ${m ?? "this computer"}`)
-        .when(collapsed, el => el.w(RAIL_CELL).rounded(6).justify_center().tooltip(`New space on ${m ?? "this computer"}`)
+        .on_click(add)
+        .accessibility_label(`New space on ${machineName(m)}`)
+        .when(collapsed, el => el.w(RAIL_CELL).rounded(6).justify_center().tooltip(`New space on ${machineName(m)}`)
           .child(h_flex().size(22).rounded(5).border_1().border_color(t.dim).items_center().justify_center()
             .child(svg("mods/workspace-chrome/plus.svg").size(16))))
         .when(!collapsed, el => el.child(svg("mods/workspace-chrome/plus.svg").size(16)).child("New space there"));
@@ -495,10 +519,13 @@ export class SpaceList {
         .child(div().text_size(11).text_color(t.blocked).child("needs a login: run"))
         .child(h_flex().gap(5).items_center()
           .child(div().flex_1().min_w(0).truncate().tooltip(login).text_size(11).text_color(t.muted).child(login))
-          .child(div().id(`machine-login-copy-${m}`).flex_none().px(5).py(2).rounded(4)
-            .text_size(11).text_color(t.foreground).bg(t.raised).cursor_pointer().hover(s => s.bg(t.hover))
-            .on_click((_e, cx) => { cx.stop_propagation(); cx.write_to_clipboard(login); this.copiedLogin = login; cx.notify(); })
-            .child(this.copiedLogin === login ? "Copied" : "Copy")))] : [];
+          .child(pill(t, `machine-login-copy-${m}`, "copy", this.copied === login ? "Copied" : "Copy command", (_e, cx) => {
+            cx.write_to_clipboard(login);
+            this.copied = login;
+            cx.notify();
+            // Said once, then it offers to copy again.
+            cx.timer.after(2000, cx => { if (this.copied === login) { this.copied = null; cx.notify(); } });
+          }, { small: true, done: this.copied === login })))] : [];
       if (notices) return troubled ? [head, ...guidance] : [];
       const items = [cell(head), ...guidance, ...(folded ? [] : mine.length ? mine.map(draw) : [loading(m) ? loadingRow(m) : cell(empty)])];
       const first = folded ? -1 : mine.findIndex(r => r.w.active);
@@ -565,8 +592,9 @@ export class SpaceList {
   }
 
   // A space row's clicks: select it, drag it to reorder, right-click for its menu.
-  handles(el, t, w, i, fromIndex, sp) {
-    return el
+  handles(el, t, w, i, fromIndex, sp, reach = {}) {
+    const go = () => run("space.select", { id: w.id });
+    return this.keys.reach(t, el, { id: `space ${w.id}`, press: go, menu: at => this.menu(w, at), ...reach }, reach.show ? 10 : 7)
       .when(this.pressed === w.id && this.over !== w.id, (el) => el.opacity(0.5))
       .when(this.pressed !== null && this.over === w.id && this.pressed !== w.id, (el) => el.child(
         div().absolute().left(0).right(0).h(2).bg(t.accent)
@@ -594,9 +622,11 @@ export class SpaceList {
         if (from !== null && over === w.id && from !== w.id) {
           const index = spaces().findIndex(s => s.id === w.id);
           if (index !== -1) run("space.move", { id: from, index: index + 1 });
-        } else if (from === w.id) run("space.select", { id: w.id });
+        }
         cx.notify();
       })
+      // A press that ends on another row is a drag, never a click.
+      .on_click(go)
       .on_mouse_down("right", () => this.menu(w));
   }
 
@@ -615,7 +645,7 @@ export class SpaceList {
   }
 
   // Flat's row: folder, name and state; the machine, branch and one count under them.
-  flatRow({ w, i, g, tree }, t, info, fill, now, fromIndex, sp) {
+  flatRow({ w, i, g, tree }, t, info, fill, now, fromIndex, sp, reach) {
     const on = w.active;
     const meta = on ? t.muted : t.dim;
     const quiet = !info.top;
@@ -629,50 +659,62 @@ export class SpaceList {
       [STATES.done.icon, info.top === "done" ? 0 : info.done],
       ["icons/shell.svg", info.shells],
     ].find(([, n]) => n > 0) ?? [null, 0];
-    return this.handles(v_flex().relative().id(`space-${w.id}`).flex_none().px(12).py(9).gap(2).rounded(10).cursor_pointer()
+    return this.handles(v_flex().relative().id(`space-${w.id}`).flex_none().when(Boolean(reach?.tall), el => el.min_h(reach.tall)).px(12).py(9).gap(2).rounded(10).cursor_pointer()
       .when(Boolean(tree), el => el.pl(26))
-      .when(on, el => el.bg(t.selected)).when(!on, el => el.hover(s => s.bg(t.hover))), t, w, i, fromIndex, sp)
-      .child(h_flex().h(19).gap(10).items_center()
+      // The agent on screen has the ground; its space only the bright words.
+      .hover(s => s.bg(t.hover)).tooltip(w.name), t, w, i, fromIndex, sp, reach)
+      .child(h_flex().h(20).gap(10).items_center()
         .child(h_flex().w(20).flex_none().justify_center().child(lettersOn() ? letterMark(w.name, fill, 18, 10.5)
           : glyph(`mods/workspace-chrome/${tree ? "git-branch" : "folder"}.svg`, quiet ? meta : t.foreground)))
         .child(div().flex_1().min_w(0).truncate().text_size(14).when(!quiet, el => el.font_medium())
           .text_color(quiet && !on ? t.muted : t.foreground).child(w.name))
         .when(Boolean(right), el => el.child(right)))
-      .child(h_flex().h(18).pl(30).items_center().min_w(0).text_size(13).text_color(meta)
+      .child(h_flex().h(17).pl(30).items_center().min_w(0).text_size(13).text_color(meta)
         // Which machine it is isn't known, so every one is drawn as a computer.
         .child(glyph("mods/workspace-chrome/monitor.svg").mr(5))
-        .child(div().min_w(0).truncate().mr(10).child(w.machine ?? "This computer"))
+        .child(div().min_w(0).truncate().mr(10).child(machineName(w.machine)))
         .when(Boolean(g), el => el.child(glyph("mods/workspace-chrome/git-branch.svg").mr(5))
           .child(div().min_w(0).truncate().child(g.branch)))
         .child(div().flex_1())
         .when(many > 0, el => el.child(h_flex().flex_none().gap(5).items_center().child(glyph(icon)).child(String(many)))));
   }
 
-  // Flat's Spaces shelf, and what is under it while open: every space, and those
-  // without an agent behind one more fold. Any machine that needs a hand follows,
-  // open or closed.
+  // Flat's Spaces shelf, and what is under it while open: every space, what
+  // matters most first, and those without an agent behind one more fold. Any
+  // machine that needs a hand follows, open or closed. list: the agents' list it
+  // is a part of. Rows come with their height: { el, h }.
   flatShelf(t, list) {
-    const sp = spaces(), open = list.shelves.spaces;
-    // No space, no shelf for them; a machine that needs a hand is still told.
-    if (!sp.length) return this.grouped(t, false, sp, machines(), {}, true);
-    const header = list.shelf(t, { id: "spaces", icon: "mods/workspace-chrome/layers.svg", word: "Spaces" }, sp.length, open);
-    const ms = machines();
+    const sp = spaces(), ms = machines(), open = list.shelves.spaces;
+    this.keys = list.keys;
+    const rows = [];
+    let offset = 0;
+    const add = (h, make) => {
+      const index = rows.length, y = offset;
+      offset += h;
+      rows.push({ h, el: make({ tall: Math.round(offset) - Math.round(y), show: () => list.scrolls.spaces.scroll_to_item(index), at: () => list.beside("spaces", y) }) });
+    };
+    // Without a space there is no shelf for them.
+    const header = sp.length ? list.shelf(t, { id: "spaces", icon: "mods/workspace-chrome/layers.svg", word: "Spaces" }, sp.length, open) : null;
+    if (open && header) {
+      const all = terminals(), ps = panes(), now = Date.now();
+      const look = reader(agents(), all, ms, shared("machines.link"), now);
+      const found = families(all);
+      const colors = shared("space.colors") ?? {};
+      const drawn = byState(this.ordered(sp, ms).map(r => ({ r, info: this.summary(r.w, look, found, ps) })));
+      const fromIndex = this.pressed === null ? -1 : sp.findIndex(s => s.id === this.pressed);
+      const draw = ({ r, info }) => add(ROW, reach => this.flatRow(r, t, info, markFill(t, colors[r.w.id]), now, fromIndex, sp, reach));
+      // The space on screen is never folded away.
+      const empty = drawn.filter(({ r, info }) => !info.agents && !r.w.active);
+      drawn.filter(row => !empty.includes(row)).forEach(draw);
+      if (empty.length) {
+        const unfolded = list.shelves.empty;
+        add(SHELF, reach => list.shelf(t, { id: "empty", icon: "mods/workspace-chrome/folder.svg", word: "Empty spaces" }, empty.length, unfolded, reach));
+        if (unfolded) empty.forEach(draw);
+      }
+    }
     // A machine that needs a hand stays in sight while the shelf is closed.
-    if (!open) return [header, ...this.grouped(t, false, sp, ms, {}, true)];
-    const all = terminals(), ps = panes(), now = Date.now();
-    const look = reader(agents(), all, ms, shared("machines.link"), now);
-    const found = families(all);
-    const colors = shared("space.colors") ?? {};
-    const rows = this.ordered(sp, ms).map(r => ({ r, info: this.summary(r.w, look, found, ps) }));
-    const fromIndex = this.pressed === null ? -1 : sp.findIndex(s => s.id === this.pressed);
-    const draw = ({ r, info }) => this.flatRow(r, t, info, markFill(t, colors[r.w.id]), now, fromIndex, sp);
-    // The space on screen is never folded away.
-    const empty = rows.filter(({ r, info }) => !info.agents && !r.w.active);
-    const unfolded = list.shelves.empty;
-    return [header, ...rows.filter(row => !empty.includes(row)).map(draw),
-      ...(empty.length ? [list.shelf(t, { id: "empty", icon: "mods/workspace-chrome/folder.svg", word: "Empty spaces" }, empty.length, unfolded),
-        ...(unfolded ? empty.map(draw) : [])] : []),
-      ...this.grouped(t, false, sp, ms, colors, true)];
+    for (const el of this.grouped(t, false, sp, ms, {}, true)) add(NOTICE, () => el);
+    return header || rows.length ? { header, rows } : null;
   }
 
   compact({ w }, t, fill) {
