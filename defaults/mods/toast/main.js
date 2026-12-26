@@ -2,17 +2,58 @@
 // level, icon, action }); replace this mod to restyle them all. Click to
 // run its action (e.g. go to the agent) and dismiss it.
 
-import { View, div, image } from "gpui-kit";
+import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { props, closeOverlay, run, theme } from "herdr";
 import { pill } from "./button.js";
+import { stateMark } from "./reason.js";
 
 const DOT = { error: "blocked", warning: "working", success: "done", info: "accent" };
+
+// Herdr's own alerts carry a state: the agent's mark, its name, the glyph and
+// word its row shows, what it asks, and Review, which only opens the terminal.
+function alert(t, p) {
+  const open = () => {
+    if (p.action?.name) run(p.action.name, p.action.args ?? {});
+    closeOverlay(p.overlay);
+  };
+  const line = (text) => div().truncate().child(text);
+  const program = p.program;
+  const mark = !program?.icon ? null
+    : program.tint ? svg(program.icon).size(24).flex_none().text_color(t.foreground)
+      : image(program.icon).size(24).flex_none();
+  return h_flex()
+    .id("toast")
+    .w_full()
+    .min_h(70)
+    .flex_none()
+    .py(12)
+    .pl(16)
+    .pr(12)
+    .gap(12)
+    .items_center()
+    .bg(t.popover)
+    .cursor_pointer()
+    .hover((s) => s.bg(t.hover))
+    .on_click(open)
+    .when(Boolean(mark), (el) => el.child(mark))
+    .child(v_flex()
+      .flex_1()
+      .min_w_0()
+      .gap(2)
+      .child(line(p.name ?? p.title).font_semibold().text_size(14).text_color(t.foreground))
+      .child(stateMark(t, p.state, { size: 13 }))
+      .when(Boolean(p.request || p.place), (el) => el.child(line(p.request || p.place).text_size(12).text_color(t.muted))))
+    // Passive: the terminal under the toast keeps the keyboard.
+    .child(pill(t, "toast-review", "eye", "Review", (_e, cx) => { cx.stop_propagation(); open(); },
+      { kind: "main", small: true, passive: true }));
+}
 
 export default class Toast extends View {
   render(cx) {
     const t = theme();
     const p = props() ?? {};
+    if (p.state) return alert(t, p);
     const login = /^([a-z0-9][a-z0-9_.-]{0,31}) needs login; run hc machine login \1$/.exec(p.body ?? "");
     const command = login ? `hc machine login ${login[1]}` : null;
     const text = (value) => p.fitHeight

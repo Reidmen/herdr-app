@@ -1223,6 +1223,34 @@ fn the_close_question_names_what_ends_and_offers_to_keep_it_running(cx: &mut Tes
 }
 
 #[gpui::test]
+fn an_alert_shows_the_row_s_glyph_and_word_and_offers_only_review(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    for (state, word, glyph) in [("permission", "Permission", "shield-filled"), ("question", "Question", "help-circle-filled"),
+        ("signin", "Sign in", "key-filled"), ("needs", "Needs you", "user-exclamation-filled"), ("error", "Error", "alert-circle-filled")]
+    {
+        let mut p = props();
+        p["title"] = json!(format!("{word}, Flaky test"));
+        p["name"] = json!("Flaky test");
+        p["state"] = json!(state);
+        p["request"] = json!("Edit retry.py");
+        p["level"] = json!("error");
+        let tree = describe(cx, &staged, "mods/toast", true, p, updates("current", "current"), None).unwrap();
+        for text in [format!("text \"{word}\""), "text \"Flaky test\"".into(), "text \"Edit retry.py\"".into(), "text \"Review\"".into(), format!("{glyph}.svg")] {
+            assert!(tree.contains(&text), "{state}: {text} missing: {tree}");
+        }
+        assert!(!tree.contains(".rounded[Number(4.0)]"), "no dot: {tree}");
+    }
+    // A toast a mod posts looks as before: a dot, a title and a body.
+    let mut p = props();
+    p["title"] = json!("Build finished");
+    p["body"] = json!("All green");
+    p["level"] = json!("success");
+    let tree = describe(cx, &staged, "mods/toast", true, p, updates("current", "current"), None).unwrap();
+    assert!(tree.contains(".rounded[Number(4.0)]") && !tree.contains("Review"), "{tree}");
+}
+
+#[gpui::test]
 fn pane_header_divider_faces_the_terminal(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();

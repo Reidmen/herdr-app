@@ -1004,6 +1004,10 @@ What's about the user, never a look:
   alert MP3 and `done` the one `playSound("done")` plays (path absolute or
   relative to `~/.config/herdr-app`). Changes apply live, including the Play
   button in Settings > Notifications.
+  Herdr's alert gives a toast mod `state` (`permission`, `question`,
+  `signin`, `needs` or `error`), `name`, `request`, `place` and `program`
+  beside `title`, `body` and `action`; the shipped toast shows the row's glyph
+  and word with a Review button, which only opens the terminal.
 - `notifications`: `"in_app"` (default) shows app and agent notifications as
   toasts. `"system"` sends them to the OS. Change this live in Settings > Notifications.
 - `core`: the herdr-core binary to use, when it isn't where Herdr looks

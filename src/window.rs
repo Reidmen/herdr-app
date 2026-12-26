@@ -4671,7 +4671,7 @@ impl AppWindow {
             props["fitHeight"] = json!(fit_toast);
         }
         let size = match kind {
-            OverlayKind::Toast => size(340.0, if fit_toast { 0.85 } else { num("height", 72.0) }),
+            OverlayKind::Toast => size(320.0, if fit_toast { 0.85 } else { num("height", 72.0) }),
             // No size: as big as its content (0 = unset).
             OverlayKind::Window => size(num("width", 0.0), num("height", 0.0)),
             // No height: as tall as the content, up to most of the window.
