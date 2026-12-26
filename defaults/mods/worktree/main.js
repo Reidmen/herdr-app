@@ -12,6 +12,25 @@ function place(s, all = panes()) {
   return all.find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder || null;
 }
 
+// The agents that closing a space would interrupt, as Herdr's close question
+// counts them: working or asking, and the helpers that end with what closes.
+function interrupted(space, all = terminals(), shown = panes()) {
+  const tabs = new Set((space?.tabs ?? []).map((tab) => tab.id));
+  const doomed = shown.filter((p) => p.terminal && tabs.has(p.tab)).map((p) => p.terminal);
+  for (let i = 0; i < doomed.length; i++) {
+    for (const t of all) if (t.die_with_parent && t.parent === doomed[i] && !doomed.includes(t.address)) doomed.push(t.address);
+  }
+  return doomed.flatMap((address) => {
+    const t = all.find((one) => one.address === address);
+    const words = t ? [t.status, ...Object.values(t.records ?? {}).map((r) => r.state)] : [];
+    const doing = words.includes("blocked") ? "waits for your answer" : words.includes("working") ? "is still working" : null;
+    if (!doing) return [];
+    const program = t.program?.name;
+    const name = [shown.find((p) => p.terminal === address)?.name, t.name, t.title].find((n) => n && n.toLowerCase() !== program?.toLowerCase());
+    return [{ address, doing, name: program && name ? `${program} (${name})` : program ?? name ?? address }];
+  });
+}
+
 // The mod owns this preference; paths belong to the space's machine, not the app.
 async function root(userHome) {
   const raw = await readTextFile(`${appHome()}/settings.json`);
@@ -238,6 +257,8 @@ export default class Worktree extends View {
 
   async remove(cx) {
     const s = this.space();
+    // What the dialog named when it was confirmed.
+    const named = new Set(interrupted(s).map((agent) => agent.address));
     const status = await git(this.repo.top, ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain"], this.on);
     if (!status.ok) return status.err || "git status failed.";
     // git refuses a worktree with submodules unless forced, because their
@@ -255,6 +276,8 @@ export default class Worktree extends View {
     const lock = checkout?.find((field) => field === "locked" || field.startsWith("locked "));
     if (lock) return lock === "locked" ? "This worktree is locked." : `This worktree is locked: ${lock.slice(7)}`;
 
+    const others = interrupted(this.space()).filter((agent) => !named.has(agent.address));
+    if (others.length) return `${others.map((agent) => `${agent.name} ${agent.doing}`).join(". ")}. Enter again ends it and removes the worktree.`;
     if (s?.id) {
       const tabs = new Set(s.tabs.map((tab) => tab.id));
       this.closingTerminals = new Set(panes().filter((p) => p.terminal && tabs.has(p.tab)).map((p) => p.terminal));
@@ -382,6 +405,7 @@ export default class Worktree extends View {
       .child(div().font_semibold().text_color(t.foreground).child(title))
       .when(r !== null || !this.error, (el) => el.child(div().text_color(t.muted).child(detail)))
       .when(remove && this.dirty, (el) => el.child(div().text_color(t.error ?? t.blocked).child("It has uncommitted changes: they will be lost.")))
+      .when(remove && !blocked, (el) => el.children(interrupted(s).map((agent) => div().text_color(t.error ?? t.blocked).child(`${agent.name} ${agent.doing}: it ends.`))))
       .when(remove && this.unpushed.length > 0, (el) => el.child(div().text_color(t.error ?? t.blocked).child(`Submodule ${this.unpushed.join(", ")} has commits that aren't pushed anywhere: they will be lost.`)))
       .when(!remove && !blocked, (el) =>
         el.child(

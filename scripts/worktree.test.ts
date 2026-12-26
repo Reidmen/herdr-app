@@ -245,7 +245,7 @@ async function withLinkedCheckout(runTest: (main: string, linked: string) => Pro
 }
 
 function removeDialog(folder: string, { branch, exec = execute, terminals = () => [], sleep = async () => {} }: {
-  branch?: string; exec?: typeof execute; terminals?: () => { address: string; state: string }[]; sleep?: () => Promise<void>;
+  branch?: string; exec?: typeof execute; terminals?: () => { address: string; state: string; [more: string]: unknown }[]; sleep?: () => Promise<void>;
 } = {}) {
   const closedSpaces: { id: string; checkoutPresent: boolean }[] = [];
   const closedOverlays: string[] = [];
@@ -347,6 +347,39 @@ test("remove reports a late Git refusal after closing the space", async () => {
     expect(dialog.closedSpaces).toEqual([{ id: "target", checkoutPresent: true }]);
     expect(dialog.closedOverlays).toEqual([]);
     expect(existsSync(linked)).toBe(true);
+  });
+});
+
+test("remove names the agents it ends, and asks again about one it did not name", async () => {
+  await withLinkedCheckout(async (_main, linked) => {
+    let helper = "idle", live = "live";
+    const dialog = removeDialog(linked, {
+      terminals: () => [
+        { address: "t1", state: live, status: "working", program: { name: "Codex" }, title: "Add retry jitter" },
+        // Ends with t1, and has no pane of its own.
+        { address: "t2", state: live, status: helper, parent: "t1", die_with_parent: true, program: { name: "Claude Code" }, name: "review" },
+        { address: "t3", state: "live", status: "working", program: { name: "Amp" } },
+      ],
+      sleep: async () => { live = "finished"; },
+      exec: (command, args, options) => {
+        // Git was asked about the checkout; meanwhile the helper starts to ask.
+        if (args.includes("list") && args.includes("worktree")) helper = "blocked";
+        return execute(command, args, options);
+      },
+    });
+    await dialog.ready;
+    const shown = () => textOf(dialog.worktree.render({}).node);
+    expect(shown()).toContain("Codex (Add retry jitter) is still working: it ends.");
+    expect(shown()).not.toContain("Claude Code");
+    expect(shown()).not.toContain("Amp");
+    await dialog.enter();
+    expect(dialog.closedSpaces).toEqual([]);
+    expect(existsSync(linked)).toBe(true);
+    expect(shown()).toContain("Claude Code (review) waits for your answer: it ends.");
+    expect(dialog.worktree.error).toContain("Enter again");
+    await dialog.enter();
+    expect(dialog.closedSpaces).toHaveLength(1);
+    expect(existsSync(linked)).toBe(false);
   });
 });
 
