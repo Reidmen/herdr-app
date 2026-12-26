@@ -516,7 +516,7 @@ Close an overlay (default: the top dialog or popup).
 
 ## `app.help`
 
-Toggle the keys dialog.
+Open the keys by name, a page beside the sidebar; calling again closes it.
 
 No arguments.
 
@@ -549,7 +549,7 @@ No arguments.
 
 ## `app.settings`
 
-Open Settings. Sections are machines (the default), look, keyboard (the Input page), alerts (Notifications), updates and privacy.
+Open Settings, a page in the window. Sections are machines (the default), look, keyboard (Input: the keys), alerts (Notifications), updates and privacy.
 
 | Argument | Required |
 |---|---|

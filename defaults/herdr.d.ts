@@ -478,8 +478,16 @@ export interface OverlaySpec {
    *  the mod); dragged by any press the mod doesn't stop (`cx.stop_propagation()` on its controls'
    *  mouse down) and stays where dropped; the one pressed last is on top; at `at` (its top left),
    *  else centered; as big as its content unless width/height. It doesn't take the keyboard
-   *  when it opens (a mod may focus itself). A layout switch closes windows. */
-  kind?: "dialog" | "popup" | "window";
+   *  when it opens (a mod may focus itself). A layout switch closes windows.
+   *  page: a screen in the window, in place of the layout (or of the node `over`): Settings, Keys
+   *  and Connect a machine are pages. It fills its place, hides what is under it and holds the
+   *  keyboard; one shows at a time. Esc leaves it (or `on_action("overlay.close")` in the mod),
+   *  and so does going to a terminal, tab or space. A mod whose mod.json says `"kind": "page"`
+   *  opens as one from anywhere. */
+  kind?: "dialog" | "popup" | "window" | "page";
+  /** A page: the id of the layout node it takes the place of, such as Herdr's `work` (all but the
+   *  sidebar). The whole window without it, or where the shown layout has no such node. */
+  over?: string;
   /** A dialog a click beside it doesn't close (Esc and its own buttons still do). */
   modal?: boolean;
   /** "none": no border, rounded corners, shadow or background around it; the mod draws its own. */

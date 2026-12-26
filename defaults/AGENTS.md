@@ -203,13 +203,16 @@ maps it. A theme's `ask` and `error` colors are optional: `blocked` stands
 in. Right-click an agent row for Pin, Mark read and, while it works, Send
 Esc; the row then says Esc sent, Still working or Stopped. Every shipped
 mod that shows a state reads it from `reason.js`, the other layouts' too.
-A changed state, a shelf's rows, a toast and the close question move into
-place once (`motion.js`: opacity, left and top, and a new glyph grows in). The app's badge
+A changed state and a shelf's rows move into
+place once (`motion.js`: opacity, left and top, and a new glyph grows in); Herdr brings a notice and
+a dialog in itself. The app's badge
 (macOS) counts the rows that ask or failed, set by `sheet-tabs`, also while
 the sidebar is hidden.
 `sheet-tabs` shows tabs, opens the new-tab menu and remembers the Files or
-Changes panel per space. The welcome sets which panels are available in
-shared `"workspace.panels"`. `sheet-pane` draws pane headers. There is no
+Changes panel per space. Changes has a block for each changed file, folded with a click or Enter,
+and a message with Commit; the control in the panel's head goes to Files. Flat's bar draws that
+head on its own line (`panel-head.js`). The welcome (`app.welcome`, in All keys and the palette; nothing opens it by itself)
+sets which panels are available in shared `"workspace.panels"`. `sheet-pane` draws pane headers. There is no
 status row; each pane header ends in a More button that opens the pane menu
 (`terminal_menu`: rename, split, zoom, close), where a row that would end a
 working or asking agent says so ("Close pane, ends Codex"). While an agent
@@ -965,8 +968,8 @@ The main ones:
   (personal tree edits; on shipped layouts only click/look fields change),
   `layout.reset {name?}` (reset a shipped layout and its clicks),
   `layout.clone {name, as?}` (duplicate, then switch; default `<name>-copy`).
-- App: `mod.clone {name, as?}` (duplicate; default `<name>-copy`), `mod.open {name}` (again: closes it), `overlay.close {id?}`, `app.help` (again: closes it), `app.palette` (again: closes it), `app.settings {section?}` (open or raise the movable Settings window and optionally select a section)
-  (sections: `look`, `machines`, `alerts`, `updates`, `privacy`, and `keyboard` on macOS; Machines lists, updates, renames and removes ssh machines; settings edit the same files you do).
+- App: `mod.clone {name, as?}` (duplicate; default `<name>-copy`), `mod.open {name}` (again: closes it), `overlay.close {id?}`, `app.help` (the keys by name, as a page beside the sidebar; again: closes it), `app.palette` (again: closes it), `app.settings {section?}` (open Settings, a page over the whole window, and optionally select a section; Esc goes back to the terminals)
+  (sections: `look`, `machines`, `alerts`, `updates`, `privacy`, and `keyboard` (Input: the keys, and on a Mac what Option does); Machines lists, updates, renames and removes ssh machines; settings edit the same files you do).
   `app.check_updates` (check on demand, including when automatic checks are off), `app.download_update` (stage a release reported by `updates().app.available`), `app.update_core` (a newer herdr-core of this generation, terminals kept;
   never one a package manager owns), `app.welcome`, `app.whats_new`, `app.feedback {message?, from?}` (from `"person"` or `"agent"`; opens a review window, where the person can paste up to 3 screenshots; never sends until the person clicks Send), `app.reset`,
   `app.theme {name}`, `app.zoom_in`, `app.zoom_out`, `app.zoom_reset`,
@@ -976,11 +979,15 @@ The main ones:
   Add a machine opens Your herd by default. Sign in to start a herd, paste an
   invite to join one, or create a one-time QR and join command for another
   device. Closing an open invite cancels its code. The Over SSH tab (Connect a
-  machine) has three steps. Host: type a name or `user@host`, or Add one of the
-  named ssh-config hosts. Checks: Machine reached, Login and herdr-core found,
-  each OK, Checking or Refused; a failed one shows the exact command with Copy
-  command and Retry, and the step updates by itself once the machine is added
-  from a terminal. Connected: what runs there, and Show its spaces. Update remote cores older than 0.1.13 from Settings → Your herd so children started there end with their parent by default.
+  machine) is a page beside the sidebar; Esc goes back. Host: type a name or
+  `user@host`, or Add one of the named ssh-config hosts. Checks: `hc machine add`
+  makes them in one ssh call and answers once, so only the machine is Checking
+  until then; after it, the checks reached are listed: Machine reached, Logged
+  in and herdr-core found, or the one that failed (Not found, No answer,
+  Refused, Missing, Too old) with one sentence, the exact command to run with
+  Copy command, and Retry. The page updates by itself once the machine is added
+  from a terminal. When all passed it counts what runs there and offers its
+  spaces, else to open an agent that runs without one. Update remote cores older than 0.1.13 from Settings → Your herd so children started there end with their parent by default.
   When an added machine can't be reached, `mods/machine-notice` floats a notice
   at the lower right of the default layout ("vps is offline / Since 09:12" with
   Retry, Reconnecting, or Key refused with Log in), then "vps is connected" for
@@ -1558,12 +1565,19 @@ All of it is in `herdr.d.ts`. In short:
   Terminal copy/paste and implicit right-click routing follow the focused block.
 - Floating: `placement()` (null unless this copy floats).
 - Act: `run(command, args)`.
-- Overlays: `openOverlay({ mod, props, kind: "dialog" | "popup" | "window", width, height, at, frame })`
+- Overlays: `openOverlay({ mod, props, kind: "dialog" | "popup" | "window" | "page", width, height, at, frame })`
   returns an id; the mod gets `props().overlay` and closes itself with
   `closeOverlay(id)`; Esc closes the top dialog or popup. `frame: "none"`
   drops Herdr's border, corners and shadow so the mod draws its own.
   `notify({ title, body, level, icon, timeout })` posts a notification using the
   delivery selected in Settings > Notifications. In-app delivery uses the layout's toast mod.
+- Pages (`kind: "page"`): a screen in the window, not a dialog on it: Settings, Keys and Connect a
+  machine are pages. It takes the place of the whole window, or of the layout node named by
+  `over` (`"work"`: all of Herdr's layout but the sidebar), and holds the keyboard. One shows at a
+  time. Esc leaves it, and so does any command that shows a terminal, tab or space, unless told
+  `"focus": false`. Say `"overlay": { "kind": "page", "over": "work" }` in `mod.json` and it opens
+  as one from anywhere. A page that steps back on Esc first takes `on_action("overlay.close")`.
+- Herdr brings a dialog and a notice in as a whole, frame and all: don't fade their content in yourself.
 - Windows (`kind: "window"`): stay open until closed, over the layout and
   under dialogs; a press the mod doesn't stop drags it (stop it on your
   controls, like a title bar's buttons), it stays where dropped, and the one

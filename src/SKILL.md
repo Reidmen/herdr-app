@@ -86,9 +86,11 @@ Use `commands` to confirm the command's exact shape:
 herdr-app do pane.split '{"direction":"right","pane":"p12"}'
 ```
 
-`app.settings {section?}` opens or raises the movable Settings window. With a
+`app.settings {section?}` opens Settings, a page over the whole window. With a
 section, it selects that page. Escape backs out of the current picker, edit,
-or device page before it closes Settings.
+or device page, then goes back to the terminals; so does any command that
+shows a terminal, tab or space (unless `"focus": false`). `app.help` opens
+the keys as a page beside the sidebar.
 
 `pane.swap {pane?, direction | target}` trades the places of `pane` (default:
 the focused one) and its neighbor in a direction, or `target`, another pane of

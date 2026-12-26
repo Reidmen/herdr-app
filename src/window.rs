@@ -5,10 +5,12 @@
 //! anything: keys, mods, menus and agents all run them.
 
 use crate::hc::Core;
+mod arrive;
 mod corners;
 mod empty;
 mod floats;
 mod movable;
+mod page;
 mod pane_drag;
 mod pane_size;
 mod titlebar;
@@ -389,12 +391,14 @@ enum OverlayKind {
     /// Stays until closed, moves where it's dropped, comes to the front when
     /// pressed (`movable.rs`). Never holds the keyboard on its own.
     Window,
+    /// A screen in the window, in place of the layout or one of its nodes (`page.rs`).
+    Page,
 }
 
 impl OverlayKind {
-    /// Dialogs and popups hold the keyboard while open (Esc closes them).
+    /// Dialogs, popups and pages hold the keyboard while open (Esc closes them).
     fn modal_keys(self) -> bool {
-        matches!(self, OverlayKind::Dialog | OverlayKind::Popup)
+        matches!(self, OverlayKind::Dialog | OverlayKind::Popup | OverlayKind::Page)
     }
 }
 
@@ -427,6 +431,8 @@ struct Overlay {
     /// The app's own screen (a `frame-` mod: What's new, the welcome): only
     /// its own close ends it, never a layout switch.
     frame: bool,
+    /// A page: the layout node it takes the place of (None: the window).
+    over: Option<String>,
 }
 
 enum DividerResize {
@@ -1731,9 +1737,9 @@ impl AppWindow {
         let (terms, _) = self.visible();
         // A swapped-in terminal is drawn instead of its pane's own.
         let covered: HashSet<&str> = terms.iter().filter_map(|(slot, _)| slot.strip_suffix(SWAP)).collect();
-        let mut out: Vec<String> = terms.iter().filter(|(slot, _)| !covered.contains(slot.as_str())).map(|(_, a)| a.clone()).collect();
+        let mut out: Vec<String> = terms.iter().filter(|(slot, _)| !covered.contains(slot.as_str()) && !self.under_page(slot.strip_suffix(SWAP).unwrap_or(slot))).map(|(_, a)| a.clone()).collect();
         if self.shows_agent() {
-            out.extend(self.shown_agent());
+            out.extend(self.shown_agent().filter(|_| self.page().is_none()));
         }
         out
     }
@@ -3499,7 +3505,7 @@ impl AppWindow {
     fn confirm_close(&mut self, title: &str, detail: &str, ends: Vec<Value>, command: &str, args: Value, window: &mut Window, cx: &mut Context<Self>) {
         // One at a time: asking again replaces the open question.
         self.close_overlay("close-confirm", window, cx);
-        let spec = json!({ "mod": "confirm", "kind": "dialog", "width": 360,
+        let spec = json!({ "mod": "confirm", "kind": "dialog", "width": 380,
             "props": { "title": title, "detail": detail, "ends": ends, "command": { "name": command, "args": args } } });
         self.open_overlay("close-confirm".into(), spec, window, cx);
     }
@@ -3612,7 +3618,17 @@ impl AppWindow {
         self.run_command(name, args, person, &mut None, window, cx)
     }
 
-    fn run_command(&mut self, name: &str, mut args: Value, person: bool, reply: &mut Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) -> Value {
+    /// Runs a command; one that goes to a terminal, tab or space also leaves a page that hides it.
+    fn run_command(&mut self, name: &str, args: Value, person: bool, reply: &mut Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) -> Value {
+        let leaves = self.page().is_some() && page::goes_to_the_layout(crate::keys::current(name).split(':').next().unwrap_or(name), &args);
+        let said = self.run_named(name, args, person, reply, window, cx);
+        if leaves && said.get("error").is_none() {
+            self.leave_pages(window, cx);
+        }
+        said
+    }
+
+    fn run_named(&mut self, name: &str, mut args: Value, person: bool, reply: &mut Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) -> Value {
         // A mod someone edited under 0.1.0 still says project.* / context.*.
         let current = crate::keys::current(name);
         let name = current.as_str();
@@ -3631,7 +3647,7 @@ impl AppWindow {
                 s.extend(extra.clone());
             }
             args = short;
-            return self.run_command(n, args, person, reply, window, cx);
+            return self.run_named(n, args, person, reply, window, cx);
         }
         let Some(command) = crate::commands::find(name) else {
             // `<mod>.<command>` goes to that mod's nextCommand().
@@ -4347,7 +4363,7 @@ impl AppWindow {
                 if self.overlays.iter().any(|o| o.id == "palette") {
                     self.close_overlay("palette", window, cx);
                 } else {
-                    let spec = json!({ "mod": "frame-palette", "kind": "popup", "at": "top", "offset": 60, "width": 620, "height": 0.85, "radius": 24, "dim": true });
+                    let spec = json!({ "mod": "frame-palette", "kind": "popup", "at": "top", "offset": 52, "width": 540, "height": 0.85, "radius": 24, "dim": true });
                     self.open_overlay("palette".into(), spec, window, cx);
                 }
                 return;
@@ -4366,15 +4382,12 @@ impl AppWindow {
             "app.settings" => {
                 let section = Self::owned(a, "section");
                 if self.overlays.iter().any(|o| o.id == "settings") {
-                    self.raise_window("settings", cx);
                     if let Some(copy) = self.copies.get("overlay:settings") {
                         let command = section.map_or_else(|| "focus".into(), |section| format!("section:{section}"));
                         mods::send_command_to(copy.id, &command);
                     }
                 } else {
-                    let width = (f32::from(window.viewport_size().width) / settings::zoom() - 24.0).clamp(1.0, 920.0);
-                    let spec = json!({ "mod": "frame-settings", "kind": "window", "key": "settings", "frame": true,
-                        "width": width, "props": { "section": section } });
+                    let spec = json!({ "mod": "frame-settings", "kind": "page", "props": { "section": section } });
                     self.open_overlay("settings".into(), spec, window, cx);
                 }
                 return;
@@ -4402,7 +4415,8 @@ impl AppWindow {
                 if self.overlays.iter().any(|o| o.id == "help") {
                     self.close_overlay("help", window, cx);
                 } else {
-                    let spec = json!({ "mod": "help", "kind": "dialog", "width": 640, "height": 520 });
+                    // The keys page of Settings, beside the sidebar.
+                    let spec = json!({ "mod": "frame-settings", "kind": "page", "over": "work", "props": { "section": "keyboard", "alone": true } });
                     self.open_overlay("help".into(), spec, window, cx);
                 }
                 return;
@@ -4636,11 +4650,13 @@ impl AppWindow {
         self.open_overlay(mods::new_overlay_id(), spec, window, cx);
     }
 
-    fn open_overlay(&mut self, id: String, spec: Value, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_overlay(&mut self, id: String, mut spec: Value, window: &mut Window, cx: &mut Context<Self>) {
+        self.as_its_page(&mut spec);
         let kind = match spec.get("kind").and_then(Value::as_str) {
             Some("popup") => OverlayKind::Popup,
             Some("toast") => OverlayKind::Toast,
             Some("window") => OverlayKind::Window,
+            Some("page") => OverlayKind::Page,
             _ => OverlayKind::Dialog,
         };
         if kind == OverlayKind::Toast && self.person.notifications == settings::NotificationDelivery::System {
@@ -4671,7 +4687,7 @@ impl AppWindow {
             place = old.1.or(place);
             self.remove_overlay(&old.0, window, cx);
         }
-        let layout = spec.get("layout").filter(|_| kind != OverlayKind::Toast).and_then(|l| match serde_json::from_value::<Node>(l.clone()) {
+        let layout = spec.get("layout").filter(|_| !matches!(kind, OverlayKind::Toast | OverlayKind::Page)).and_then(|l| match serde_json::from_value::<Node>(l.clone()) {
             Ok(n) => Some(overlay_layout(n, &id)),
             Err(e) => {
                 tracing::warn!("overlay layout: {e}");
@@ -4714,9 +4730,13 @@ impl AppWindow {
             _ => 5000.0,
         });
         let slot = format!("overlay:{id}");
+        // One page at a time: the next takes its place.
+        if kind == OverlayKind::Page {
+            self.leave_pages(window, cx);
+        }
         // The frame takes the keyboard first, so a mod that focuses itself while loading wins.
         let focus = cx.focus_handle();
-        if kind.modal_keys() || id == "settings" {
+        if kind.modal_keys() {
             focus.focus(window, cx);
         }
         if layout.is_none() {
@@ -4749,6 +4769,7 @@ impl AppWindow {
             place,
             key: key.clone(),
             frame: spec.get("mod").and_then(Value::as_str).is_some_and(|m| m.starts_with("frame-")),
+            over: spec.get("over").and_then(Value::as_str).filter(|_| kind == OverlayKind::Page).map(str::to_owned),
         });
         if let Some(k) = &key {
             if spec.get("keep").and_then(Value::as_bool) == Some(true) {
@@ -5659,7 +5680,7 @@ impl AppWindow {
                 // Not cached here: ShellRoot caches the mod's view itself and draws its
                 // spinners over it, waking only itself (GPUI rebuilds all under a cached
                 // view that changed, so a spinner step would rebuild the mod).
-                .map(|d| if in_overlay { d.h_auto().min_h_0().flex().flex_col().child(root.clone()) } else { d.child(root.clone()) })
+                .map(|d| if in_overlay && !self.page().is_some_and(|o| o.slot == slot) { d.h_auto().min_h_0().flex().flex_col().child(root.clone()) } else { d.child(root.clone()) })
                 .into_any_element(),
             Some(Copy { error, inst, .. }) => div()
                 .id(SharedString::from(format!("err-{slot}")))
@@ -5860,7 +5881,7 @@ impl AppWindow {
         let mut toasts = Vec::new();
         let inset = settings::z(ui::EDGE);
         let gap = settings::z(8.0);
-        for o in &self.overlays {
+        for o in self.overlays.iter().filter(|o| o.kind != OverlayKind::Page) {
             let id = o.id.clone();
             // Up to 1: a share of the window (terminals in overlays want room, not px).
             let span = |v: f32, full: Pixels| if v <= 1.0 { full * v } else { settings::z(v) };
@@ -5883,7 +5904,7 @@ impl AppWindow {
                         OverlayKind::Popup => ui::Over::Menu,
                         OverlayKind::Dialog => ui::Over::Dialog,
                         OverlayKind::Toast => ui::Over::Toast,
-                        OverlayKind::Window => ui::Over::Window,
+                        OverlayKind::Window | OverlayKind::Page => ui::Over::Window,
                     };
                     ui::frame(d, over, None, o.radius, o.dim)
                 })
@@ -5922,7 +5943,7 @@ impl AppWindow {
                         .items_center()
                         .justify_center()
                         .when(!o.modal, |d| d.on_mouse_down(MouseButton::Left, cx.listener(move |this, _, w, cx| this.close_overlay(&id, w, cx))))
-                        .child(body)
+                        .child(arrive::arrive(body, &o.id, arrive::DIALOG))
                         .map(|d| if o.dim { ui::dimmed(d, &o.id) } else { d.into_any_element() }),
                 ),
                 OverlayKind::Popup => {
@@ -5945,10 +5966,11 @@ impl AppWindow {
                     );
                 }
                 OverlayKind::Toast => {
-                    let (slot, card) = OverlaySlot::new(body, Some(TOAST_STACK_ID));
+                    let (slot, card) = OverlaySlot::new(arrive::arrive(body, &o.id, arrive::NOTICE), Some(TOAST_STACK_ID));
                     toasts.push(slot);
                     overlays.push(card);
                 }
+                OverlayKind::Page => {}
             }
         }
         let core = crate::update::core();
@@ -6741,6 +6763,7 @@ impl Render for AppWindow {
         let background = c("background");
         let scope = corners::Scope::root(self.chrome.window_blur, background);
         let tree = self.render_node(self.shown_chrome(), &focused, None, scope, &mut rendered_dividers, cx);
+        let tree = self.with_page(tree, cx);
         let tree = self.window_frame(tree, window, cx);
         let overlays = self.render_overlays(window.viewport_size(), &mut rendered_dividers, cx);
         // GPUI drops a removed handle without sending its hover-leave callback.
@@ -7516,6 +7539,76 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         assert!(out.status.success() && log.contains("1 passed"), "{log}");
+    }
+
+    #[test]
+    fn a_page_takes_the_place_of_its_node_until_someone_goes_to_a_terminal() {
+        in_own_process("pages");
+    }
+
+    #[gpui::test]
+    fn pages(cx: &mut gpui::TestAppContext) {
+        use gpui::{point, px, size};
+        use serde_json::json;
+        if !running_alone("pages") { return; }
+        let folder = crate::mods::mods_dir().join("board");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("mod.json"), r#"{ "place": "none", "overlay": { "kind": "page", "over": "work" } }"#).unwrap();
+        std::fs::write(folder.join("main.js"), "import { div } from 'gpui-kit'; export default () => div();").unwrap();
+        let (view, cx) = open_window(cx, "side", "export default () => null;", json!({ "id": "root", "type": "row", "children": [
+            { "id": "side", "type": "block", "size": { "px": 200 }, "content": { "mod": "side" } },
+            { "id": "work", "type": "column", "children": [{ "id": "main", "type": "block", "content": { "terminal": "t1" } }] },
+        ] }));
+        cx.simulate_resize(size(px(1000.0), px(600.0)));
+        cx.run_until_parked();
+        let run = |cx: &mut gpui::VisualTestContext, name: &str, args: serde_json::Value| {
+            cx.update(|window, cx| view.update(cx, |this, cx| { this.run_as(name, args, false, window, cx); }));
+            cx.run_until_parked();
+        };
+        let pages = |cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Page).map(|o| o.id.clone()).collect::<Vec<_>>());
+        assert_eq!(view.update(cx, |this, _| this.visible_addresses()), ["t1"]);
+        // Asked for as a dialog, as older mods do: it opens as the page it is.
+        cx.update(|window, cx| view.update(cx, |this, cx| this.open_overlay("mod-board".into(), json!({ "mod": "board", "kind": "dialog", "width": 620 }), window, cx)));
+        cx.run_until_parked();
+        assert_eq!(pages(cx), ["mod-board"]);
+        assert_eq!(cx.debug_bounds("page").unwrap(), gpui::bounds(point(px(200.0), px(0.0)), size(px(800.0), px(600.0))));
+        // Nobody looks at a terminal under it, and it has the keyboard.
+        assert!(view.update(cx, |this, _| this.visible_addresses()).is_empty());
+        assert!(cx.update(|window, cx| view.read(cx).page().unwrap().focus.contains_focused(window, cx)));
+        // Esc leaves it.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(pages(cx).is_empty());
+        assert_eq!(view.update(cx, |this, _| this.visible_addresses()), ["t1"]);
+
+        // Settings has the whole window; Keys opens beside the sidebar and takes its place.
+        run(cx, "app.settings", json!({}));
+        assert_eq!((pages(cx), cx.debug_bounds("page").unwrap().size), (vec!["settings".to_owned()], size(px(1000.0), px(600.0))));
+        run(cx, "app.help", json!({}));
+        assert_eq!((pages(cx), cx.debug_bounds("page").unwrap().size.width), (vec!["help".to_owned()], px(800.0)));
+        // A place the layout doesn't show: the whole window.
+        run(cx, "layout.hide", json!({ "id": "work" }));
+        assert_eq!(cx.debug_bounds("page").unwrap().size.width, px(1000.0));
+        run(cx, "layout.show", json!({ "id": "work" }));
+        // A command that leaves the terminals alone leaves the page; one that shows a terminal doesn't.
+        run(cx, "app.zoom_reset", json!({}));
+        assert_eq!(pages(cx), ["help"]);
+        run(cx, "pane.focus", json!({ "terminal": "t1" }));
+        assert!(pages(cx).is_empty());
+        // `app.help` again closes it, as it says.
+        run(cx, "app.help", json!({}));
+        run(cx, "app.help", json!({}));
+        assert!(pages(cx).is_empty());
+
+        use super::page::goes_to_the_layout as goes;
+        assert!(goes("tab.new", &json!({})) && goes("agent.focus", &json!({ "terminal": "t1" })) && goes("space.select", &serde_json::Value::Null));
+        assert!(!goes("tab.new", &json!({ "focus": false })) && !goes("tab.close", &json!({})) && !goes("app.theme", &json!({})) && !goes("layout.switch", &json!({})));
+
+        // A second key of the person's own doesn't take the first one's place in what Herdr says.
+        std::fs::write(crate::keys::path(), r#"{"global":{"ctrl-alt-n":"tab.new","ctrl-shift-t":"tab.new"}}"#).unwrap();
+        let told = crate::keys::listing().into_iter().find(|(_, _, action)| action == "tab.new").map(|(_, key, _)| key);
+        let shipped = if cfg!(target_os = "macos") { "ctrl-alt-n" } else { "ctrl-shift-t" };
+        assert_eq!(told.as_deref(), Some(shipped));
     }
 
     #[cfg(unix)]
