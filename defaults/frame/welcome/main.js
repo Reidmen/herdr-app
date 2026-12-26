@@ -3,6 +3,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
 import { spaces, run, theme, props, closeOverlay, setShared, shared, hc, appHome, readTextFile, writeTextFile, settings, layout, keys, window } from "herdr";
+import { pill } from "./button.js";
 
 // The agent mark and the Changes drawing sit with their owners; the rest is in the shared folder.
 const OWN = { agent: "icons/agent.svg", changes: "mods/changes/changes.svg" };
@@ -187,22 +188,7 @@ export default class Welcome extends View {
   }
 
   button(t, id, label, primary, onClick, icon) {
-    return h_flex()
-      .id(id)
-      .h(34)
-      .px(14)
-      .gap(8)
-      .items_center()
-      .rounded(9)
-      .cursor_pointer()
-      .text_size(13)
-      .font_medium()
-      .when(primary, (el) => el.bg(t.solid).text_color(t.solid_foreground).hover((s) => s.opacity(0.88)))
-      .when(!primary, (el) => el.text_color(t.muted).hover((s) => s.text_color(t.foreground).bg(t.hover)))
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click(onClick)
-      .child(label)
-      .when(Boolean(icon), (el) => el.child(svg(W(icon)).size(16)));
+    return pill(t, id, icon, label, onClick, { kind: primary ? "main" : "neutral" });
   }
 
   segment(t, items, now, onPick) {
@@ -333,7 +319,7 @@ export default class Welcome extends View {
     return v_flex()
       .gap(18)
       .child(this.title(t, "Herdr runs your terminals in the background", "The terminals and agents you open here don't live in this window. They run in herdr-core, a small background program on your computer. Close Herdr, update it, or let it crash, and your agents keep working. Open it again and everything is where you left it, as long as the computer is on."))
-      .child(this.feature(t, "agent", "Agents tell you when they need you", "A ring while one works, \u201cNeeds you\u201d when it asks something, a sound when it finishes."))
+      .child(this.feature(t, "agent", "Agents tell you when they need you", "A ring while one works, the reason when it asks (Permission, Question, Sign in), a check when it is done."))
       .child(this.feature(t, "list-tree", "Agents can start helpers", "They show up under the agent that started them. Click one to watch it."))
       .child(this.feature(t, "server", "Your other machines, in the same window", "A server or a Mac mini runs its own herdr-core, so its agents keep going even while this laptop sleeps."))
       .child(div().h(1).bg(t.border))
@@ -390,10 +376,10 @@ export default class Welcome extends View {
               .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
               .on_click(() => run("mod.open", { name: "machine-add" }))
               .child(svg(W("plus")).size(16))
-              .child(herd ? "Set up your herd or add a machine" : "Add a machine"),
+              .child(herd ? "Set up your herd or add a machine" : "Connect a machine"),
           ),
       )
-      .child(this.para(t, "Not now? Add machine is in the machine menu at the bottom of the sidebar."));
+      .child(this.para(t, "Not now? Connect a machine is in Settings, under Machines."));
   }
 
   panelCard(t, p) {
@@ -604,7 +590,7 @@ export default class Welcome extends View {
           .border_color(t.border)
           .child(div().pl(6).child(dots))
           .child(div().flex_1())
-          .when(this.page > 1, (el) => el.child(this.button(t, "w-back", "Back", false, (_e, cx) => go(this.page - 1, cx))))
+          .when(this.page > 1, (el) => el.child(this.button(t, "w-back", "Back", false, (_e, cx) => go(this.page - 1, cx), "chevron-left")))
           .child(
             this.page < PAGES
               ? this.button(t, "w-next", this.page === 2 && !this.machines.length ? "Not now" : "Next", true, (_e, cx) => go(this.page + 1, cx), "arrow-right")

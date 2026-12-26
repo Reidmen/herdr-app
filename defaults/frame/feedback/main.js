@@ -1,6 +1,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { theme, props, closeOverlay, feedbackPreview, feedbackPasteImage, feedbackPickImages, feedbackAttachImages, feedbackClearImages, sendFeedback } from "herdr";
+import { pill } from "./button.js";
 
 const MAX_SHOTS = 3;
 
@@ -54,14 +55,11 @@ export default class Feedback extends View {
         .on_click((_e, cx) => { this.shots.splice(i, 1); this.error = null; cx.notify(); }).child(svg("mods/workspace-chrome/x.svg").size(16)));
     return h_flex().w_full().gap(8).items_center()
       .children(this.shots.map(thumb))
-      .when(this.shots.length < MAX_SHOTS, (el) => el.child(this.button(t, "feedback-add", "Add screenshot", (_e, cx) => this.pick(cx))));
+      .when(this.shots.length < MAX_SHOTS, (el) => el.child(this.button(t, "feedback-add", "plus", "Add screenshot", (_e, cx) => this.pick(cx))));
   }
 
-  button(t, id, label, action, primary = false, disabled = false) {
-    return div().id(id).px(14).py(7).rounded(7).border_1().border_color(t.border)
-      .bg(primary && !disabled ? t.accent : t.raised)
-      .text_color(primary && !disabled ? t.accent_foreground : t.muted)
-      .cursor_pointer().on_click((e, cx) => { if (!disabled) action(e, cx); }).child(label);
+  button(t, id, icon, label, action, primary = false, disabled = false) {
+    return pill(t, id, icon, label, action, { kind: primary ? "main" : "neutral", off: disabled });
   }
 
   send(body, cx) {
@@ -109,7 +107,7 @@ export default class Feedback extends View {
             .children(JSON.stringify(body, null, 2).split("\n").map((line) => div().text_size(11).line_height("15px").text_color(t.dim).child(line))))))
       .when(Boolean(this.error), (el) => el.child(div().flex_none().px(24).pt(10).text_size(13).text_color(t.accent).child(this.error)))
       .child(h_flex().flex_none().px(24).py(16).gap(10).justify_end().on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .child(this.button(t, "feedback-cancel", this.sent ? "Done" : "Cancel", () => this.close()))
-        .when(!this.sent, (el) => el.child(this.button(t, "feedback-send", this.sending ? "Sending…" : "Send", (_e, cx) => this.send(body, cx), true, disabled))));
+        .child(this.button(t, "feedback-cancel", this.sent ? "check" : "x", this.sent ? "Done" : "Cancel", () => this.close()))
+        .when(!this.sent, (el) => el.child(this.button(t, "feedback-send", "arrow-right", this.sending ? "Sending…" : "Send", (_e, cx) => this.send(body, cx), true, disabled))));
   }
 }

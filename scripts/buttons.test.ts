@@ -8,7 +8,7 @@ const root = join(import.meta.dir, "..");
 const read = (path: string) => readFileSync(join(root, path), "utf8");
 const MODS = ["machine-add", "confirm", "prompt", "changes", "toast", "peek", "picker"];
 // The app's own screens carry the same pill (scripts/settings.test.ts checks their actions).
-const FRAME = ["settings"];
+const FRAME = ["settings", "welcome", "feedback", "whatsnew"];
 const copy = (mod: string) => `defaults/mods/${mod}/button.js`;
 const sources = (mod: string) => [...new Bun.Glob("*.js").scanSync(join(root, "defaults/mods", mod))]
   .filter((f) => f !== "button.js").map((f) => `defaults/mods/${mod}/${f}`);

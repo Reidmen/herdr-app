@@ -792,3 +792,12 @@ test("every Settings action is the one pill, with a drawing that exists", async 
   }
   expect(actions).toBeGreaterThan(15);
 });
+
+test("Welcome, Feedback and What's new draw their actions with the same pill", async () => {
+  for (const screen of ["welcome", "feedback", "whatsnew"]) {
+    const source = await Bun.file(new URL(`../defaults/frame/${screen}/main.js`, import.meta.url)).text();
+    expect(source, screen).toContain('import { pill } from "./button.js";');
+    // No look of its own: a filled box with its own corner radius.
+    expect(source, screen).not.toMatch(/bg\(t\.solid\)\.text_color\(t\.solid_foreground\)/);
+  }
+});
