@@ -8,7 +8,7 @@ import ts from "typescript";
 
 const root = join(import.meta.dir, "..");
 const read = (path: string) => readFileSync(join(root, path), "utf8");
-type Entry = { id: string; file: string | null; answers_kind: string; guess_alone: boolean; };
+type Entry = { id: string; file: string | null; source: string; answers_kind: string; guess_alone: boolean; };
 const map: Entry[] = JSON.parse(read("notes/icons.json"));
 const byFile = Map.groupBy(map.filter((e) => e.file), (e) => e.file!);
 const byId = new Map(map.map((e) => [e.id, e]));
@@ -161,9 +161,43 @@ test("Codex is the knot, filling its square like the other marks", () => {
 
 test("the shell is a prompt in a box, so it reads as a terminal and not as text", () => {
   const svg = read(byId.get("shell")!.file!);
-  expect(svg).toMatch(/<rect width="18" height="18" x="3" y="3" rx="2"/);
-  expect(paths(svg)).toEqual(["m7 11 2-2-2-2", "M11 13h4"]);
+  expect(paths(svg)).toEqual(["M8 9l3 3l-3 3", "M13 15l3 0", "M3 6a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2l0 -12"]);
   expect(byId.get("ask-run")!.file).toBe(byId.get("shell")!.file);
+});
+
+// The guide's own drawings, copied once from its symbols: a shipped file may not drift from them.
+const drawn: Record<string, { symbol: string; root: string; paths: string[] }> = JSON.parse(read("scripts/fixtures/guide-icons.json"));
+const attrs = (tag: string) => Object.fromEntries([...tag.matchAll(/([\w-]+)="([^"]*)"/g)].map((m) => [m[1], m[2]]));
+const body = (svg: string) => [...svg.matchAll(/<(?!\/|svg\b|title\b|!)[^>]*>/g)].map((m) => m[0]);
+
+test("every drawing the guide has is shipped path for path", () => {
+  expect(Object.keys(drawn).length).toBeGreaterThan(65);
+  for (const e of map) if (e.source === "guide" && e.file && e.id !== "sent") expect(Object.keys(drawn), e.id).toContain(e.file);
+  for (const [file, { symbol, root: paint, paths: want }] of Object.entries(drawn)) {
+    const svg = read(file);
+    const own = attrs(svg.match(/<svg\b[^>]*>/)![0]);
+    expect(own.viewBox, file).toBe(attrs(paint).viewBox);
+    const line = (d: string) => d.replace(/\s+/g, " ").trim();
+    expect(paths(svg).map(line), file).toEqual(want.map((p) => line(attrs(p).d)));
+    if (symbol.startsWith("m-")) continue; // An agent mark is checked for its colors above.
+    for (const k of ["fill", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin"]) expect(own[k], `${file} ${k}`).toBe(attrs(paint)[k]);
+    expect(body(svg).map(attrs), file).toEqual(want.map(attrs));
+  }
+});
+
+test("one family: every icon in use has the same grid and stroke, and none is of the old set", () => {
+  // Window buttons follow the system's thin ones; the sent tick is a mark of its own size.
+  const apart = (p: string) => /\/tabs\/win-|\/tick\.svg$/.test(p);
+  const programs = readdirSync(join(root, "defaults/icons")).filter((f) => f.endsWith(".svg")).map((f) => `defaults/icons/${f}`);
+  const glyphs = programs.filter((p) => read(p).includes('stroke="currentColor"'));
+  expect(glyphs.length).toBeGreaterThan(8);
+  for (const p of [...byFile.keys(), ...programs]) expect(read(p), p).not.toContain("lucide");
+  for (const p of [...glyphs, ...[...byFile.keys()].filter((p) => p.startsWith("defaults/mods/") && !apart(p))]) {
+    const own = attrs(read(p).match(/<svg\b[^>]*>/)![0]);
+    expect(own.viewBox, p).toBe("0 0 24 24");
+    if (own.fill === "none") expect([own["stroke-width"], own["stroke-linecap"], own["stroke-linejoin"]], p).toEqual(["2", "round", "round"]);
+    else expect(own.fill, p).toBe("currentColor");
+  }
 });
 
 // The guide: "By its kind. Desktop when the kind is not known", and core has no kind yet.
