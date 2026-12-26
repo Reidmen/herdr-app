@@ -165,3 +165,17 @@ test("Herdr 98's Close Program ends the program that was selected, or none", () 
   dialog.endTask();
   expect(killed).toEqual(["t2"]);
 });
+
+test("a menu whose row or pane went while it was open says so, does nothing, and closes on Escape", () => {
+  const M = load(["shared/menu-panel.js"], { ...gpui }, "{ MenuKeys, menuPanel }");
+  const keys = new M.MenuKeys(cx);
+  let chosen = 0, closed = 0;
+  const tree = M.menuPanel(theme(), "m", keys, [], () => chosen++, () => closed++);
+  expect(words(tree)).toEqual(["No longer there"]);
+  expect(all(tree).some((n) => n?.calls?.on_click)).toBe(false);
+  press(tree, "down");
+  press(tree, "enter");
+  expect([chosen, closed]).toEqual([0, 0]);
+  press(tree, "escape");
+  expect(closed).toBe(1);
+});

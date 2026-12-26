@@ -2,7 +2,7 @@ import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Popup, ScrollHandle } from "gpui-base";
 import { alpha } from "../button.js";
 import { mono } from "../ui.js";
-import { STATES, hue, linkOf, machineOf } from "../reason.js";
+import { STATES, elapsed, hue, linkOf, machineOf } from "../reason.js";
 import { here } from "../here.js";
 import { agents, hc, exec, run, updates, settings, shared, openOverlay, window } from "herdr";
 
@@ -122,6 +122,9 @@ export const herdPage = {
     if (this.machineBusy[machine]) return;
     if (action === "rename" && (!name?.trim() || name.trim() === machine)) return;
     this.machineBusy[machine] = action;
+    // How long it has taken is all that is known until hc has its answer.
+    (this.machineSince ??= {})[machine] = Date.now();
+    const clock = cx.timer?.every?.(1000, (cx) => cx.notify());
     delete this.machineResults[machine];
     this.machineEdit = null;
     this.handle.focus();
@@ -130,7 +133,8 @@ export const herdPage = {
       try {
         const args = ["machine", action, machine];
         if (action === "rename") args.push(name.trim());
-        const r = await hc(args);
+        // An update copies herdr-core over the network: minutes on a slow line.
+        const r = action === "update" ? await exec("hc", args, { timeout: 600000 }) : await hc(args);
         let payload = null;
         try { payload = JSON.parse(r.stdout || r.stderr); } catch {}
         if (r.code !== 0) throw new Error(payload?.error?.message || (r.stderr || r.stdout || "It didn't work.").trim());
@@ -149,9 +153,17 @@ export const herdPage = {
       } finally {
         await this.refreshMachines();
         delete this.machineBusy[machine];
+        clock?.cancel?.();
         cx.notify();
       }
     });
+  },
+
+  // "Updating 0:12", from its third second on.
+  busyWord(machine) {
+    const word = { update: "Updating", rename: "Renaming", rm: "Removing" }[this.machineBusy[machine]];
+    const ran = Date.now() - (this.machineSince?.[machine] ?? Date.now());
+    return ran > 2000 ? `${word} ${elapsed(ran)}` : `${word}…`;
   },
 
   olderCore(remote, local) {
@@ -239,7 +251,7 @@ export const herdPage = {
         // Herdr can't tell what kind of machine it is: the plain computer.
         icon: "mods/workspace-chrome/monitor.svg",
         title: m.name,
-        about: busy ? (busy === "update" ? "Updating…" : busy === "rename" ? "Renaming…" : "Removing…") : about,
+        about: busy ? this.busyWord(m.name) : about,
         mark: this.healthMark(t, health),
         onClick: (_e, cx) => this.openMachine(m.name, cx),
       }));
@@ -291,7 +303,7 @@ export const herdPage = {
     }
     const controls = h_flex().w_full().px(20).py(9).gap(8).flex_wrap().items_center();
     if (busy) controls.child(svg("mods/workspace-chrome/spinner.svg").size(16).text_color(t.working).spin(1600))
-      .child(div().text_size(12.5).text_color(t.muted).child(busy === "update" ? "Copying this computer's herdr-core. Its terminals keep running." : busy === "rename" ? "Renaming…" : "Removing…"));
+      .child(div().text_size(12.5).text_color(t.muted).child(busy === "update" ? `${this.busyWord(m.name)}: copying this computer's herdr-core. Its terminals keep running.` : this.busyWord(m.name)));
     else {
       const move = this.herdSwitch(t, m, members);
       if (move) controls.child(move);

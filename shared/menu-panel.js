@@ -101,6 +101,8 @@ export class MenuKeys {
 // menu's own keys and says true when it took one. tall: the most rows shown at once.
 export function menuPanel(t, id, keys, items, choose, close, { after = () => [], onKey = () => false, scroll = null, tall = 14 } = {}) {
   const press = (item, cx) => { keys.at = keyOf(item); choose(item, cx); cx.notify(); };
+  // What it was opened on went while it was open: that is said, and Escape closes it.
+  if (!items.length) items = [{ label: "No longer there", icon: "circle", off: true }];
   return v_flex().id(id).track_focus(keys.handle).role("menu").min_w(LEAST).max_w(MOST).min_h(0).p(PAD).bg(t.popover)
     .when(Boolean(scroll) && items.length > tall, (el) => el.h(tall * ROW + 2 * PAD).overflow_y_scrollbar().mode("hover").track_scroll(scroll))
     .on_key_down((e, cx) => {

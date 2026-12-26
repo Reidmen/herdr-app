@@ -36,7 +36,6 @@ export default class Confirm extends View {
     this.handle = cx.focus_handle();
     this.handle.focus();
     this.at = "keep";
-    this.marks = {}; // terminal -> its program, as last seen
     // Tab is the window's own focus key: here it moves between the two pills.
     cx.bind_keys(["tab", "shift-tab"].map((keystroke) => ({ keystroke, action: "confirm-other", context: "HerdrConfirm" })));
   }
@@ -84,7 +83,8 @@ export default class Confirm extends View {
 
   // The program's own mark, a shell's for one that has none. One that ended keeps its mark.
   program(t, { terminal }, size) {
-    const program = this.marks[terminal] = terminals().find((k) => k.address === terminal)?.program ?? this.marks[terminal];
+    const seen = this.marks ??= {}; // terminal -> its program, as last seen
+    const program = seen[terminal] = terminals().find((k) => k.address === terminal)?.program ?? seen[terminal];
     if (!program?.icon) return svg("icons/shell.svg").size(size).flex_none().text_color(t.muted);
     return program.tint ? svg(program.icon).size(size).flex_none().text_color(t.foreground) : image(program.icon).size(size).flex_none();
   }

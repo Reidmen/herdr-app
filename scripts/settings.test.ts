@@ -1,4 +1,5 @@
 import { test, expect, mock } from "bun:test";
+import { loadMod } from "./mods.ts";
 import ts from "typescript";
 
 // What a click in the Settings window writes to settings.json, without a window or a core.
@@ -785,4 +786,24 @@ test("Welcome, Feedback and What's new draw their actions with the same pill", a
     // No look of its own: a filled box with its own corner radius.
     expect(source, screen).not.toMatch(/bg\(t\.solid\)\.text_color\(t\.solid_foreground\)/);
   }
+});
+
+test("an update of a machine has the minutes it may need, and its row says how long it has run", async () => {
+  let done!: (r: unknown) => void;
+  const asked: unknown[][] = [], stopped: string[] = [];
+  const { herdPage } = loadMod("defaults/frame/settings/pages/herd.js", "{ herdPage }", {
+    exec: (...args: unknown[]) => { asked.push(args); return new Promise((r) => { done = r; }); },
+    hc: async () => ({ code: 0, stdout: "{}", stderr: "" }), shared: () => null,
+  });
+  const view = Object.assign({}, herdPage, { machineBusy: {}, machineResults: {}, handle: { focus() {} }, refreshMachines: async () => {} }) as any;
+  let task: Promise<void> | undefined;
+  view.machineAction("vps", "update", { notify() {}, spawn(run: any) { task = run({ notify() {} }); }, timer: { every: () => ({ cancel: () => stopped.push("clock") }) } });
+  // The app's usual 30 s would stop a copy on a slow line half way.
+  expect(asked).toEqual([["hc", ["machine", "update", "vps"], { timeout: 600000 }]]);
+  expect(view.busyWord("vps")).toBe("Updating…");
+  view.machineSince.vps -= 72_000;
+  expect(view.busyWord("vps")).toBe("Updating 1:12");
+  done({ code: 0, stdout: "{}", stderr: "" });
+  await task;
+  expect([view.machineBusy, stopped]).toEqual([{}, ["clock"]]);
 });
