@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 
 // Exercise the shipped palette's handler with the pixel deltas from GPUI.
 class Element {
@@ -25,7 +25,14 @@ const icons: string[] = [];
 let dark = true;
 const home = "/home/app";
 let disk: Record<string, string> = {};
-const shipped = [["graphite", false], ["ink", false], ["moss", false], ["paper", true], ["atom-one-dark", false], ["mine-light", true], ["win98", true]];
+// As `themes()` lists them: the presets, then the files in themes/ (the shipped ones and one of the person's).
+const themeFiles = new URL("../defaults/themes/", import.meta.url);
+const installed: [string, boolean][] = await Promise.all((await readdir(themeFiles)).map(async (file) => {
+  const { background } = JSON.parse(await readFile(new URL(file, themeFiles), "utf8"));
+  return [file.replace(".json", ""), parseInt(background.slice(1, 3), 16) > 127];
+}));
+const shipped: [string, boolean][] = [["graphite", false], ["ink", false], ["moss", false], ["paper", true],
+  ...[...installed, ["mine-light", true] as [string, boolean]].sort(([a], [b]) => a.localeCompare(b))];
 const values = {
   View: class {}, div: element, svg: (path: string) => { icons.push(path); return element(); }, v_flex: element, h_flex: element, Input: { new: element }, theme: () => ({}), keys: () => [], win: () => ({ platform }),
   commands: () => [
@@ -135,10 +142,10 @@ test("palette offers only the themes that can show in the current appearance", (
     return view.rows().map((r: any) => r.e).filter((e: any) => e.name === "app.theme").map((e: any) => e.args.name);
   };
   dark = true;
-  expect(offered()).toEqual(["graphite", "ink", "moss", "atom-one-dark"]);
+  expect(offered()).toEqual(["graphite", "ink", "moss", "atom-one-dark", "onyx"]);
   dark = false;
   // win98 is the Herdr 98 layout's own theme, so it isn't offered here.
-  expect(offered()).toEqual(["paper", "mine-light"]);
+  expect(offered()).toEqual(["paper", "chalk", "mine-light"]);
 });
 
 // Entries from the mods' mod.json files, as the palette lists them.

@@ -96,9 +96,11 @@ fn preset(name: &str) -> Option<&'static Palette> {
 /// The shipped theme files (defaults/themes), written to `themes/` when missing.
 const THEMES: &[(&str, &str)] = &[
     ("atom-one-dark", include_str!("../defaults/themes/atom-one-dark.json")),
+    ("chalk", include_str!("../defaults/themes/chalk.json")),
+    ("onyx", include_str!("../defaults/themes/onyx.json")),
     ("win98", include_str!("../defaults/themes/win98.json")),
 ];
-pub const SHIPPED_THEMES: &[&str] = &["atom-one-dark", "win98"];
+pub const SHIPPED_THEMES: &[&str] = &["atom-one-dark", "chalk", "onyx", "win98"];
 
 /// `themes/<name>.json`: a palette, plus `colors` overrides like settings.json's.
 #[derive(Deserialize)]
@@ -1153,6 +1155,45 @@ mod tests {
 
         let overrides = BTreeMap::from([("dim".into(), "#123456".into())]);
         assert_eq!(resolve(&PAPER, &overrides)["dim"], "#123456");
+    }
+
+    #[test]
+    fn black_themes_share_one_ground_and_stay_readable() {
+        for (name, light) in [("onyx", false), ("chalk", true)] {
+            let text = THEMES.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("{name} is not shipped")).1;
+            let (palette, overrides) = parse_theme_file(name, text).unwrap();
+            assert_eq!(is_light(palette.background), light, "{name}");
+            let theme = resolve(&palette, &overrides);
+            for ground in ["surface", "canvas", "chrome"] {
+                assert_eq!(theme[ground], theme["background"], "{name}: {ground}");
+            }
+            let check = |color: &str, ground: &str, least: f32| {
+                let ratio = crate::vt::contrast(rgb(&theme[color]), rgb(&theme[ground]));
+                assert!(ratio >= least, "{name}: {color} on {ground} is {ratio:.2}, below {least}");
+            };
+            let states = ["blocked", "ask", "working", "done", "error", "idle", "unknown"];
+            for color in ["foreground", "terminal_foreground", "muted", "dim", "accent"].into_iter().chain(states) {
+                // Text sits on the ground and in menus; icons also sit on hovered and selected rows.
+                for ground in ["background", "popover"] {
+                    check(color, ground, 4.5);
+                }
+                for ground in ["raised", "hover", "selected"] {
+                    check(color, ground, 3.0);
+                }
+            }
+            check("solid_foreground", "solid", 4.5);
+            check("accent_foreground", "accent", 4.5);
+        }
+    }
+
+    #[test]
+    fn presets_leave_the_ask_and_error_colors_to_the_mod() {
+        // Mods write `t.ask ?? t.blocked` and `t.error ?? t.blocked`.
+        for name in PRESETS {
+            let theme = resolve(preset(name).unwrap(), &BTreeMap::new());
+            assert!(!theme.contains_key("ask") && !theme.contains_key("error"), "{name}");
+            assert!(theme.contains_key("blocked") && theme.contains_key("idle"), "{name}");
+        }
     }
 
     #[test]

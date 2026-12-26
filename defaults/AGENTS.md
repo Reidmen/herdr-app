@@ -482,7 +482,12 @@ layout's look and a block can differ:
 - `themes/<name>.json`: `{ "background", "foreground", "selection",
   "cursor"?, "ansi": [16 colors], "colors"?: {...} }`, all `#rrggbb`; panel
   colors are derived from these, `colors` overrides them. Herdr ships
-  `atom-one-dark`. The original unedited Atom One Dark and Win98 theme files
+  `atom-one-dark`, `onyx` (black) and `chalk` (its light partner): in the
+  last two, sidebar, panes and terminals share one ground, and
+  `"theme": { "light": "chalk", "dark": "onyx" }` follows the appearance.
+  They also name `ask` (an agent has a question) and `error`; a mod reads
+  them as `t.ask ?? t.blocked` and `t.error ?? t.blocked`, because the other
+  themes don't. The original unedited Atom One Dark and Win98 theme files
   are upgraded to readable terminal colors; edited theme files are kept.
   A theme named like a layout (`themes/win98.json`) is
   that layout's own: Settings offers it only there.

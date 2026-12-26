@@ -385,7 +385,9 @@ export function placement(): {
  *  chrome (sidebars and bars), popover, raised, hover, selected, border, input, foreground,
  *  muted, dim, accent, accent_foreground, solid and solid_foreground (a primary button: ink on
  *  paper, paper on ink), selection, working, blocked, done, idle, unknown, ansi0..ansi15.
- *  Light and dark themes name the same colors, so a mod that uses them follows both. */
+ *  Light and dark themes name the same colors, so a mod that uses them follows both.
+ *  A theme may also name ask (an agent has a question) and error; not every theme does, so
+ *  read them as `t.ask ?? t.blocked` and `t.error ?? t.blocked`. */
 export function theme(): Record<string, string>;
 
 /** Every theme `app.theme` can use (presets, then `themes/*.json`), each with its colors and

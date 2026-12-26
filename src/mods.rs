@@ -1700,22 +1700,25 @@ pub fn init(cx: &mut App) {
     apply_theme(cx);
 }
 
-/// Maps the theme onto the tokens mods read through `cx.theme().colors`.
-pub fn apply_theme(cx: &mut App) {
-    let t = crate::settings::theme();
+/// The theme's colors under the names of the mod UI's tokens.
+fn color_tokens(t: &crate::settings::Theme) -> Value {
     let g = |k: &str| t.get(k).cloned().unwrap_or_default();
-    let palette = json!({
+    json!({
         "background": g("background"), "foreground": g("foreground"),
         "surface": g("surface"), "surface_foreground": g("foreground"),
         "primary": g("accent"), "primary_foreground": g("accent_foreground"),
         "secondary": g("raised"), "secondary_foreground": g("foreground"),
         "muted": g("raised"), "muted_foreground": g("muted"),
         "accent": g("hover"), "accent_foreground": g("foreground"),
-        "destructive": g("blocked"), "destructive_foreground": g("background"),
+        "destructive": t.get("error").cloned().unwrap_or_else(|| g("blocked")), "destructive_foreground": g("background"),
         "border": g("border"), "input": g("input"), "ring": g("ring"),
         "selection": g("selection"),
-    });
-    match serde_json::from_value::<gpui_base::ColorTokens>(palette) {
+    })
+}
+
+/// Maps the theme onto the tokens mods read through `cx.theme().colors`.
+pub fn apply_theme(cx: &mut App) {
+    match serde_json::from_value::<gpui_base::ColorTokens>(color_tokens(&crate::settings::theme())) {
         Ok(colors) => {
             let theme = gpui_base::Theme::global_mut(cx);
             theme.appearance = if crate::settings::get().dark { gpui_base::ThemeAppearance::Dark } else { gpui_base::ThemeAppearance::Light };
@@ -1945,6 +1948,14 @@ mod tests {
         assert!(found["example"].link_rules.is_empty());
         assert!(found["example"].manifest_error.is_none());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn destructive_follows_the_error_colour_when_a_theme_names_one() {
+        let mut theme = crate::settings::Theme::from([("blocked".to_owned(), "#ffb900".to_owned())]);
+        assert_eq!(color_tokens(&theme)["destructive"], "#ffb900");
+        theme.insert("error".to_owned(), "#ff6467".to_owned());
+        assert_eq!(color_tokens(&theme)["destructive"], "#ff6467");
     }
 
     #[test]
