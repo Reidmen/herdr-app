@@ -8,7 +8,7 @@ import ts from "typescript";
 
 const root = join(import.meta.dir, "..");
 const read = (path: string) => readFileSync(join(root, path), "utf8");
-type Entry = { id: string; file: string | null; answers_kind: string; guess_alone: boolean };
+type Entry = { id: string; file: string | null; answers_kind: string; guess_alone: boolean; };
 const map: Entry[] = JSON.parse(read("notes/icons.json"));
 const byFile = Map.groupBy(map.filter((e) => e.file), (e) => e.file!);
 const byId = new Map(map.map((e) => [e.id, e]));
@@ -23,6 +23,8 @@ const SHARED = [
   ["allow", "selected"],
   ["decline", "close", "dismiss"],
   ["rename", "ask-edit"],
+  // The guide draws both worktree rows with the branch (6077 of the guide).
+  ["branch", "new-worktree", "worktree"],
   // A direction is one arrow, wherever it takes you.
   ["next", "go-right"],
   ["open-row", "next-item"],
@@ -65,7 +67,9 @@ const LEGACY = [
   "defaults/mods/workspace-chrome/archive.svg",
   "defaults/mods/workspace-chrome/branch.svg",
   "defaults/mods/workspace-chrome/circle-check.svg",
+  "defaults/mods/workspace-chrome/folder-git-2.svg",
   "defaults/mods/workspace-chrome/folder-plus.svg",
+  "defaults/mods/workspace-chrome/git-branch-plus.svg",
   "defaults/mods/workspace-chrome/git-compare.svg",
   "defaults/mods/workspace-chrome/panel-bottom.svg",
   "defaults/mods/workspace-chrome/panel-left.svg",
@@ -124,6 +128,59 @@ test("every state reads by its shape alone", () => {
   expect(new Set(files).size).toBe(states.length);
   // The asking states, done and error are filled glyphs; quiet ones are outlines.
   for (const id of states.slice(0, 4).concat("done", "error")) expect(read(byId.get(id)!.file!), id).toContain('fill="currentColor"');
+});
+
+// ---- the marks and glyphs the guide draws
+
+const programs = JSON.parse(read("defaults/programs.json")).programs as Record<string, { icon: string; tint: boolean }>;
+const paths = (svg: string) => [...svg.matchAll(/<path\b[^>]*?\sd="([^"]+)"/g)].map((m) => m[1]);
+const box = (svg: string) => svg.match(/viewBox="([^"]+)"/)![1];
+
+test("agent marks are clean vectors: one-color ones take the text color, the others keep their own", () => {
+  const own = ["claude", "amp"];
+  const one = ["codex", "gemini", "opencode", "pi", "copilot", "cursor", "agent", "shell"];
+  for (const key of [...own, ...one]) {
+    const svg = read(`defaults/${programs[key].icon}`);
+    expect(svg, key).not.toMatch(/<image\b|data:|<text\b|<filter\b|Gradient/);
+    expect(programs[key].tint, key).toBe(one.includes(key));
+    const colors = [...svg.matchAll(/\b(?:fill|stroke)="([^"]+)"/g)].map((m) => m[1]).filter((c) => c !== "none");
+    expect(colors.length, key).toBeGreaterThan(0);
+    expect(colors.every((c) => (c === "currentColor") === one.includes(key)), `${key}: ${colors}`).toBe(true);
+  }
+});
+
+test("Codex is the knot, filling its square like the other marks", () => {
+  const svg = read("defaults/icons/codex.svg");
+  expect(box(svg)).toBe("100 100 411 411");
+  expect(paths(svg)).toHaveLength(1);
+  // One outline and the seven openings between its strands.
+  expect(paths(svg)[0].match(/M/g)).toHaveLength(8);
+  expect(paths(svg)[0]).toStartWith("M252.794 108.802C289.191 99.0484 326.265 110.305 351.148 135.135");
+  expect(svg).toContain('fill-rule="evenodd"');
+});
+
+test("the shell is a prompt in a box, so it reads as a terminal and not as text", () => {
+  const svg = read(byId.get("shell")!.file!);
+  expect(svg).toMatch(/<rect width="18" height="18" x="3" y="3" rx="2"/);
+  expect(paths(svg)).toEqual(["m7 11 2-2-2-2", "M11 13h4"]);
+  expect(byId.get("ask-run")!.file).toBe(byId.get("shell")!.file);
+});
+
+// The guide: "By its kind. Desktop when the kind is not known", and core has no kind yet.
+test("no machine is drawn as a server while its kind is unknown", () => {
+  const found = sources.filter(({ path }) => /server\.svg|\? "server"|"server" :|icon\("server"|machineRow\(t, "server"/.test(read(path))).map(({ path }) => path);
+  expect(found).toEqual([]);
+});
+
+test("every icon source has its notice in the box and in the inventory", () => {
+  const notes = read("defaults/icons/LICENSES.md");
+  const inventory = read("licenses/inventory.json");
+  const files = readdirSync(join(root, "defaults/icons")).filter((f) => f.startsWith("LICENSE-"));
+  expect(files).toContain("LICENSE-SVGL.txt");
+  for (const f of files) {
+    expect(notes, f).toContain(`(${f})`);
+    expect(inventory, f).toContain(`"defaults/icons/${f}"`);
+  }
 });
 
 test("every icon path written in a mod is in the map", () => {
@@ -411,7 +468,7 @@ test("each context menu row starts with the icon of its action", () => {
     ["Send back to t1", icon("send-back")],
     ["Close pane", icon("close")],
   ]);
-  expect(draw({ tab: "tab", target: {} })).toEqual([["Rename", icon("rename")], ["New tab", icon("new")], ["Close", icon("close")]]);
+  expect(draw({ tab: "tab", target: {} })).toEqual([["Rename", icon("rename")], ["New tab", icon("tab")], ["Close", icon("close")]]);
   // Ending a space is not drawn like closing a menu.
   expect(draw({ tab: "space", target: {} }, "linked")).toEqual([
     ["Rename", icon("rename")],
@@ -421,7 +478,7 @@ test("each context menu row starts with the icon of its action", () => {
     ["Close", icon("end-close")],
   ]);
   expect(draw({ tab: "global" })).toEqual([
-    ["New space", icon("new")],
+    ["New space", icon("space")],
     ["Keybinds", icon("keybar")],
     ...["graphite", "ink", "moss", "atom one dark"].map((name) => [`Theme: ${name}`, icon("look")]),
   ]);
@@ -433,7 +490,7 @@ test("each sidebar menu row starts with the icon of its action", () => {
   }, "SidebarMenu");
   const space = Object.assign(Object.create(SidebarMenu.prototype), { options: { space: "s1" }, git: "linked" });
   expect(space.spaceItems().map((i: any) => [i.label, i.icon])).toEqual([
-    ["Rename", "pencil"], ["New worktree", "git-branch-plus"], ["Open worktree", "folder-git-2"], ["Remove worktree", "trash"], ["Color", "palette"], ["Close", "trash"],
+    ["Rename", "pencil"], ["New worktree", "git-branch"], ["Open worktree", "git-branch"], ["Remove worktree", "trash"], ["Color", "palette"], ["Close", "trash"],
   ]);
 });
 
@@ -443,5 +500,5 @@ test("each New menu row starts with an icon from the map", () => {
   }, "NewMenu");
   const menu = Object.assign(new New(), { agents: [] });
   const found = rows(menu.render(), /^(terminal|space|worktree|worktree-open)$/).map((row) => [lead(row).tag, lead(row).args[0]]);
-  expect(found).toEqual([["svg", icon("shell")], ["svg", icon("new")], ["svg", icon("new-worktree")], ["svg", icon("worktree")]]);
+  expect(found).toEqual([["svg", icon("shell")], ["svg", icon("space")], ["svg", icon("new-worktree")], ["svg", icon("worktree")]]);
 });

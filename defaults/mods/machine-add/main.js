@@ -354,11 +354,12 @@ export default class MachineAdd extends View {
   stepper(t) {
     const at = ["host", "checks", "connected"].indexOf(this.step);
     const busy = this.step === "checks" && this.state[this.target] === "adding";
+    const failed = this.step === "checks" && !busy && Boolean(this.state[this.target]);
     const steps = [["host", "Host", "monitor"], ["checks", "Checks", "check"], ["connected", "Connected", "plug"]];
     return h_flex().w_full().items_start().children(steps.flatMap(([id, label, icon], i) => {
       const current = i === at;
-      const ink = current ? t.solid_foreground : i < at ? t.foreground : t.muted;
-      const glyph = svg(I(current && busy ? "spinner" : icon)).size(20).text_color(ink);
+      const ink = current ? t.solid_foreground : i < at ? t.foreground : t.dim;
+      const glyph = svg(I(current && busy ? "spinner" : current && failed ? "alert-circle-filled" : icon)).size(20).text_color(ink);
       const node = v_flex().id(`ma-step-${id}`).w(76).flex_shrink(0).items_center().gap(8)
         .child(div().size(44).rounded(22).flex().items_center().justify_center().border_1()
           .border_color(current ? t.solid : t.border).bg(current ? t.solid : i < at ? t.control : "#00000000")

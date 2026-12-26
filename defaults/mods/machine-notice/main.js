@@ -81,7 +81,7 @@ export default class MachineNotice extends View {
     return h_flex().id(`mn-${notice.name}`).w_full().pl(16).pr(8).gap(16).items_center()
       .child(h_flex().w(36).h(32).flex_shrink(0).items_end()
         .child(svg(`${icons}monitor.svg`).size(24).text_color(t.foreground))
-        .child(div().ml(-4).child(svg(badge).size(16).text_color(view ? hue(t, view.color) : t.muted))))
+        .child(div().ml(-4).child(svg(badge).size(16).text_color(view && view.color !== "idle" ? hue(t, view.color) : t.muted))))
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(div().truncate().text_size(14).font_semibold().text_color(t.foreground).child(title))
         .when(Boolean(about), (el) => el.child(div().truncate().text_size(12).text_color(t.muted).child(about))))

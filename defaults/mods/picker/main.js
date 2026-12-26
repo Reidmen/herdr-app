@@ -108,9 +108,9 @@ export default class Picker extends View {
   }
 
   mark(t, program, size) {
-    if (!program?.icon) return svg("icons/shell.svg").size(size).flex_none().text_color(t.muted);
+    if (!program?.icon) return svg("icons/shell.svg").size(size).flex_none().text_color(t.foreground);
     return program.tint
-      ? svg(program.icon).size(size).flex_none().text_color(program.agent ? t.foreground : t.muted)
+      ? svg(program.icon).size(size).flex_none().text_color(t.foreground)
       : image(program.icon).size(size).flex_none();
   }
 
@@ -171,7 +171,7 @@ export default class Picker extends View {
           .id(r.kind === "new" ? "pk-new" : `pk-space-${r.machine ?? "here"}`)
           .h(32).px(12).gap(12).items_center().rounded(8).text_color(t.muted)
           .when(r.kind === "new" && i > 0, (el) => el.border_t(1).border_color(t.border))
-          .child(svg(`${icons}plus.svg`).size(16).flex_none().text_color(t.muted))
+          .child(svg(`${icons}${r.kind === "new" ? "app-window" : "folder"}.svg`).size(16).flex_none().text_color(t.muted))
           .child(label), r);
       }
       // A tab's only row is called by the tab's id; a split tab's rows add the terminal.
@@ -185,7 +185,7 @@ export default class Picker extends View {
       const state = this.state(t, r, now);
       return pick(v_flex().id(id).h(52).px(12).justify_center().gap(2).rounded(10)
         .child(h_flex().gap(10).items_center()
-          .child(h_flex().w(20).flex_none().justify_center().child(this.mark(t, r.program, r.program?.agent ? 20 : 16)))
+          .child(h_flex().w(20).flex_none().justify_center().when(r.state === "seen", (el) => el.opacity(0.55)).child(this.mark(t, r.program, 20)))
           .child(div().flex_1().min_w(0).truncate().text_size(14).text_color(t.foreground).child(r.name))
           .when(Boolean(state), (el) => el.child(state)))
         .child(h_flex().pl(30).gap(6).items_center().text_size(12).text_color(t.dim)

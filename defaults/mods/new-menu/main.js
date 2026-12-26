@@ -95,7 +95,7 @@ export default class NewMenu extends View {
     return v_flex().id("where").flex_none().px(9).pt(6).pb(8).gap(4)
       .child(div().text_size(14).font_semibold().text_color(t.foreground).child("New"))
       .child(h_flex().gap(12).min_w(0).text_size(11.5).text_color(t.muted)
-        .child(part(machine ? "server" : "monitor", machine ?? "This computer").flex_none())
+        .child(part("monitor", machine ?? "This computer").flex_none())
         .when(Boolean(folder), el => el.child(part("folder", folder))));
   }
   render() {
@@ -114,15 +114,15 @@ export default class NewMenu extends View {
         startAgent(agent);
       })
       .child(this.where(t, space))
-      .child(this.row("terminal", svg("icons/shell.svg").size(16), "Terminal", () => run("tab.new", { space: space?.id }), shortcut("tab.new")))
+      .child(this.row("terminal", svg("icons/shell.svg").size(16).text_color(t.muted), "Terminal", () => run("tab.new", { space: space?.id }), shortcut("tab.new")))
       .child(div().px(9).pt(8).pb(4).text_size(11).text_color(t.dim).child("Start an agent"))
       .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar()
-        .children(choices.map((a, i) => this.row(a.key, a.tint ? svg(a.icon).size(16).text_color(t.foreground) : image(a.icon).size(16), a.name,
+        .children(choices.map((a, i) => this.row(a.key, a.tint ? svg(a.icon).size(16).text_color(t.muted) : image(a.icon).size(16), a.name,
           () => startAgent(a), a.installed ? (i < 9 ? String(i + 1) : "") : "not installed", a.installed)))
         .when(this.failed || this.agents.length === 0, el => el.child(div().px(9).py(6).text_color(t.dim).child(this.failed ? "Could not check installed agents" : "Checking installed agents…"))))
       .child(div().h(1).mx(4).my(5).bg(t.border))
-      .child(this.row("space", svg("mods/workspace-chrome/plus.svg").size(16), "New space", () => run("space.new"), shortcut("space.new")))
-      .child(this.row("worktree", svg("mods/workspace-chrome/git-branch-plus.svg").size(16), "New worktree…", () => openOverlay({ mod: "worktree", kind: "dialog", width: 460, height: 280, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "new" } }), "", Boolean(space)))
-      .child(this.row("worktree-open", svg("mods/workspace-chrome/folder-git-2.svg").size(16), "Open worktree\u2026", () => openOverlay({ mod: "worktree", kind: "dialog", width: 560, height: 480, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "open" } }), "", Boolean(space)));
+      .child(this.row("space", svg("mods/workspace-chrome/folder.svg").size(16).text_color(t.muted), "New space", () => run("space.new"), shortcut("space.new")))
+      .child(this.row("worktree", svg("mods/workspace-chrome/git-branch.svg").size(16).text_color(t.muted), "New worktree…", () => openOverlay({ mod: "worktree", kind: "dialog", width: 460, height: 280, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "new" } }), "", Boolean(space)))
+      .child(this.row("worktree-open", svg("mods/workspace-chrome/git-branch.svg").size(16).text_color(t.muted), "Open worktree\u2026", () => openOverlay({ mod: "worktree", kind: "dialog", width: 560, height: 480, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "open" } }), "", Boolean(space)));
   }
 }

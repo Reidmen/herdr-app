@@ -102,7 +102,7 @@ export class SidebarMenu {
     }
     return [
       ...[...next].map(([name, space]) => ({
-        label: name ?? "This computer", icon: name ? "server" : "monitor", checked: name === active,
+        label: name ?? "This computer", icon: "monitor", checked: name === active,
         action: () => {
           close();
           if (space) run("space.select", { id: space.id });
@@ -110,13 +110,13 @@ export class SidebarMenu {
         },
       })),
       ...(herdEnabled() ? [
-        { label: "Add a machine…", icon: "plus", separated: true, action: () => {
+        { label: "Add a machine…", icon: "plug", separated: true, action: () => {
           close();
           openOverlay({ mod: "machine-add", kind: "dialog", width: 620, modal: true, props: { tab: "herd" } });
         } },
         { label: "Your herd settings", icon: "settings", action: () => { close(); run("app.settings", { section: "machines" }); } },
       ] : [
-        { label: "Add a machine", icon: "plus", separated: true, action: () => { close(); run("mod.open", { name: "machine-add" }); } },
+        { label: "Add a machine", icon: "plug", separated: true, action: () => { close(); run("mod.open", { name: "machine-add" }); } },
         { label: "Manage machines", icon: "settings", action: () => { close(); run("app.settings", { section: "machines" }); } },
       ]),
     ];
@@ -167,7 +167,7 @@ export class SidebarMenu {
     } });
     return [
       command("Rename", "pencil", "space.rename"),
-      ...(this.git ? [worktree("New worktree", "git-branch-plus", "new"), worktree("Open worktree", "folder-git-2", "open")] : []),
+      ...(this.git ? [worktree("New worktree", "git-branch", "new"), worktree("Open worktree", "git-branch", "open")] : []),
       ...(this.git === "linked" ? [{ ...worktree("Remove worktree", "trash", "remove"), danger: true }] : []),
       { label: "Color", icon: "palette", action: () => { this.colors = !this.colors; this.colorAt = -1; } },
       { ...command("Close", "trash", "space.close"), separated: true, danger: true },

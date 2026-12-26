@@ -38,7 +38,7 @@ export const STATES = {
   error: { word: "Error", icon: `${glyphs}alert-circle-filled.svg`, color: "err", place: 2 },
   offline: { word: "Offline", icon: `${glyphs}wifi-off.svg`, color: "idle", place: 3 },
   reconnecting: { word: "Reconnecting", icon: `${glyphs}refresh-cw.svg`, color: "idle", place: 3 },
-  refused: { word: "Key refused", icon: `${glyphs}lock.svg`, color: "idle", place: 3 },
+  refused: { word: "Key refused", icon: `${glyphs}key-filled.svg`, color: "ask", place: 3 },
   done: { word: "Done", icon: `${glyphs}circle-check-filled.svg`, color: "done", place: 4 },
   // A seen row shows its age where the others show their state.
   seen: { word: "Seen", icon: `${glyphs}mail-open.svg`, color: "fg-3", place: 5 },

@@ -60,7 +60,7 @@ export default class Peek extends View {
     const seen = this.seen();
     this.counting = seen.state === "working";
     const word = seen.state === "working" && seen.since ? elapsed(Date.now() - seen.since) : undefined;
-    const pic = icon(k?.program, 16, t.foreground);
+    const pic = icon(k?.program, 16, t.muted);
     const parent = k?.parent ? terminals().find((p) => p.address === k.parent) : null;
     const home = panes().some((p) => p.terminal === terminal);
     const space = home ? null : this.keepSpace(terminal, k?.parent);

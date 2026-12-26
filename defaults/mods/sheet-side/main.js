@@ -47,10 +47,10 @@ export default class SheetSide extends View {
     }
   }
 
-  button(t, id, glyph, label, action) {
+  button(t, id, glyph, label, action, size = 16) {
     return h_flex().id(id).size(26).flex_none().items_center().justify_center().rounded(7)
       .text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().accessibility_label(label).tooltip(label)
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(action).child(icon(glyph, 16));
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(action).child(icon(glyph, size));
   }
 
   search(t, mac, width) {
@@ -95,7 +95,9 @@ export default class SheetSide extends View {
     if (narrow) {
       // The bottom expand button stays clear of the native title bar at any zoom.
       const rail = h_flex().size_full().justify_center();
-      return hasLights && window()?.titlebar === "none" ? rail : rail.pt(11).items_center().child(toggle);
+      // Flat's rail draws it in the same circle as More at its end.
+      const open = flat() ? this.button(t, "sheet-sidebar-toggle", "sidebar", label, toggleSidebar, 20).size(32).rounded(16).text_color(t.muted) : toggle;
+      return hasLights && window()?.titlebar === "none" ? rail : rail.pt(11).items_center().child(open);
     }
 
     // Flat keeps the toggle in More; under window buttons its whole row moves into the list.
@@ -131,7 +133,7 @@ export default class SheetSide extends View {
     const settings = this.button(t, "sheet-settings", "settings", "Settings", () => run("app.settings"))
       .relative().when(Boolean(app.ready || (app.available && !(mode === "auto" && app.downloading))), el => el.child(div().absolute().top(3).right(3).size(5).rounded_full().bg(t.accent)));
     if (narrow) return h_flex().size_full().items_center().justify_center()
-      // A server glyph isn't guessed by itself, so on the rail another machine is its name.
+      // Every machine is drawn as a computer, so on the rail another one is its name.
       .child(h_flex().id("sheet-machines").w(22).h(26).flex_none().items_center().justify_center().rounded(7)
         .text_size(10).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer()
         .accessibility_label(label).tooltip(label).on_click(openMachines)
@@ -142,7 +144,7 @@ export default class SheetSide extends View {
     return h_flex().size_full().px(8).items_center().justify_between().border_t(1).border_color(t.border)
       .child(h_flex().id("sheet-machines").h(28).min_w(0).px(8).gap(9).items_center().rounded(7)
         .text_size(12.5).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().on_click(openMachines)
-        .child(icon(machine ? "server" : "monitor", 16))
+        .child(icon("monitor", 16))
         .child(div().min_w(0).truncate().child(label)).child(icon("chevron-down", 16)))
       .child(settings);
   }
@@ -220,7 +222,7 @@ export default class SheetSide extends View {
       .when(!narrow && this.unpaired && !shared("herd.discoveryDismissed"), el => el.child(this.herdDiscovery(t)))
       // Flat's rail has no footer: More is at its end.
       .when(narrow && isFlat, el => el.child(h_flex().h(44).flex_none().items_center().justify_center()
-        .child(this.button(t, "sheet-more", "ellipsis", "More", () => this.openMore()).size(32).rounded(16))))
+        .child(this.button(t, "sheet-more", "ellipsis", "More", () => this.openMore(), 20).size(32).rounded(16).text_color(t.muted))))
       .when(narrow && (!isFlat || lights), el => el.child(h_flex().h(28).flex_none().items_center().justify_center()
         .child(div().id("sheet-agents-expand").text_color(t.dim).hover(s => s.text_color(t.foreground)).accessibility_label("Expand sidebar").tooltip("Expand sidebar")
           .on_click(toggleSidebar).child(icon("chevron-right", 16)))));

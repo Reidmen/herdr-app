@@ -155,6 +155,13 @@
       ]
     },
     {
+      "name": "SVGL (Codex agent icon)",
+      "source": "https://github.com/pheralb/svgl; the mark remains OpenAI's trademark.",
+      "files": [
+        "defaults/icons/LICENSE-SVGL.txt"
+      ]
+    },
+    {
       "name": "oh-my-pi agent icon",
       "source": "https://github.com/can1357/oh-my-pi",
       "files": [

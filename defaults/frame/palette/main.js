@@ -75,19 +75,19 @@ const HIDDEN = new Set([
 // The drawing of each command's action (mods/workspace-chrome/ names, or a whole
 // path), so no row is told apart by its words alone.
 const ICONS = {
-  "tab.new": "plus", "mod.open": "search", "tab.rename": "pencil", "tab.close": "x",
-  "tab.next": "chevron-right", "tab.prev": "chevron-left",
+  "tab.new": "app-window", "mod.open": "search", "tab.rename": "pencil", "tab.close": "x",
+  "tab.next": "arrow-right", "tab.prev": "arrow-left",
   "pane.split:right": "mods/pane/split-right.svg", "pane.split:down": "mods/pane/split-down.svg",
   "pane.close": "x", "pane.zoom": "mods/pane/zoom.svg", "pane.rename": "pencil",
   "pane.go:left": "arrow-left", "pane.go:right": "arrow-right", "pane.go:up": "arrow-up", "pane.go:down": "arrow-down",
   "pane.swap:left": "arrow-left-right", "pane.swap:right": "arrow-left-right", "pane.swap:up": "arrow-up-down", "pane.swap:down": "arrow-up-down",
-  "space.new": "plus", "space.rename": "pencil", "space.close": "trash",
+  "space.new": "folder", "space.rename": "pencil", "space.close": "trash",
   "space.next": "chevron-right", "space.prev": "chevron-left",
   "layout.switch": "layout-dashboard", "layout.reset": "rotate-ccw", "layout.clone": "copy-plus", "mod.clone": "copy-plus",
   "terminal.open": "icons/shell.svg", "terminal.copy": "copy", "terminal.paste": "clipboard", "terminal.paste_image": "image",
   "terminal.search": "search", "terminal.select_all": "text-select", "terminal.select": "text-cursor",
   "terminal.clear_selection": "square-dashed", "terminal.scroll": "chevrons-up-down", "terminal.show": "eye",
-  "agent.next": "chevron-right", "agent.prev": "chevron-left",
+  "agent.next": "arrow-down", "agent.prev": "arrow-up",
   "window.minimize": "mods/tabs/win-min.svg", "window.maximize": "mods/tabs/win-max.svg", "window.close": "mods/tabs/win-close.svg",
   "app.settings": "settings", "app.help": "keyboard", "app.welcome": "hand", "app.whats_new": "sparkles",
   "app.feedback": "messages-square", "app.theme": "palette", "app.reset": "rotate-ccw",

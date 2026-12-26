@@ -114,8 +114,8 @@ const ICONS = {
   "pane.close": "x", "tab.close": "x",
   // Ending a space ends what runs in it, so it isn't the x that closes a menu.
   "space.close": "trash",
-  "tab.new": "plus", "space.new": "plus",
-  "worktree:new": "git-branch-plus", "worktree:open": "folder-git-2", "worktree:remove": "trash",
+  "tab.new": "app-window", "space.new": "folder",
+  "worktree:new": "git-branch", "worktree:open": "git-branch", "worktree:remove": "trash",
   "app.help": "keyboard", "app.theme": "palette",
 };
 

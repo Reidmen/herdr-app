@@ -95,11 +95,12 @@ export default class Pane extends View {
     const t = background ? programInk(base, background) : base;
     // A program that sets no title leaves the terminal's address ("t16"): that isn't a name.
     const title = p.title && p.title !== p.terminal && !/^t\d+$/.test(p.title) ? p.title : null;
-    const pic = icon(p.program, 16, p.focused ? t.foreground : t.dim);
     const st = p.status;
     const esc = watch(this, p.terminal, st);
     // Flat names the folder and branch once, in the breadcrumb and the space's row.
     const flat = layoutOptions().style === "flat";
+    // Flat never dims a mark in a header: one that isn't focused is only greyer.
+    const pic = icon(p.program, 16, p.focused ? t.foreground : t.muted);
     // In Flat an agent is called what its row in the sidebar calls it.
     const tab = flat && p.program?.agent ? spaces().flatMap(s => s.tabs).find(c => c.id === p.tab) : null;
     const name = flat && p.program?.agent ? agentName(p, p.name, tab?.name)
@@ -121,7 +122,7 @@ export default class Pane extends View {
         this.narrow = width < NARROW;
         cx.notify();
       })
-      .when(Boolean(pic), (el) => el.child(div().flex_none().opacity(p.focused || background ? 1 : 0.6).child(pic)))
+      .when(Boolean(pic), (el) => el.child(div().flex_none().opacity(p.focused || background || flat ? 1 : 0.6).child(pic)))
       .child(div().truncate().max_w(260).when(!flat, (el) => el.flex_none().font_medium()).when(flat, (el) => el.min_w(0).text_size(13.5))
         .text_color(p.focused ? t.foreground : t.muted).child(name))
       .when(p.zoomed, el => el.child(h_flex().id(`ph-zoomed-${pane}`).flex_none().h(20).px(7).gap(5).items_center().rounded(6)

@@ -141,7 +141,7 @@ export default class Settings extends View {
       .child(h_flex().id("st-brand").h(48).flex_none().px(compact ? 14 : 20).items_center().justify_between().gap(8)
         .on_mouse_down("left", (_e, cx) => this.focus(cx))
         .child(h_flex().gap(11).items_center()
-          .child(svg("mods/workspace-chrome/settings.svg").size(16).flex_none().text_color(t.dim))
+          .child(svg("mods/workspace-chrome/settings.svg").size(16).flex_none().text_color(t.muted))
           .child(div().text_size(14).text_color(t.muted).child("Settings")))
         .when(Boolean(u.app.version), el => el.child(div().text_size(11).font_family(MONO).text_color(t.dim).child(u.app.version))))
       .child(div().id("st-nav-scroll").flex_1().min_h(0).overflow_y_scrollbar()
@@ -154,7 +154,7 @@ export default class Settings extends View {
             .when(!selected, el => el.hover(s => s.bg(t.navHover)))
             .text_color(t.foreground)
             .on_click((_e, cx) => this.selectSection(id, cx))
-            .child(svg(`mods/workspace-chrome/${icon}.svg`).size(16).flex_none().text_color(selected ? t.foreground : t.dim))
+            .child(svg(`mods/workspace-chrome/${icon}.svg`).size(16).flex_none().text_color(t.muted))
             .child(div().flex_1().min_w(0).truncate().text_size(14).child(title))
             .when(id === "updates" && waiting, el => el.child(div().w(7).h(7).flex_none().rounded_full().bg(t.accent)));
         }))

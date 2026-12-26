@@ -312,7 +312,7 @@ fn first_run_steps() -> Div {
             div()
                 .gap(px(16.0))
                 .child(badged(agent("icons/claude.svg"), glyph("mods/workspace-chrome/shield-filled.svg", 16.0, "blocked")))
-                .child(badged(agent("icons/codex.svg"), glyph("mods/workspace-chrome/circle-check-filled.svg", 16.0, "done"))),
+                .child(badged(glyph("icons/codex.svg", 24.0, "foreground").into_any_element(), glyph("mods/workspace-chrome/circle-check-filled.svg", 16.0, "done"))),
             "Watch",
             "your agents",
         ))

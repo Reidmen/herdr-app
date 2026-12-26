@@ -193,7 +193,7 @@ export const herdPage = {
   // A machine's health as a glyph and a word, from the shared state words.
   machineHealth(t, state) {
     const key = linkOf("m", [], { m: state });
-    if (!key) return { key, word: "Connected", icon: "mods/workspace-chrome/plug.svg", color: t.muted };
+    if (!key) return { key, word: "Connected", icon: "mods/workspace-chrome/plug.svg", color: t.dim };
     const view = STATES[key];
     return { key, word: view.word, icon: view.icon, color: hue(t, view.color) };
   },
@@ -543,7 +543,7 @@ export const herdPage = {
       .on_click((_e, cx) => {
         this.pushDevice(member, cx);
       })
-      .child(this.iconBox(t, device ? "smartphone" : "server"))
+      .child(this.iconBox(t, device ? "smartphone" : "monitor"))
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(h_flex().gap(6).items_center()
           .child(div().min_w(0).truncate().text_size(13).font_medium().text_color(t.foreground).child(member.name))

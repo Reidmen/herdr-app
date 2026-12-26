@@ -321,8 +321,9 @@ export class AgentList {
   // Flat's row: mark and state on the name's line, the place under it, and what
   // is asked under that. Nothing else.
   flatRow(t, { agent: a, seen }, { task }, project, now) {
-    const quiet = seen.state === "seen" || seen.state === "idle" || away(seen.state);
-    const faded = quiet && seen.state !== "idle";
+    // A refused key is unreachable too, but the person can fix it: it keeps its colour.
+    const faded = seen.state === "seen" || (away(seen.state) && seen.state !== "refused");
+    const quiet = faded || seen.state === "idle";
     const on = a.focused;
     const pic = appIcon(a.program, 20, t);
     const machine = machineOf(a.address);
@@ -348,7 +349,7 @@ export class AgentList {
       .child(line(h_flex(), 19).gap(10).items_center()
         .child(h_flex().w(20).flex_none().justify_center().when(faded, el => el.opacity(0.55)).child(pic ?? div().size(20)))
         .child(div().flex_1().min_w(0).truncate().text_size(14)
-          .when(!quiet, el => el.font_medium()).text_color(seen.state === "seen" || away(seen.state) ? t.dim : t.foreground).child(task))
+          .when(!quiet, el => el.font_medium()).text_color(faded ? t.dim : t.foreground).child(task))
         .child(right))
       .child(line(h_flex(), 18).pl(30).items_center().text_size(13).text_color(meta).min_w(0)
         .child(svg("mods/workspace-chrome/monitor.svg").size(16).flex_none().text_color(meta).mr(5))
@@ -372,8 +373,8 @@ export class AgentList {
       .tooltip(link.url).hover(s => s.opacity(0.8))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { cx.stop_propagation(); cx.open_url(link.url); })
-      .child(svg("mods/workspace-chrome/external-link.svg").size(16).flex_none().text_color(t.accent))
-      .child(text.text_color(t.accent).child(`Open ${link.host}`)));
+      .child(svg("mods/workspace-chrome/external-link.svg").size(16).flex_none().text_color(t.muted))
+      .child(text.text_color(t.muted).child(`Open ${link.host}`)));
   }
 
   // The line over an agent's helpers, then one short row for each.

@@ -674,7 +674,7 @@ test("a machine's health is a glyph and the shared state word, never a colour al
     return [h.word, h.icon.split("/").pop()];
   };
   expect(health("connected")).toEqual(["Connected", "plug.svg"]);
-  expect(health("needs_login")).toEqual(["Key refused", "lock.svg"]);
+  expect(health("needs_login")).toEqual(["Key refused", "key-filled.svg"]);
   expect(health("connecting")).toEqual(["Reconnecting", "refresh-cw.svg"]);
   expect(health("unreachable")).toEqual(["Offline", "wifi-off.svg"]);
 });

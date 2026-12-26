@@ -60,8 +60,12 @@ for (const [name, t, a, online, state, word, icon, color] of TABLE) test(`${name
 test("every state has a word and a shape of its own", () => {
   const views = Object.values(R.STATES) as { word: string; icon: string }[];
   expect(new Set(views.map(v => v.word)).size).toBe(views.length);
-  expect(new Set(views.map(v => v.icon)).size).toBe(views.length);
-  expect(new Set(views.map(v => read(`defaults/${v.icon}`).replace(/^[\s\S]*?<svg[^>]*>/, ""))).size).toBe(views.length);
+  // A refused key and a sign-in are one meaning, the key: both ask the person to log in.
+  expect(R.STATES.refused.icon).toBe(R.STATES.signin.icon);
+  expect(R.STATES.refused.color).toBe("ask");
+  const rest = views.filter(v => v !== R.STATES.refused);
+  expect(new Set(rest.map(v => v.icon)).size).toBe(rest.length);
+  expect(new Set(rest.map(v => read(`defaults/${v.icon}`).replace(/^[\s\S]*?<svg[^>]*>/, ""))).size).toBe(rest.length);
 });
 
 test("an error is never called Needs you", () => {

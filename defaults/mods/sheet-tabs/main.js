@@ -382,7 +382,7 @@ export default class Tabs extends View {
         const word = handles(h_flex().id(`tab-${c.id}`).h(32).px(9).gap(8).rounded(8).items_center().flex_none().text_size(14)
           .cursor_pointer().when(c.active, el => el.font_medium()).text_color(c.active ? t.foreground : t.muted)
           .hover(s => s.bg(t.hover)).tooltip(name))
-          .when(!only, el => el.child(svg("mods/workspace-chrome/app-window.svg").size(16).flex_none().text_color(c.active ? t.foreground : t.muted)))
+          .when(!only, el => el.child(svg("mods/workspace-chrome/app-window.svg").size(16).flex_none().text_color(c.active ? t.foreground : t.dim)))
           .child(div().min_w(0).max_w(170).truncate().child(name))
           .when(Boolean(c.zoomed), el => el.child(svg("mods/pane/zoom.svg").size(16).flex_none().text_color(t.accent)))
           .when(!only && Boolean(state), el => el.child(this.tabMark(t, c.id, state)));
@@ -478,7 +478,7 @@ export default class Tabs extends View {
         // The project gives way to its tabs in a narrow window.
         .when(Boolean(space), el => el.child(h_flex().id("sheet-crumb").flex_initial().min_w(40).gap(8).items_center()
           .text_size(14).text_color(t.muted).tooltip(space.name)
-          .child(svg("mods/workspace-chrome/folder.svg").size(16).flex_none())
+          .child(svg("mods/workspace-chrome/folder.svg").size(16).flex_none().text_color(t.dim))
           .child(div().min_w(0).max_w(200).truncate().child(space.name)))
           .child(div().flex_none().pl(9).text_size(14).text_color(t.dim).child("/")))
         .when(hiddenLeft.length > 0, el => el.child(more("left", hiddenLeft).self_center()))
@@ -493,7 +493,7 @@ export default class Tabs extends View {
           .text_size(14).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
           .accessibility_label("New tab").tooltip("New tab").on_mouse_down("left", stop)
           .on_click(() => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }))
-          .child(svg("mods/workspace-chrome/plus.svg").size(16).flex_none())
+          .child(svg("mods/workspace-chrome/plus.svg").size(16).flex_none().text_color(t.dim))
           .when(tabRoom >= 260, el => el.child("New")))
         .child(div().flex_1())
         .child(h_flex().flex_none().gap(4).items_center()

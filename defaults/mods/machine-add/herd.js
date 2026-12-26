@@ -360,7 +360,7 @@ export class HerdAdd {
           .child(pill(t, "herd-limited", this.limited ? "chevron-down" : "chevron-right", "Limited access", (_e, cx) => { this.limited = !this.limited; cx.notify(); }, { small: true }))
           .child(text(t, "Restrict which machines it can reach or set an expiry.")))
         .when(this.limited, el => el.child(text(t, "Can reach these machines"))
-          .child(h_flex().gap(5).flex_wrap().children(this.machines().map(m => pill(t, "herd-scope-" + m.key, this.scope.has(m.key) ? "check" : "server",
+          .child(h_flex().gap(5).flex_wrap().children(this.machines().map(m => pill(t, "herd-scope-" + m.key, this.scope.has(m.key) ? "check" : "monitor",
             m.name, (_e, cx) => {
               if (!this.scope.delete(m.key)) this.scope.add(m.key);
               cx.notify();

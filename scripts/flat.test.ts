@@ -129,7 +129,7 @@ test("a connected machine has one mark, a lost one says so", () => {
   const lost = shelf({ spaces: true }, remote, "unreachable");
   const head = lost.find(r => r.nid === "machine-vps");
   expect(texts(head)).toEqual(["vps", "unreachable"]);
-  expect(icons(head)).toEqual(["server"]);
+  expect(icons(head)).toEqual(["monitor"]);
   // No dot beside the glyph.
   expect(all(head).some(n => call(n, "size")?.[0] === 6)).toBe(false);
 });
@@ -192,6 +192,24 @@ test("the flat pane header leaves folder and branch to the breadcrumb", () => {
   };
   expect(head("card")).toEqual(["bash", "~/lumen · main"]);
   expect(head("flat")).toEqual(["bash"]);
+});
+
+test("a header's mark is the text's colour in flat, and only greyer when another pane has the focus", () => {
+  const mark = (style: string, focused: boolean) => {
+    const Pane = load(strip("defaults/mods/sheet-pane/name.js") + strip("defaults/mods/sheet-pane/main.js"), "Pane", {
+      ...elements, View: class {}, props: () => ({ pane: "p" }), theme: () => ({ foreground: "fg", muted: "fg-2", dim: "fg-3" }), home: () => "/home/x",
+      panes: () => [{ pane: "p", terminal: "t", tab: "1", cwd: "/x", focused, program: { name: "Codex", icon: "icons/codex.svg", tint: true } }],
+      layoutOptions: () => ({ style }), watch: () => null, reader: () => () => ({ state: null }),
+      agents: () => [], terminals: () => [], machines: () => [], shared: () => null, spaces: () => [],
+    });
+    const nodes = all(new Pane().render());
+    const at = nodes.findIndex(n => call(n, "text_color") && icons(n)[0] === "codex" && n.tag === "svg");
+    const box = nodes.find(n => call(n, "opacity") && icons(n)[0] === "codex");
+    return [call(nodes[at], "text_color")![0], call(box, "opacity")![0]];
+  };
+  expect(mark("flat", true)).toEqual(["fg", 1]);
+  expect(mark("flat", false)).toEqual(["fg-2", 1]);
+  expect(mark("card", false)).toEqual(["fg-2", 0.6]);
 });
 
 // One terminal, one name: the sidebar row, the pane header and the breadcrumb.

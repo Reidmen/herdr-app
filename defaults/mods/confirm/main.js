@@ -7,7 +7,7 @@
 // running" (focused first, so Enter never destroys) and "End and close";
 // Tab or the arrows move between them.
 
-import { View, div, svg } from "gpui-kit";
+import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { run, props, closeOverlay, agents, terminals, machines, theme } from "herdr";
 import { pill } from "./button.js";
@@ -127,6 +127,10 @@ export default class Confirm extends View {
     const p = props() ?? {};
     // The question slides up into place once; the dimmed ground is the app's own.
     const here = this.arrival?.here ?? true;
+    // Closing one program: its own mark beside the question.
+    const program = p.ends?.length === 1 ? terminals().find((k) => k.address === p.ends[0].terminal)?.program : null;
+    const mark = !program?.icon ? null
+      : program.tint ? svg(program.icon).size(24).flex_none().text_color(t.foreground) : image(program.icon).size(24).flex_none();
     return v_flex()
       .id("confirm")
       .relative()
@@ -145,7 +149,7 @@ export default class Confirm extends View {
       .rounded(8)
       .bg(t.popover)
       .text_size(13)
-      .child(h_flex().items_center().child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().text_color(t.foreground).child(p.title ?? "Are you sure?")).child(div().text_size(11).text_color(t.dim).child("Esc")))
+      .child(h_flex().gap(10).items_center().when(Boolean(mark), (el) => el.child(mark)).child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().text_color(t.foreground).child(p.title ?? "Are you sure?")).child(div().text_size(11).text_color(t.dim).child("Esc")))
       .child(this.body(t, p))
       .child(this.buttons(t, p));
   }

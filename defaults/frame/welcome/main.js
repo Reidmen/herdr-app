@@ -358,7 +358,7 @@ export default class Welcome extends View {
           .overflow_hidden()
           .child(this.machineRow(t, "monitor", "This computer", "here", true))
           .children(this.machines.map((m) => v_flex()
-            .child(this.machineRow(t, "server", m.name, m.state === "connected" ? "connected" : (m.state ?? "offline").replace(/_/g, " "), m.state === "connected"))
+            .child(this.machineRow(t, "monitor", m.name, m.state === "connected" ? "connected" : (m.state ?? "offline").replace(/_/g, " "), m.state === "connected"))
             .when(m.state === "needs_login", el => el.child(v_flex().p(12).gap(6)
               .child(div().text_size(12).text_color(t.error ?? t.blocked).child("needs a login: run"))
               .child(this.copyLine(t, `hc machine login ${m.name}`, `w-login-copy-${m.name}`))))))
@@ -375,7 +375,7 @@ export default class Welcome extends View {
               .hover((s) => s.bg(t.hover))
               .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
               .on_click(() => run("mod.open", { name: "machine-add" }))
-              .child(svg(W("plus")).size(16))
+              .child(svg(W("plug")).size(16))
               .child(herd ? "Set up your herd or add a machine" : "Connect a machine"),
           ),
       )
