@@ -1,15 +1,15 @@
-// The bar on top of a peeked agent (an overlay the agents list opens for a
-// sub-agent, or a terminal address link): who it is and how it's doing, ↗ to
-// go to its pane (or, without one, keep it as a tab in a space on its machine:
-// the shown one, else its nearest ancestor's, else the first), ✕ to close.
+// The top of the peek card (the agents list opens one for a helper, and so does
+// a terminal address in text): who it is, how it's doing, Show and ✕. Show goes
+// to its pane, or gives it one: a tab in a space on its machine (the shown one,
+// else its nearest ancestor's, else the first).
 // Props: { terminal, overlay }.
 
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { agents, terminals, panes, spaces, machines, shared, run, theme, props, closeOverlay, window, layoutOptions } from "herdr";
+import { agents, terminals, panes, spaces, machines, shared, run, theme, props, closeOverlay } from "herdr";
 import { telling } from "./name.js";
-import { pill } from "./button.js";
-import { elapsed, reader, stateMark } from "./reason.js";
+import { circle, pill } from "./button.js";
+import { reader, stateMark } from "./reason.js";
 
 // The icon from the app's program table: a one-color glyph or a picture.
 function icon(p, size, color) {
@@ -18,11 +18,6 @@ function icon(p, size, color) {
 }
 
 export default class Peek extends View {
-  init(_props, cx) {
-    // A working agent's turn is counted to the second.
-    cx.timer.every(1000, (cx) => { if (this.counting && window()?.visible) cx.notify(); });
-  }
-
   term() {
     return terminals().find((t) => t.address === props()?.terminal);
   }
@@ -58,39 +53,31 @@ export default class Peek extends View {
     const { terminal, overlay } = props() ?? {};
     const k = this.term();
     const seen = this.seen();
-    this.counting = seen.state === "working";
-    const word = seen.state === "working" && seen.since ? elapsed(Date.now() - seen.since) : undefined;
     const pic = icon(k?.program, 16, t.muted);
-    const parent = k?.parent ? terminals().find((p) => p.address === k.parent) : null;
     const home = panes().some((p) => p.terminal === terminal);
     const space = home ? null : this.keepSpace(terminal, k?.parent);
+    const stop = (_e, cx) => cx.stop_propagation();
     return h_flex()
       .size_full()
-      .px(12)
+      .pl(16)
+      .pr(2)
+      .pt(4)
       .gap(8)
       .items_center()
-      .bg(t.surface)
-      .border_b(1)
-      .border_color(t.border)
-      .text_size(12)
+      .bg(t.popover)
       .when(Boolean(pic), (el) => el.child(pic))
-      .child(div().truncate().font_semibold().text_color(t.foreground).child(k?.name || (layoutOptions().style === "flat" && telling(k)) || k?.template || k?.program?.name || terminal || ""))
-      .when(Boolean(seen.state) && seen.state !== "seen", (el) => el.child(stateMark(t, seen.state, word ? { word, size: 12 } : { size: 12 })))
-      .when(Boolean(parent), (el) => el.child(div().truncate().text_color(t.dim).child(`from ${parent.name || parent.address}`)))
-      .child(div().flex_1())
+      // Never its address: what it is called, or which program it is.
+      .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.muted).child(k?.name || telling(k) || k?.template || k?.program?.name || "Helper"))
+      .when(Boolean(seen.state) && seen.state !== "seen", (el) => el.child(stateMark(t, seen.state)))
       .when(home || Boolean(space), (el) =>
         el.child(
-          pill(t, "keep", home ? "mods/pane/zoom.svg" : "app-window", home ? "Show" : "Keep", () => {
+          pill(t, "keep", "mods/pane/zoom.svg", "Show", () => {
             if (space && !space.active) run("space.select", { id: space.id });
             run(home ? "pane.focus" : "terminal.keep", { terminal });
             closeOverlay(overlay);
-          }, { small: true, passive: true }),
+          }, { small: true }).tooltip(home ? "Go to its pane" : "Give it a tab").on_mouse_down("left", stop),
         ),
       )
-      .child(div().id("close").size(28).flex_none().flex().items_center().justify_center().rounded(14)
-        .text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .accessibility_label("Close").tooltip("Close")
-        .on_click(() => closeOverlay(overlay))
-        .child(svg("mods/workspace-chrome/x.svg").size(16)));
+      .child(circle(t, "close", "x", "Close", () => closeOverlay(overlay), { size: 28, glyph: 16 }).on_mouse_down("left", stop));
   }
 }

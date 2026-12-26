@@ -2,7 +2,8 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { panes, spaces, props, run, theme, home, openOverlay, layout, layoutOptions, agents, terminals, machines, shared, window } from "herdr";
 import { agentName } from "./name.js";
-import { alpha } from "./button.js";
+import { alpha, circle } from "./button.js";
+import { under } from "./menu-panel.js";
 import { tick, watch } from "./esc.js";
 import { elapsed, reader, stateMark } from "./reason.js";
 import { Entrances, grown } from "./motion.js";
@@ -47,29 +48,15 @@ export default class Pane extends View {
   }
 
   // One round More button: split, zoom, close and the rest are in the pane menu,
-  // with their icons and shortcuts.
+  // with their icons and shortcuts, which opens under it.
   more(t, p, name) {
-    return div()
-      .id(`ph-more-${p.pane}`)
-      .size(32)
-      .flex_none()
-      .flex()
-      .items_center()
-      .justify_center()
-      .rounded(16)
-      .text_color(layoutOptions().style === "flat" ? t.muted : t.dim)
-      .cursor_pointer()
-      .hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .active((s) => s.opacity(0.7))
-      .accessibility_label(`More actions for ${name}`)
-      .tooltip("More")
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click((_e, cx) => {
-        cx.stop_propagation();
-        openOverlay({ mod: layout()?.terminal_menu ?? "menu", kind: "popup", width: 260, height: 320,
-          props: { tab: "pane", target: { pane: p.pane, terminal: p.terminal } } });
-      })
-      .child(svg("mods/workspace-chrome/ellipsis.svg").size(20));
+    const flat = layoutOptions().style === "flat";
+    return circle(t, `ph-more-${p.pane}`, "ellipsis", `More actions for ${name}`, (_e, cx) => {
+      cx.stop_propagation();
+      openOverlay({ mod: layout()?.terminal_menu ?? "menu", kind: "popup", ...(layout()?.terminal_menu ? { width: 260, height: 320 } : { width: 0 }), at: this.under ?? "pointer",
+        props: { tab: "pane", target: { pane: p.pane, terminal: p.terminal } } });
+    }, { size: 28, over: flat ? null : t.hover }).tooltip("More")
+      .on_mouse_down("left", (e, cx) => { this.under = under(e); cx.stop_propagation(); });
   }
 
   // The pane's state: its glyph and word, or the ring with how long the turn has run.
@@ -109,14 +96,14 @@ export default class Pane extends View {
       .size_full()
       .px(14)
       // The text under it starts 16 from the pane's edge, More ends at it.
-      .when(flat, (el) => el.pl(15).pr(0))
+      .when(flat, (el) => el.pl(15).pr(1).pt(3))
       .gap(8)
       .items_center()
       .when(!background, el => el.bg(t.background))
       .text_size(12.5)
       .on_click(() => run("pane.focus", { pane }))
       .when(Boolean(pic), (el) => el.child(div().flex_none().opacity(p.focused || background || flat ? 1 : 0.6).child(pic)))
-      .child(div().truncate().max_w(260).when(!flat, (el) => el.flex_none().font_medium()).when(flat, (el) => el.min_w(0).text_size(13.5))
+      .child(div().truncate().when(!flat, (el) => el.max_w(260)).when(!flat, (el) => el.flex_none().font_medium()).when(flat, (el) => el.min_w(0).text_size(13).when(p.focused, (name) => name.font_medium()))
         .text_color(p.focused ? t.foreground : t.muted).child(name))
       .when(p.zoomed, el => el.child(h_flex().id(`ph-zoomed-${pane}`).flex_none().h(20).px(7).gap(5).items_center().rounded(6)
         .bg(alpha(t.accent, 0.14)).text_size(11).font_medium().text_color(t.accent).cursor_pointer()
