@@ -82,6 +82,8 @@ pub fn open(need: Need, requests: async_channel::Receiver<Request>, cx: &mut App
         ..Default::default()
     };
     let icon = Arc::new(Image::from_bytes(ImageFormat::Png, ICON.to_vec()));
+    // The steps draw agent marks, which the main window would only write later.
+    crate::programs::install_icons();
     cx.open_window(options, |_, cx| cx.new(|_| Setup { need, state: State::Ready, requests: Some(requests), icon }))
         .expect("cannot open the Herdr window");
     cx.activate(true);
@@ -244,20 +246,76 @@ fn choose_core(bin: PathBuf) -> Result<(PathBuf, Option<String>), String> {
     Ok((bin, warning))
 }
 
-fn button(id: &'static str, label: &'static str, primary: bool) -> Stateful<Div> {
+/// The mods' pill, drawn natively: an icon then a verb, 32 high.
+fn button(id: &'static str, icon: &'static str, label: &'static str, primary: bool) -> Stateful<Div> {
+    let (fill, ink) = if primary { (c("solid"), c("solid_foreground")) } else { (c("raised"), c("foreground")) };
     div()
         .id(id)
-        .h(px(38.0))
-        .px(px(18.0))
+        .debug_selector(move || id.to_owned())
         .flex()
+        .flex_none()
         .items_center()
-        .rounded(px(9.0))
-        .cursor_pointer()
-        .text_size(px(14.0))
+        .h(px(32.0))
+        .pl(px(14.0))
+        .pr(px(18.0))
+        .gap(px(8.0))
+        .rounded(px(16.0))
+        .bg(fill)
+        .text_color(ink)
+        .text_size(px(13.0))
         .font_weight(FontWeight::SEMIBOLD)
-        .when(primary, |d| d.bg(c("accent")).text_color(c("accent_foreground")).hover(|s| s.opacity(0.9)))
-        .when(!primary, |d| d.border_1().border_color(c("border")).text_color(c("foreground")).hover(|s| s.bg(c("raised"))))
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.88))
+        .active(|s| s.opacity(0.7))
+        .child(svg().path(format!("mods/workspace-chrome/{icon}.svg")).flex_none().size(px(16.0)).text_color(ink))
         .child(label)
+}
+
+/// A picture of one step and its two words.
+fn step(id: &'static str, picture: Div, first: &'static str, then: &'static str) -> Div {
+    div()
+        .debug_selector(move || id.to_owned())
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .child(picture.h(px(84.0)).flex().items_center().justify_center().rounded(px(16.0)).bg(c("raised")))
+        .child(div().pt(px(12.0)).text_size(px(16.0)).font_weight(FontWeight::SEMIBOLD).child(first))
+        .child(div().text_size(px(14.0)).text_color(c("muted")).child(then))
+}
+
+/// The three steps of a first run: install the core, open a terminal, watch agents.
+fn first_run_steps() -> Div {
+    let glyph = |path: &'static str, size: f32, color: &'static str| svg().path(path).flex_none().size(px(size)).text_color(c(color));
+    // A mark with a small picture at its lower right corner.
+    let badged = |mark: AnyElement, badge: Svg| {
+        div().relative().size(px(28.0)).flex().items_center().justify_center()
+            .child(mark)
+            .child(badge.absolute().right(px(-4.0)).bottom(px(-4.0)))
+    };
+    let agent = |path: &'static str| img(path).size(px(24.0)).flex_none().into_any_element();
+    div()
+        .flex()
+        .gap(px(14.0))
+        .child(step(
+            "step-install",
+            div().child(badged(
+                glyph("mods/workspace-chrome/monitor.svg", 24.0, "foreground").into_any_element(),
+                glyph("mods/workspace-chrome/download.svg", 16.0, "accent"),
+            )),
+            "Install",
+            "herdr-core",
+        ))
+        .child(step("step-open", div().child(glyph("icons/shell.svg", 24.0, "foreground")), "Open", "a terminal"))
+        .child(step(
+            "step-watch",
+            div()
+                .gap(px(16.0))
+                .child(badged(agent("icons/claude.svg"), glyph("mods/workspace-chrome/shield-filled.svg", 16.0, "blocked")))
+                .child(badged(agent("icons/codex.svg"), glyph("mods/workspace-chrome/circle-check-filled.svg", 16.0, "done"))),
+            "Watch",
+            "your agents",
+        ))
 }
 
 impl Render for Setup {
@@ -269,24 +327,37 @@ impl Render for Setup {
             Need::Install => div()
                 .flex()
                 .gap(px(10.0))
-                .child(button("install", "Install it for me", true).when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.install(w, cx)))))
-                .child(button("choose", "I have it somewhere…", false).when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.choose(w, cx)))))
-                .when(wsl, |d| d.child(button("use-windows", "Continue without WSL", false).when(!busy, |d| d.on_click(cx.listener(|this, _, _, cx| this.use_windows(cx)))))),
+                .child(button("install", "download", "Install it for me", true).when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.install(w, cx)))))
+                .child(button("choose", "check", "I have it…", false).when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.choose(w, cx)))))
+                .when(wsl, |d| d.child(button("use-windows", "arrow-right", "Continue without WSL", false).when(!busy, |d| d.on_click(cx.listener(|this, _, _, cx| this.use_windows(cx)))))),
             Need::Connect(_) => div()
                 .flex()
                 .gap(px(10.0))
-                .child(button("retry", "Retry", true).when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.start(w, cx)))))
-                .when(wsl, |d| d.child(button("use-windows", "Continue without WSL", false).when(!busy, |d| d.on_click(cx.listener(|this, _, _, cx| this.use_windows(cx)))))),
+                .child(button("retry", "refresh-cw", "Retry", true).when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.start(w, cx)))))
+                .when(wsl, |d| d.child(button("use-windows", "arrow-right", "Continue without WSL", false).when(!busy, |d| d.on_click(cx.listener(|this, _, _, cx| this.use_windows(cx)))))),
             Need::Fix(Mismatch::Newer { .. }) => div()
                 .flex()
                 .gap(px(10.0))
-                .child(button("quit", "Quit", false).on_click(cx.listener(|_, _, _, cx| cx.quit())))
-                .when(wsl, |d| d.child(button("use-windows", "Continue without WSL", false).on_click(cx.listener(|this, _, _, cx| this.use_windows(cx))))),
+                .child(button("quit", "x", "Quit", false).on_click(cx.listener(|_, _, _, cx| cx.quit())))
+                .when(wsl, |d| d.child(button("use-windows", "arrow-right", "Continue without WSL", false).on_click(cx.listener(|this, _, _, cx| this.use_windows(cx))))),
             Need::Fix(_) => div()
                 .flex()
                 .gap(px(10.0))
-                .child(button("update", "Update herdr-core", true).when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.update(w, cx)))))
-                .when(wsl, |d| d.child(button("use-windows", "Continue without WSL", false).when(!busy, |d| d.on_click(cx.listener(|this, _, _, cx| this.use_windows(cx)))))),
+                .child(button("update", "download", "Update herdr-core", true).when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.update(w, cx)))))
+                .when(wsl, |d| d.child(button("use-windows", "arrow-right", "Continue without WSL", false).when(!busy, |d| d.on_click(cx.listener(|this, _, _, cx| this.use_windows(cx)))))),
+        };
+        let first_run = matches!(self.need, Need::Install);
+        let header = if first_run {
+            div().text_size(px(26.0)).font_weight(FontWeight::BOLD).child(title)
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(14.0))
+                .child(img(self.icon.clone()).w(px(48.0)).h(px(48.0)).flex_shrink_0())
+                // Constrain the title to the space beside the icon so long
+                // WSL distro names wrap instead of widening the whole row.
+                .child(div().flex_1().min_w_0().text_size(px(22.0)).font_weight(FontWeight::BOLD).child(title))
         };
         div()
             .size_full()
@@ -298,28 +369,43 @@ impl Render for Setup {
             .font_family(settings::get().ui_font_family.clone())
             .child(
                 div()
-                    .w(px(520.0))
+                    .w(px(if first_run { 400.0 } else { 520.0 }))
                     .flex()
                     .flex_col()
                     .gap(px(18.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(14.0))
-                            .child(img(self.icon.clone()).w(px(48.0)).h(px(48.0)).flex_shrink_0())
-                            // Constrain the title to the space beside the icon so long
-                            // WSL distro names wrap instead of widening the whole row.
-                            .child(div().flex_1().min_w_0().text_size(px(22.0)).font_weight(FontWeight::SEMIBOLD).child(title)),
-                    )
-                    .child(div().text_size(px(14.0)).line_height(px(21.0)).text_color(c("muted")).child(body))
-                    .child(actions)
-                    .child(div().text_size(px(12.5)).line_height(px(19.0)).text_color(c("dim")).child(foot))
+                    .child(header)
+                    // The first run shows its steps; a problem says what it is.
+                    .child(if first_run { first_run_steps() } else {
+                        div().text_size(px(14.0)).line_height(px(21.0)).text_color(c("muted")).child(body)
+                    })
+                    .child(actions.flex_wrap().pt(px(8.0)))
+                    .child(div().text_size(px(12.0)).line_height(px(18.0)).text_color(c("dim")).child(foot))
                     .child(match &self.state {
                         State::Ready => div(),
                         State::Busy(what) => div().text_size(px(13.0)).text_color(c("accent")).child(*what),
-                        State::Failed(e) => div().text_size(px(13.0)).text_color(c("blocked")).child(e.clone()),
+                        State::Failed(e) => {
+                            let red = if settings::theme().contains_key("error") { "error" } else { "blocked" };
+                            div().text_size(px(13.0)).text_color(c(red)).child(e.clone())
+                        }
                     }),
             )
+    }
+}
+
+#[cfg(test)]
+mod view_tests {
+    use super::{ICON, Need, Setup, State};
+    use gpui::{Image, ImageFormat, TestAppContext};
+    use std::sync::Arc;
+
+    #[gpui::test]
+    fn the_first_run_pictures_its_three_steps_and_offers_both_ways_in(cx: &mut TestAppContext) {
+        let icon = Arc::new(Image::from_bytes(ImageFormat::Png, ICON.to_vec()));
+        let (_, cx) = cx.add_window_view(|_, _| Setup { need: Need::Install, state: State::Ready, requests: None, icon });
+        cx.run_until_parked();
+        for part in ["step-install", "step-open", "step-watch", "install", "choose"] {
+            assert!(cx.debug_bounds(part).is_some(), "{part}");
+        }
+        assert!(cx.debug_bounds("retry").is_none());
     }
 }

@@ -97,6 +97,11 @@ If `shared.json` is invalid, Herdr logs a warning and keeps it as
 
 ## The model: spaces, tabs, terminals
 
+With no space open the window says "Nothing running" and offers New terminal,
+Connect a machine and the New terminal key. Before there is a herdr-core, the
+first screen pictures the three steps (install it, open a terminal, watch your
+agents) with Install it for me and I have it.
+
 Every layout shows the same world; a layout may show less, never a
 different one. Each machine keeps its spaces, tabs and splits in its core's
 `herdr-app` document. Connected screens share that layout and live terminals,
