@@ -134,7 +134,7 @@ export class SidebarMenu {
     const worktree = (label, icon, action) => ({ label, icon, action: () => {
       closeOverlay(props().overlay);
       openOverlay({ mod: "worktree", kind: "dialog",
-        ...(action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }),
+        ...(action === "open" ? { width: 560, height: 480 } : { width: 380 }),
         props: { space: id, action } });
     } });
     return [

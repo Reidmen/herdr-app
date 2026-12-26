@@ -1,11 +1,12 @@
 import { test, expect } from "bun:test";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const source = (await readFile(new URL("../defaults/mods/worktree/main.js", import.meta.url), "utf8"))
-  .replace(/^import .*;\n/gm, "").replace("export default class Worktree", "class Worktree");
+import { loadMod } from "./mods.ts";
+
+const path = "defaults/mods/worktree/main.js";
 
 // Execute conditional builders and retain text, without native GPUI layout.
 function element() {
@@ -37,8 +38,9 @@ function harness(focusedMachine: string | null = null, raw: string | null = null
   const destinations: (string | null)[] = [];
   const executions: any[] = [];
   const globals = {
-    View: class {}, div: element, v_flex: element, h_flex: element,
-    Input: { new: element }, Scrollbar: { vertical: element }, theme: () => ({}),
+    View: class {}, div: element, svg: element, v_flex: element, h_flex: element, Button: { new: element }, ScrollHandle: { new: () => null },
+    terminals: () => [], machines: () => [], shared: () => null, window: () => ({ visible: true }), notify: () => {},
+    Input: { new: element }, Scrollbar: { vertical: element }, theme: () => ({ error: "#ff0000" }),
     appHome: () => "/app", readTextFile: async () => raw,
     spaces: () => { reads.spaces++; return structuredClone(spaceList); },
     panes: () => { reads.panes++; return structuredClone(paneList); },
@@ -53,7 +55,7 @@ function harness(focusedMachine: string | null = null, raw: string | null = null
     },
     ...overrides,
   };
-  const { Worktree, root } = new Function(...Object.keys(globals), `${source}; return { Worktree, root };`)(...Object.values(globals));
+  const { Worktree, root } = loadMod(path, "{ Worktree, root }", globals);
   const worktree = new Worktree();
   Object.assign(worktree, { opening: true, text: "", at: 0, repo: { name: "repo" }, userHome: "/home/user", root: "/home/user/.herdr/worktrees" });
   return { worktree, root, reads, writes, destinations, executions, snapshot: (spaces: unknown[], panes: unknown[]) => { spaceList = spaces; paneList = panes; } };
@@ -183,7 +185,7 @@ test("a bare repo hidden beside its worktrees is named after its project", async
   };
   const exec = async (_command: string, args: string[]) => ({ code: 0, stdout: replies[args.at(-1)!] + "\n", stderr: "" });
   const globals = { View: class {}, div: element, v_flex: element, h_flex: element, Input: { new: element }, Scrollbar: { vertical: element }, theme: () => ({}), exec };
-  const repoOf = new Function(...Object.keys(globals), `${source}; return repoOf;`)(...Object.values(globals));
+  const repoOf = loadMod(path, "repoOf", globals);
   expect(await repoOf("/home/user/project/topic", null)).toEqual({
     top: "/home/user/project/topic", main: "/home/user/project/.bare", name: "project", linked: true,
   });
@@ -271,7 +273,9 @@ function removeDialog(folder: string, { branch, exec = execute, terminals = () =
   worktree.init({}, cx);
   return {
     worktree, closedSpaces, closedOverlays, ready: pending,
-    enter: async () => { worktree.key({ key: "enter" }, cx); await pending; },
+    // Remove, reached from Cancel, where the keyboard starts.
+    enter: async () => { worktree.pick = "go"; worktree.key({ key: "enter" }, cx); await pending; },
+    press: (key: string) => worktree.key({ key }, { ...cx, stop_propagation() {} }),
   };
 }
 
@@ -376,7 +380,7 @@ test("remove names the agents it ends, and asks again about one it did not name"
     expect(dialog.closedSpaces).toEqual([]);
     expect(existsSync(linked)).toBe(true);
     expect(shown()).toContain("Claude Code (review) waits for your answer: it ends.");
-    expect(dialog.worktree.error).toContain("Enter again");
+    expect(dialog.worktree.error).toContain("Remove again");
     await dialog.enter();
     expect(dialog.closedSpaces).toHaveLength(1);
     expect(existsSync(linked)).toBe(false);
@@ -411,4 +415,77 @@ test("remove warns about new changes and waits for the space's terminal before r
     expect(existsSync(linked)).toBe(false);
     expect(fixtureGit(main, "branch", "--list", "linked")).toBe("linked");
   });
+});
+
+test("Enter on the question a worktree's removal opens with destroys nothing", async () => {
+  await withLinkedCheckout(async (_main, linked) => {
+    const dialog = removeDialog(linked);
+    await dialog.ready;
+    dialog.press("enter");
+    expect([existsSync(linked), dialog.closedSpaces, dialog.closedOverlays]).toEqual([true, [], ["dialog"]]);
+  });
+});
+
+// A dialog on a repo another machine has, with git answering when the test says so.
+function remote(action = "new") {
+  const world = { layout: "ready" }, notices: any[] = [], answers: ((r: unknown) => void)[] = [], timers: ((cx: any) => void)[] = [], tasks: Promise<unknown>[] = [], closed: unknown[] = [];
+  const { worktree, snapshot, writes } = harness("laptop", null, {
+    home: () => "/home/user", props: () => ({ space: "s", action, overlay: "dialog" }), closeOverlay: (id: string) => closed.push(id), notify: (n: unknown) => notices.push(n),
+    machines: () => [{ name: "laptop", layout: world.layout }], shared: () => null,
+    InputState: { new: () => ({ on() {}, focus() {}, value: () => "", set_value() {} }) },
+    exec: async (command: string, args: string[]) => {
+      if (world.layout !== "ready") throw Error("cannot reach /x/via-laptop: the connection closed");
+      if (command === "sh") return { code: 0, stdout: "/home/me" };
+      if (args.includes("--show-toplevel")) return { code: 0, stdout: "/w/api" };
+      if (args.includes("--git-common-dir")) return { code: 0, stdout: "/w/api/.git" };
+      if (args[1] === "add") return new Promise((done) => answers.push(done));
+      return { code: 1, stdout: "" };
+    },
+  });
+  snapshot([{ id: "s", name: "api", machine: "laptop", folder: "/w/api", tabs: [] }], []);
+  const cx: any = { notify() {}, stop_propagation() {}, focus_handle: () => ({ focus() {} }), spawn: (fn: any) => { tasks.push(fn(cx)); }, timer: { after() {}, every: (_ms: number, fn: any) => timers.push(fn) } };
+  return { worktree, world, notices, answers, closed, writes, cx, start: () => { worktree.opening = false; worktree.init({}, cx); }, settle: async () => { while (tasks.length) await Promise.all(tasks.splice(0)); },
+    tick: () => timers.forEach((fn) => fn(cx)), said: () => textOf(worktree.render({}).node) };
+}
+
+test("a worktree that takes long says for how long, and leaving says what git still does", async () => {
+  const h = remote();
+  h.start();
+  await h.settle();
+  h.worktree.text = "feat-x";
+  h.worktree.go(h.cx);
+  await new Promise((r) => setTimeout(r));
+  expect(h.said()).toContain("Creating");
+  expect(h.said()).not.toContain("0:00");
+  h.worktree.busy -= 65_000;
+  expect(h.said()).toContain("Creating 1:05");
+  h.worktree.key({ key: "escape" }, h.cx);
+  expect(h.closed).toEqual(["dialog"]);
+  expect(h.notices).toEqual([{ title: "Not waiting for feat-x", body: "Git goes on. Once it is made, it is in Open worktree.", level: "warning" }]);
+});
+
+test("a repo on a machine that is away says so and starts nothing, then is read when it is back", async () => {
+  const h = remote();
+  h.world.layout = "unavailable";
+  h.start();
+  await h.settle();
+  h.tick();
+  expect(h.said()).toContain("laptop is offline. This can go on once it is back.");
+  expect(h.said()).not.toMatch(/via-laptop|not in a git repository/);
+  h.worktree.text = "feat-x";
+  h.worktree.go(h.cx);
+  expect(h.answers).toHaveLength(0);
+  h.world.layout = "ready";
+  h.tick();
+  await h.settle();
+  expect(h.said()).toContain("New worktree of api");
+  expect(h.said()).not.toContain("offline");
+});
+
+test("no worktree matches: it says so, with the way back to all", () => {
+  const { worktree } = harness();
+  worktree.list = [{ path: "/repo/a", branch: "main", main: true }];
+  worktree.text = "zzz";
+  worktree.input = { set_value() {}, focus() {} };
+  expect(textOf(worktree.render({}).node).replace(/ +/g, " ")).toContain('No results Nothing matches "zzz". Clear search');
 });

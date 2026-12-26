@@ -70,7 +70,7 @@ export default class NewMenu extends View {
       { key: "tab", label: "New tab", icon: "app-window", off: away, hint: shortcut("tab.new"), action: () => run("tab.new", { space: space?.id }) },
       // The one that has another place to go to: this computer.
       { key: "space", label: "New space", icon: "folder", note: away ? `on ${machineName(null)}` : "", hint: shortcut("space.new"), action: () => run("space.new", away ? { machine: "" } : {}) },
-      { key: "worktree", label: "New worktree", icon: "git-branch", off: !space || away, action: () => worktree("new", { width: 460, height: 280 }) },
+      { key: "worktree", label: "New worktree", icon: "git-branch", off: !space || away, action: () => worktree("new", { width: 380 }) },
       { key: "worktree-open", label: "Open worktree", icon: "git-branch", off: !space || away, action: () => worktree("open", { width: 560, height: 480 }) },
     ]];
   }
