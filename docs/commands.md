@@ -33,7 +33,7 @@ Make a space: its name (default: none, so it's called after where its first term
 
 ## `space.close`
 
-Close a space and end its terminals. A person is asked first when an agent in it is working or asking, unless confirmed; scripts and agents pass confirmed.
+Close a space and end its terminals. A person is asked first unless every terminal in it is a shell at its prompt, or it is confirmed (true, or the programs a question named: a new one asks again); scripts and agents pass confirmed.
 
 | Argument | Required |
 |---|---|

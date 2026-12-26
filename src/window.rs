@@ -3596,13 +3596,38 @@ impl AppWindow {
         ended.first().is_some_and(interrupted).then_some(ended)
     }
 
+    /// Every program that closing a space ends, unless each of its terminals is a
+    /// shell at its prompt (None: nothing to ask about). What can't be told, or is
+    /// on a machine that is away, counts as something that runs. Asking agents
+    /// come first, then working ones, then whatever else is not such a shell.
+    fn space_ended(&self, addresses: Vec<String>) -> Option<Vec<Value>> {
+        let mut ended: Vec<_> = ended_with(self.close_targets(addresses), &self.live).into_iter()
+            .map(|address| {
+                let given = self.model.pane_name(&address);
+                let away = address.split_once('/').is_some_and(|(machine, _)| self.away.contains_key(machine));
+                let Some(record) = self.live.get(&address) else {
+                    return json!({ "terminal": address, "name": given.unwrap_or_else(|| address.clone()), "state": null, "helper": false, "runs": true });
+                };
+                let idle = !away && at_prompt(record);
+                let name = running_command(record).filter(|_| !idle).unwrap_or_else(|| ending_name(&address, record, given.as_deref()));
+                let helper = record["parent"].as_str().is_some_and(|p| !p.is_empty());
+                json!({ "terminal": address, "name": name, "state": end_state(record), "helper": helper, "runs": !idle })
+            })
+            .collect();
+        ended.sort_by_key(|end| match end["state"].as_str() { Some("working") => 1, _ if interrupted(end) => 0, _ if end["runs"] == true => 2, _ => 3 });
+        ended.iter().any(|end| end["runs"] == true).then_some(ended)
+    }
+
     /// Whether the person already agreed to end these. `confirmed: true` agrees to
     /// anything; the close question sends the programs it named instead, and an
-    /// agent that works or asks now and did not then has to be asked about.
+    /// agent that works or asks now and did not then has to be asked about, as has
+    /// a program that runs now in what was a shell at its prompt.
     fn agreed(confirmed: Option<&Value>, ends: Option<&[Value]>) -> bool {
         match confirmed {
-            Some(Value::Array(named)) => ends.unwrap_or_default().iter().filter(|end| interrupted(end))
-                .all(|end| named.iter().any(|then| then["terminal"] == end["terminal"] && interrupted(then))),
+            Some(Value::Array(named)) => ends.unwrap_or_default().iter().all(|end| {
+                let then = named.iter().find(|then| then["terminal"] == end["terminal"]);
+                (!interrupted(end) || then.is_some_and(interrupted)) && (end["runs"] != true || then.is_some_and(|then| then["runs"] == true))
+            }),
             confirmed => confirmed.and_then(Value::as_bool) == Some(true),
         }
     }
@@ -3610,7 +3635,11 @@ impl AppWindow {
     /// The close question. Confirming runs `command` for the programs it named;
     /// keeping runs nothing.
     fn confirm_close(&mut self, title: &str, detail: &str, ends: Vec<Value>, command: &str, mut args: Value, window: &mut Window, cx: &mut Context<Self>) {
-        args["confirmed"] = ends.iter().map(|end| json!({ "terminal": end["terminal"], "state": end["state"] })).collect();
+        args["confirmed"] = ends.iter().map(|end| {
+            let mut named = json!({ "terminal": end["terminal"], "state": end["state"] });
+            if let Some(runs) = end.get("runs") { named["runs"] = runs.clone(); }
+            named
+        }).collect();
         // One at a time: asking again replaces the open question.
         self.close_overlay("close-confirm", window, cx);
         let spec = json!({ "mod": "confirm", "kind": "dialog", "width": 380,
@@ -3928,12 +3957,12 @@ impl AppWindow {
             "space.close" => {
                 let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no space to close") };
                 let Some(p) = self.model.space(&id) else { return self.fail(format!("no space {id:?}")) };
-                let ends = self.agents_ended(p.tabs.iter().flat_map(|c| model::addresses(&c.root)).collect());
+                let ends = self.space_ended(p.tabs.iter().flat_map(|c| model::addresses(&c.root)).collect());
                 let agreed = Self::agreed(a.get("confirmed"), ends.as_deref());
                 if !agreed && !person {
                     return self.fail("space.close ends its terminals: pass confirmed: true");
                 }
-                // Only what would be interrupted is worth a question: idle shells just close.
+                // A dev server, an editor or a resting agent is not ended unasked. Shells at their prompt just close.
                 if !agreed && let Some(ends) = ends {
                     let panes: usize = p.tabs.iter().map(|c| c.root.panes().len()).sum();
                     let detail = format!("{} \u{2014} {}, {}", self.model.space_name(p, &home()), counted(p.tabs.len(), "tab"), counted(panes, "terminal"));
@@ -6821,6 +6850,35 @@ fn interrupted(end: &Value) -> bool {
     end["state"].as_str().is_some_and(|state| state != "error")
 }
 
+/// Whether a terminal is a plain shell waiting at its prompt: what has the
+/// foreground is the process the terminal started, and that is a shell given
+/// nothing to run. Anything else, or anything not known, is not.
+fn at_prompt(record: &Value) -> bool {
+    let front = &record["foreground"];
+    let words = |v: &Value| v["argv"].as_array().map(|argv| argv.iter().map(|a| a.as_str().unwrap_or_default().to_owned()).collect::<Vec<_>>());
+    let Some(argv) = words(front).filter(|argv| !argv.is_empty()) else { return false };
+    let own = front["pid"].as_i64().is_some_and(|pid| Some(pid) == record["pid"].as_i64());
+    // `-c` and its like (`-lic`, `-Command`) and a bare word (a script) run something.
+    let bare = argv[1..].iter().all(|arg| arg.starts_with("--") && !arg.starts_with("--command") || arg.starts_with('-') && !arg.starts_with("--") && !arg.to_ascii_lowercase().contains('c'));
+    let quiet = crate::hc::status_word(&record["status"]).as_str().is_none_or(str::is_empty)
+        && record["records"].as_object().is_none_or(|records| records.is_empty());
+    own && bare && quiet && crate::programs::of(None, &argv)["shell"] == true
+}
+
+/// A plain program as the person would type it, "npm run dev": the close question
+/// names it by that, and an agent by its name.
+fn running_command(record: &Value) -> Option<String> {
+    if record["program"]["agent"] == true { return None; }
+    let argv: Vec<&str> = record["foreground"]["argv"].as_array()?.iter().filter_map(Value::as_str).collect();
+    let base = |word: &str| word.rsplit(['/', '\\']).next().unwrap_or(word).to_owned();
+    // `node /usr/bin/npm run dev`: the script is what was typed.
+    let interpreted = argv.first().is_some_and(|first| ["node", "python", "ruby", "perl", "bun", "deno"].iter().any(|i| base(first).starts_with(i)))
+        && argv.get(1).is_some_and(|script| script.contains('/'));
+    let typed = &argv[usize::from(interpreted)..];
+    let words: Vec<String> = std::iter::once(base(typed.first()?)).chain(typed[1..].iter().map(|w| w.to_string())).collect();
+    Some(model::plain(&words.join(" "), 60)).filter(|command| !command.is_empty())
+}
+
 /// How the close question and the kill notice call a terminal: its program,
 /// and its pane's name, else the name it was started with, else (an agent) the
 /// title it shows.
@@ -9542,7 +9600,9 @@ export default class extends View {
             this.model.split("pa", crate::layout::Axis::Row, "pb", "t2");
             this.model.add_tab_unselected("s1", crate::model::Tab::new("b", "", "pc", "t3"));
             for address in ["t1", "t2", "t3"] {
-                this.live.insert(address.into(), json!({ "address": address, "state": "live", "program": { "name": "zsh" } }));
+                // A shell at its prompt.
+                this.live.insert(address.into(), json!({ "address": address, "state": "live", "program": { "name": "zsh" },
+                    "pid": 7, "argv": ["/bin/zsh"], "foreground": { "pid": 7, "name": "zsh", "argv": ["/bin/zsh"] } }));
             }
             for (address, patch) in records {
                 let record = this.live.entry((*address).into()).or_insert_with(|| json!({ "address": address, "state": "live" }));
@@ -9585,9 +9645,10 @@ export default class extends View {
             this.run("tab.close", json!({ "id": "b" }), window, cx);
             assert!(question(this).is_none());
             assert!(this.model.tab("b").is_none());
-            // The space's last terminal takes the space with it, and that asks
-            // nothing either while nothing in it is interrupted.
+            // The space's last terminal takes the space with it: a resting agent is asked about then.
             this.run("tab.close", json!({ "id": "a" }), window, cx);
+            assert_eq!(question(this).expect("an idle agent")["command"]["name"], "space.close");
+            end_and_close(this, window, cx);
             assert!(question(this).is_none());
             assert!(this.model.spaces.is_empty());
         }));
@@ -9596,6 +9657,97 @@ export default class extends View {
         let mut killed = killed.lock().unwrap().clone();
         killed.sort();
         assert_eq!(killed, ["t1", "t2", "t3"]);
+    }
+
+    #[test]
+    fn closing_a_space_ends_only_shells_at_their_prompt_unasked() {
+        in_own_process("close_space_of_programs");
+    }
+
+    #[gpui::test]
+    fn close_space_of_programs(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("close_space_of_programs") { return; }
+        let (view, cx, killed) = close_fixture(cx, &[]);
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            let shell = this.live["t2"].clone();
+            let running = |argv: serde_json::Value| { let mut r = shell.clone(); r["foreground"] = json!({ "pid": 9, "name": "x", "argv": argv }); r };
+            let mut unknown = shell.clone();
+            unknown.as_object_mut().unwrap().remove("foreground");
+            let mut resting = running(json!(["claude"]));
+            resting.as_object_mut().unwrap().extend(claude("idle").as_object().unwrap().clone());
+            for (record, name) in [
+                (running(json!(["node", "/usr/bin/npm", "run", "dev"])), "npm run dev"),
+                (running(json!(["/usr/bin/vim", "notes.md"])), "vim notes.md"),
+                (resting, "Claude Code"),
+                (unknown, "zsh"),
+            ] {
+                this.live.insert("t2".into(), record);
+                this.run("space.close", json!({ "id": "s1" }), window, cx);
+                let asked = question(this).unwrap_or_else(|| panic!("{name} was ended unasked"));
+                assert_eq!((&asked["ends"][0]["name"], &asked["ends"][0]["terminal"]), (&json!(name), &json!("t2")), "it leads the list");
+                assert_eq!(asked["ends"].as_array().unwrap().len(), 3, "all that ends is listed");
+                this.close_overlay("close-confirm", window, cx);
+            }
+            // Not listed at all: nobody knows what it runs.
+            this.live.remove("t2");
+            this.run("space.close", json!({ "id": "s1" }), window, cx);
+            assert!(question(this).is_some());
+            this.close_overlay("close-confirm", window, cx);
+            this.live.insert("t2".into(), shell.clone());
+
+            // A program that starts while the question about another is open.
+            this.live.insert("t1".into(), running(json!(["sleep", "1000"])));
+            this.run("space.close", json!({ "id": "s1" }), window, cx);
+            this.live.insert("t2".into(), running(json!(["vim"])));
+            end_and_close(this, window, cx);
+            assert!(question(this).expect("vim was never named")["ends"].as_array().unwrap().iter().any(|e| e["name"] == "vim"));
+            this.close_overlay("close-confirm", window, cx);
+            // Closing one of several tabs or panes is as before.
+            this.run("pane.close", json!({ "pane": "pa" }), window, cx);
+            this.run("tab.close", json!({ "id": "b" }), window, cx);
+            assert!(question(this).is_none() && this.model.tab("b").is_none());
+            // The last pane takes the space with it: asked by the space's rule.
+            this.run("pane.close", json!({ "pane": "pb" }), window, cx);
+            assert_eq!(question(this).expect("vim is open")["command"]["name"], "space.close");
+            this.close_overlay("close-confirm", window, cx);
+            let refused = this.run_as("space.close", json!({ "id": "s1" }), false, window, cx);
+            assert!(refused["error"].as_str().unwrap().contains("pass confirmed: true"), "{refused}");
+            this.live.insert("t2".into(), shell.clone());
+            let refused = this.run_as("space.close", json!({ "id": "s1" }), false, window, cx);
+            assert!(refused["error"].as_str().unwrap().contains("pass confirmed: true"), "idle shells too: {refused}");
+
+            // Its machine is away: the last that is known of it may be old.
+            let mut far = shell.clone();
+            far["address"] = json!("vps/t1");
+            this.live.insert("vps/t1".into(), far);
+            this.model.add_space("s2", "two", "", crate::model::Tab::new("c", "", "pd", "vps/t1"));
+            this.note_away(&[json!({ "name": "vps", "state": "unreachable" })]);
+            this.run("space.close", json!({ "id": "s2" }), window, cx);
+            assert!(question(this).is_some());
+            this.close_overlay("close-confirm", window, cx);
+
+            this.run("space.close", json!({ "id": "s1" }), window, cx);
+            assert!(question(this).is_none() && this.model.space("s1").is_none(), "idle shells close at once");
+        }));
+        wait_for(cx, || killed.lock().unwrap().len() == 3);
+    }
+
+    #[test]
+    fn only_a_shell_with_nothing_to_run_is_at_its_prompt() {
+        use serde_json::json;
+        let record = |argv: serde_json::Value, pid: i64| json!({ "pid": 7, "foreground": { "pid": pid, "argv": argv } });
+        for argv in [json!(["bash"]), json!(["-zsh"]), json!(["/bin/zsh", "-i"]), json!(["fish", "-l", "-i"]), json!(["bash", "--login"])] {
+            assert!(super::at_prompt(&record(argv.clone(), 7)), "{argv}");
+        }
+        for argv in [json!([]), json!(["bash", "-c", "npm run dev"]), json!(["zsh", "-lic", "x"]), json!(["bash", "deploy.sh"]), json!(["vim"]), json!(["ssh", "vps"])] {
+            assert!(!super::at_prompt(&record(argv.clone(), 7)), "{argv}");
+        }
+        assert!(!super::at_prompt(&record(json!(["bash"]), 9)), "a shell started in the shell");
+        assert!(!super::at_prompt(&json!({ "pid": 7, "foreground": null })));
+        let mut told = record(json!(["bash"]), 7);
+        told["status"] = json!("idle");
+        assert!(!super::at_prompt(&told), "an agent may still be there");
     }
 
     #[gpui::test]
@@ -9612,8 +9764,8 @@ export default class extends View {
                 say(this, "t2", "idle");
                 this.run(name, args, window, cx);
                 let named = question(this).unwrap()["command"]["args"]["confirmed"].clone();
-                assert_eq!(named[0], json!({ "terminal": "t1", "state": "working" }));
-                assert!(named.as_array().unwrap().contains(&json!({ "terminal": "t2", "state": null })), "{named}");
+                assert_eq!((&named[0]["terminal"], &named[0]["state"]), (&json!("t1"), &json!("working")));
+                assert!(named.as_array().unwrap().iter().any(|n| n["terminal"] == "t2" && n["state"].is_null()), "{named}");
             };
             for (name, args) in [("tab.close", json!({ "id": "a" })), ("space.close", json!({ "id": "s1" }))] {
                 for state in ["working", "blocked"] {
