@@ -77,6 +77,8 @@
   {"id": "show-all", "file": null, "tier": "B", "answers_kind": "can_do", "accessible_name": "Show all lines", "guess_alone": true, "tabler": "maximize", "source": "guide"},
   {"id": "zoom", "file": "defaults/mods/pane/zoom.svg", "tier": "B", "answers_kind": "can_do", "accessible_name": "Zoom pane", "guess_alone": true, "tabler": "maximize", "source": "guide"},
   {"id": "dismiss", "file": "defaults/mods/workspace-chrome/x.svg", "tier": "A", "answers_kind": "can_do", "accessible_name": "Dismiss", "guess_alone": false, "tabler": "x", "source": "guide"},
+  {"id": "light-colors", "file": "defaults/mods/workspace-chrome/sun.svg", "tier": "A", "answers_kind": "can_do", "accessible_name": "Light", "guess_alone": true, "tabler": "sun", "source": "guide"},
+  {"id": "dark-colors", "file": "defaults/mods/workspace-chrome/moon.svg", "tier": "A", "answers_kind": "can_do", "accessible_name": "Dark", "guess_alone": true, "tabler": "moon", "source": "guide"},
   {"id": "install", "file": "defaults/mods/workspace-chrome/download.svg", "tier": "B", "answers_kind": "can_do", "accessible_name": "Install Herdr", "guess_alone": false, "tabler": "download", "source": "guide"},
   {"id": "demo", "file": null, "tier": "B", "answers_kind": "can_do", "accessible_name": "Try the demo", "guess_alone": false, "tabler": "player-play", "source": "guide"},
   {"id": "move", "file": null, "tier": "B", "answers_kind": "can_do", "accessible_name": "Move Flaky test", "guess_alone": true, "tabler": "grip-vertical", "source": "guide"},

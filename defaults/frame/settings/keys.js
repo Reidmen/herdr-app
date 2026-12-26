@@ -16,31 +16,15 @@ export const KEY_GROUPS = [
     ["Settings", "app.settings", `${icons}settings.svg`],
   ]],
   ["Tabs", [
-    ["New tab", "tab.new", `${icons}plus.svg`],
+    ["New tab", "tab.new", `${icons}app-window.svg`],
     ["Rename tab", "tab.rename", `${icons}pencil.svg`],
     ["Close tab", "tab.close", `${icons}x.svg`],
   ]],
   ["Agents", [
-    ["Next agent", "agent.next", `${icons}arrow-right.svg`],
+    ["Next agent", "agent.next", `${icons}arrow-down.svg`],
     ["Next tab", "tab.next", `${icons}arrow-right.svg`, "ctrl-tab"],
   ]],
 ];
-
-const NAMES = { escape: "Esc", pageup: "Page Up", pagedown: "Page Down" };
-
-// "ctrl-shift-o" as the key caps say it.
-export function caps(binding, mac) {
-  const held = mac
-    ? { ctrl: "⌃", alt: "⌥", shift: "⇧", cmd: "⌘", secondary: "⌘", fn: "Fn" }
-    : { ctrl: "Ctrl", alt: "Alt", shift: "⇧", cmd: "Super", super: "Super", win: "Super", secondary: "Ctrl", fn: "Fn" };
-  return binding.split(/\s+/).filter(Boolean).map((stroke) => {
-    // A trailing "-" is the minus key itself.
-    const parts = stroke.endsWith("-") ? [...stroke.slice(0, -1).split("-").filter(Boolean), "-"] : stroke.split("-");
-    const key = parts.pop();
-    const label = NAMES[key] ?? key.charAt(0).toUpperCase() + key.slice(1);
-    return [...parts.map((p) => held[p] ?? p), label].join(mac ? "" : " ");
-  }).join(", ");
-}
 
 // The global key of an action: `prefer` when it is bound to it, else the first.
 export function bindingOf(bound, action, prefer) {

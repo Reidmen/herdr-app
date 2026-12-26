@@ -19,8 +19,8 @@ test("a warning pill takes the warning colour, not the colour of running work", 
   const calls: [string, unknown][] = [];
   const el: any = new Proxy({}, { get: (_t, key: string) => (value: unknown) => { calls.push([key, value]); return el; } });
   const div = () => el;
-  const pill = new Function("div", "alpha", `${read("frame/settings/ui.js").match(/pill\(t, label, tone = "muted"\) \{[\s\S]*?\n  \},/)![0].replace(/^pill/, "return function pill").replace(/,$/, "")}`)(div, (color: string, share: number) => `${color} at ${share}`);
+  const pill = new Function("div", "alpha", `${read("frame/settings/ui.js").match(/pill\(t, label, tone = "muted"\) \{[\s\S]*?\n  \},/)![0].replace(/^pill/, "return function pill").replace(/,$/, "")}`)(div, (color: string, share: number) => `${color}@${share}`);
   pill({ blocked: "amber", working: "blue" }, "Limited", "warn");
   expect(calls).toContainEqual(["text_color", "amber"]);
-  expect(calls).toContainEqual(["bg", "amber at 0.1"]);
+  expect(calls).toContainEqual(["bg", "amber@0.1"]);
 });

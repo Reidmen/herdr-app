@@ -2,7 +2,7 @@ import { div } from "gpui-kit";
 import { v_flex } from "gpui-base";
 import { telemetry } from "herdr";
 
-import { MONO } from "../ui.js";
+import { mono } from "../ui.js";
 
 export const privacyPage = {
   // A report as it goes out, one line per line of JSON.
@@ -10,11 +10,11 @@ export const privacyPage = {
     const lines = JSON.stringify(report, null, 2).split("\n");
     return v_flex()
       .w_full()
-      .px(16)
+      .px(20)
       .py(12)
       .gap(4)
-      .child(div().text_size(13.5).font_medium().text_color(t.foreground).child(title))
-      .when(Boolean(about), (el) => el.child(div().text_size(12).line_height("17px").text_color(t.muted).child(about)))
+      .child(div().text_size(13.5).text_color(t.foreground).child(title))
+      .when(Boolean(about), (el) => el.child(div().text_size(12.5).line_height("17px").text_color(t.muted).child(about)))
       .child(
         v_flex()
           .id(id)
@@ -24,9 +24,9 @@ export const privacyPage = {
           .p(10)
           .rounded(8)
           .border_1()
-          .border_color(t.subtleBorder)
-          .bg(t.rail)
-          .children(lines.map((l) => div().font_family(MONO).text_size(12).line_height("17px").text_color(t.muted).child(l || " "))),
+          .border_color(t.hairline)
+          .bg(t.raised)
+          .children(lines.map((l) => div().font_family(mono()).text_size(12.5).line_height("17px").text_color(t.muted).child(l || " "))),
       );
   },
 
@@ -44,7 +44,7 @@ export const privacyPage = {
             this.change((p) => {
               if (on) p.telemetry = false;
               else delete p.telemetry;
-            }, cx, "telemetry"),
+            }, cx, "telemetry"), "Share anonymous usage data",
           ),
           "telemetry",
       ),

@@ -1,7 +1,7 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { run, updates } from "herdr";
-import { MONO } from "../ui.js";
+import { mono } from "../ui.js";
 
 export const updatesPage = {
   stopUpdateCheck() {
@@ -37,7 +37,7 @@ export const updatesPage = {
         ? "No successful check. Check your connection and try again."
         : u.mode === "off" ? "Automatic checks are off." : "Checks for updates every hour.";
     const check = u.checking
-      ? div().px(12).py(5).text_size(13).text_color(t.dim).child("Checking…")
+      ? div().px(12).py(5).text_size(13.5).text_color(t.dim).child("Checking…")
       : this.button(t, "st-check-updates", "Check now", (_e, cx) => {
           this.stopUpdateCheck();
           this.asked = Date.now();
@@ -84,16 +84,16 @@ export const updatesPage = {
                 : ["This build does not check for new core releases.", null];
 
     const version = (label, value) => h_flex().items_center().gap(6).child(label)
-      .when(Boolean(value), el => el.child(div().font_family(MONO).text_size(12).text_color(t.dim).child(value)));
+      .when(Boolean(value), el => el.child(div().font_family(mono()).text_size(12.5).text_color(t.dim).child(value)));
     const descriptions = {
       auto: "Checks hourly and installs downloaded updates when you quit or restart.",
       notify: "Checks hourly. You choose when to download and restart.",
       off: "Checks only when you choose Check now.",
     };
-    return v_flex().w_full().gap(20)
+    return v_flex().w_full().gap(28)
       .when(checks, (el) => el.child(this.group(t, "Update mode", [
         this.row(t, "App updates", descriptions[u.mode], this.segmented(t, "st-updates", [
-          ["auto", "Automatic"], ["notify", "Notify only"], ["off", "Off"],
+          ["auto", "Automatic", "download"], ["notify", "Notify only", "bell"], ["off", "Off", "bell-off"],
         ], u.mode, (value, cx) => this.change((p) => {
           if (value === "auto") delete p.updates;
           else p.updates = value;

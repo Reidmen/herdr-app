@@ -1,8 +1,9 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Popup, ScrollHandle } from "gpui-base";
 import { alpha } from "../button.js";
-import { MONO } from "../ui.js";
+import { mono } from "../ui.js";
 import { STATES, hue, linkOf, machineOf } from "../reason.js";
+import { here } from "../here.js";
 import { agents, hc, exec, run, updates, settings, shared, openOverlay, window } from "herdr";
 
 async function herdCommand(args) {
@@ -63,9 +64,6 @@ export const herdPage = {
   leaveHerd() {
     this.machinePoll?.cancel();
     this.machinePoll = null;
-    this.copyReset?.cancel();
-    this.copyReset = null;
-    this.copied = null;
   },
 
   cancelHerdEdit() {
@@ -75,26 +73,9 @@ export const herdPage = {
     return true;
   },
 
-  copyHerdText(text, cx) {
-    cx.write_to_clipboard(text);
-    this.copyReset?.cancel();
-    this.copied = text;
-    this.copyReset = cx.timer.after(1800, (cx) => {
-      this.copied = null;
-      cx.notify();
-    });
-    cx.notify();
-  },
-
+  // Its page takes this one's place, beside the sidebar; leaving it comes back here.
   openMachineAdd(tab, herdSsh) {
-    const { width } = globalThis.window.viewport_size();
-    const zoom = settings().zoom;
-    this.closeWindow();
-    openOverlay({
-      mod: "machine-add", kind: "dialog", modal: true,
-      width: Math.min(920, Math.max(1, width / zoom - 24)),
-      props: { from: "settings", tab, herdSsh },
-    });
+    openOverlay({ mod: "machine-add", kind: "page", over: "work", props: { from: "settings", tab, herdSsh } });
   },
 
   loadMachines() {
@@ -202,7 +183,7 @@ export const herdPage = {
   healthMark(t, health) {
     return h_flex().flex_none().items_center().gap(5)
       .child(svg(health.icon).size(16).flex_none().text_color(health.color))
-      .child(div().text_size(12).text_color(health.color).when(Boolean(health.key), el => el.font_semibold()).child(health.word));
+      .child(div().text_size(13).text_color(health.color).when(health.key === "refused", el => el.font_semibold()).child(health.word));
   },
 
   // "seen now" while it answers, else when the link broke (hc's since_ms).
@@ -262,11 +243,11 @@ export const herdPage = {
         mark: this.healthMark(t, health),
         onClick: (_e, cx) => this.openMachine(m.name, cx),
       }));
-    if (move) row.child(h_flex().pl(35).pb(6).child(move));
+    if (move) row.child(h_flex().pl(48).pb(6).child(move));
     const result = this.machineResults[m.name];
-    if (result && !result.ok) row.child(div().pl(35).pb(6).text_size(12).text_color(t.danger).child(result.message));
+    if (result && !result.ok) row.child(div().pl(48).pb(6).text_size(12.5).text_color(t.danger).child(result.message));
     const error = this.herdErrors?.["ssh:" + m.name];
-    if (error) row.child(div().pl(35).pb(6).child(this.notice(t, error)));
+    if (error) row.child(div().pl(48).pb(6).child(this.notice(t, error)));
     return row;
   },
 
@@ -280,35 +261,37 @@ export const herdPage = {
     const health = this.machineHealth(t, m.state);
     const rows = [
       this.row(t, "State", [this.seenAt(m, !health.key), this.agentCount(m.name)].filter(Boolean).join(", ") || null, this.healthMark(t, health)),
-      this.row(t, "Address", health.key && m.why ? m.why : null, div().text_size(12).font_family(MONO).text_color(t.muted).child(m.target ?? "")),
+      this.row(t, "Address", health.key && m.why ? m.why : null, div().text_size(12.5).font_family(mono()).text_color(t.muted).child(m.target ?? "")),
       this.row(t, "herdr-core", m.version ? null : "The version is not known.",
         h_flex().gap(8).items_center()
-          .when(Boolean(m.version), el => el.child(div().text_size(12).font_family(MONO).text_color(t.muted).child(`hc ${m.version}`)))
+          .when(Boolean(m.version), el => el.child(div().text_size(12.5).font_family(mono()).text_color(t.muted).child(`hc ${m.version}`)))
           .when(!busy && this.olderCore(m.version, localVersion), el => el.child(
             this.button(t, `st-m-update-${m.name}`, "Update", (_e, cx) => this.machineAction(m.name, "update", cx), "secondary", "download")))),
     ];
     if (m.state === "needs_login") {
       const command = `hc machine login ${m.name}`;
-      rows.push(v_flex().w_full().px(14).py(9).gap(8)
-        .child(div().text_size(13).text_color(t.foreground).child("Run this in a terminal to log in again:"))
-        .child(div().text_size(12).font_family(MONO).text_color(t.muted).child(command))
+      rows.push(v_flex().w_full().px(20).py(9).gap(8)
+        .child(div().text_size(13.5).text_color(t.foreground).child("Run this in a terminal to log in again:"))
+        .child(div().text_size(12.5).font_family(mono()).text_color(t.muted).child(command))
         .child(h_flex().gap(8).flex_wrap()
           .child(this.button(t, `st-m-login-${m.name}`, "Log in", () => {
             this.closeWindow();
             // On this computer (machine ""): the machine that refuses can't run it.
             run("space.new", { machine: "", name: `Log in to ${m.name}`, argv: ["hc", "machine", "login", m.name] });
           }, "primary", "key-round"))
-          .child(this.button(t, `st-m-login-copy-${m.name}`, this.copied === command ? "Copied" : "Copy command", (_e, cx) => {
-            this.copyHerdText(command, cx);
-          }, "secondary", this.copied === command ? "check" : "copy"))));
+          .child(this.copied.pill(t, `st-m-login-copy-${m.name}`, command, "Copy command", { small: true }))));
     }
     if (m.keeps_running_after_logout === false) {
-      rows.push(this.row(t, "Agents stop when you disconnect", "The server ends your programs when your last login closes.",
-        this.button(t, `st-m-logout-${m.name}`, "Show the fix", () => this.openMachineAdd("ssh"), "secondary", "alert-triangle")));
+      const user = m.logout_linger_user;
+      const linger = `sudo loginctl enable-linger -- ${user && /^[a-z0-9_@%+=:,./-]+$/i.test(user) ? user : user ? `'${user.replace(/'/g, "'\\''")}'` : "<user>"}`;
+      rows.push(this.row(t, "Agents stop when you disconnect", `The server ends your programs when your last login closes. Run this on ${m.name} once:`));
+      rows.push(h_flex().w_full().px(20).pb(6).gap(8).items_center()
+        .child(div().flex_1().min_w(0).text_size(12.5).font_family(mono()).text_color(t.muted).child(linger))
+        .child(this.copied.pill(t, `st-m-logout-copy-${m.name}`, linger, "Copy command", { small: true })));
     }
-    const controls = h_flex().w_full().px(14).py(9).gap(8).flex_wrap().items_center();
+    const controls = h_flex().w_full().px(20).py(9).gap(8).flex_wrap().items_center();
     if (busy) controls.child(svg("mods/workspace-chrome/spinner.svg").size(16).text_color(t.working).spin(1600))
-      .child(div().text_size(12).text_color(t.muted).child(busy === "update" ? "Copying this computer's herdr-core. Its terminals keep running." : busy === "rename" ? "Renaming…" : "Removing…"));
+      .child(div().text_size(12.5).text_color(t.muted).child(busy === "update" ? "Copying this computer's herdr-core. Its terminals keep running." : busy === "rename" ? "Renaming…" : "Removing…"));
     else {
       const move = this.herdSwitch(t, m, members);
       if (move) controls.child(move);
@@ -334,16 +317,16 @@ export const herdPage = {
         `Remove ${m.name}? Its terminals keep running there.`, cancelEdit,
         (_e, cx) => this.machineAction(m.name, "rm", cx)));
       else page.child(v_flex().gap(6)
-        .child(div().text_size(12).text_color(t.dim).child("New name (addresses using the old name stop working)"))
+        .child(div().text_size(12.5).text_color(t.dim).child("New name (addresses using the old name stop working)"))
         .child(h_flex().gap(6).items_center()
           .child(div().flex_1().min_w(0).on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-            .child(Input.new(this.renameInput).w_full().h(32).px(10).rounded(7).border_1()
-              .border_color(this.renameFocused ? t.accent : t.input).bg(t.rail).text_size(13).text_color(t.foreground)))
+            .child(Input.new(this.renameInput).w_full().h(32).px(10).rounded(9).border_2()
+              .border_color(this.renameFocused ? t.ring : "#00000000").bg(t.raised).text_size(13.5).text_color(t.foreground)))
           .child(this.button(t, `st-m-cancel-${m.name}`, "Cancel", cancelEdit, "secondary", "x"))
           .child(this.button(t, `st-m-save-${m.name}`, "Save", (_e, cx) => this.machineAction(m.name, "rename", cx, edit.name), "secondary", "check"))));
     }
     const result = this.machineResults[m.name];
-    if (result) page.child(div().text_size(12).text_color(result.ok ? t.muted : t.danger).child(result.message));
+    if (result) page.child(div().text_size(12.5).text_color(result.ok ? t.muted : t.danger).child(result.message));
     const error = this.herdErrors?.["ssh:" + m.name];
     if (error) page.child(this.notice(t, error));
     return page;
@@ -357,8 +340,7 @@ export const herdPage = {
     const theme = (s.dark ? s.theme_dark : s.theme_light) ?? "";
     const mode = { light: "Light", dark: "Dark" }[person.appearance] ?? "System";
     const sounds = person.sounds?.enabled !== false ? "sounds on" : "sounds off";
-    return v_flex().w_full()
-      .child(div().h(1).my(8).bg(t.subtleBorder))
+    return v_flex().w_full().mt(18).pt(6).border_t(1).border_color(t.hairline)
       .child(this.line(t, "st-go-look", { icon: "mods/workspace-chrome/palette.svg", title: "Look", onClick: go("look"),
         value: [mode, theme.replace(/[-_]+/g, " ").replace(/(^|\s)\p{L}/gu, (c) => c.toUpperCase()), `font ${Math.round(person.font_size ?? 14)}`].filter(Boolean).join(", ") }))
       .child(this.line(t, "st-go-keyboard", { icon: "mods/workspace-chrome/keyboard.svg", title: "Input", value: "Keys", onClick: go("keyboard") }))
@@ -395,10 +377,10 @@ export const herdPage = {
       .rounded(7)
       .border_1()
       .border_color(open ? t.accent : t.border)
-      .bg(t.plate)
+      .bg(t.control)
       .cursor_pointer()
-      .hover((s) => s.bg(t.plateHover))
-      .child(div().text_size(13).text_color(t.foreground).child(label))
+      .hover((s) => s.bg(t.control_hover))
+      .child(div().text_size(13.5).text_color(t.foreground).child(label))
       .child(svg("mods/workspace-chrome/chevron-down.svg").size(16).text_color(t.muted));
     trigger.on_click((_e, cx) => {
       this.picking = open ? null : "wsl";
@@ -423,7 +405,7 @@ export const herdPage = {
       .rounded(8)
       .border_1()
       .border_color(t.border)
-      .bg(t.card)
+      .bg(t.popover)
       .shadow_md()
       .children(
         choices.map(([value, label]) => {
@@ -437,9 +419,9 @@ export const herdPage = {
             .justify_between()
             .rounded(6)
             .cursor_pointer()
-            .hover((s) => s.bg(t.rowHover))
+            .hover((s) => s.bg(t.raised))
             .on_click((_e, cx) => this.selectWsl(value, cx))
-            .child(div().text_size(13).text_color(on ? t.foreground : t.muted).child(label))
+            .child(div().text_size(13.5).text_color(on ? t.foreground : t.muted).child(label))
             .when(on, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(16).text_color(t.accent)));
         }),
       );
@@ -498,21 +480,21 @@ export const herdPage = {
     }
 
     const subRow = h_flex().gap(6).items_center().flex_wrap()
-      .when(Boolean(subtitle), el => el.child(div().text_size(12).text_color(t.muted).child(subtitle)))
+      .when(Boolean(subtitle), el => el.child(div().text_size(12.5).text_color(t.muted).child(subtitle)))
       .when(cloud, el => el
-        .when(Boolean(subtitle), r => r.child(div().text_size(12).text_color(t.dim).child("·")))
-        .child(div().id("st-herd-cloud").text_size(12).text_color(t.accent).cursor_pointer()
+        .when(Boolean(subtitle), r => r.child(div().text_size(12.5).text_color(t.dim).child("·")))
+        .child(div().id("st-herd-cloud").text_size(12.5).text_color(t.accent).cursor_pointer()
           .hover(s => s.opacity(0.8)).on_click((_e, cx) => cx.open_url("https://cloud.herdr.dev"))
           .child("cloud.herdr.dev ↗")));
-    return v_flex().gap(5).rounded(11).border_1().border_color(paused ? alpha(t.blocked, 0.376) : t.subtleBorder)
-      .bg(t.card)
+    return v_flex().mx(20).gap(5).rounded(16).border_1().border_color(paused ? alpha(t.blocked, 0.376) : t.border)
+      .bg(t.popover)
       .child(h_flex().w_full().px(16).py(14).gap(12).items_center().justify_between()
         .child(h_flex().gap(10).items_center().flex_1().min_w(0)
           .child(div().size(8).flex_none().rounded_full().bg(color))
           .child(v_flex().gap(3).flex_1().min_w(0)
             .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child(title))
             .child(subRow))))
-      .when(status?.joined && !status.admin, el => el.child(div().px(16).pb(12).text_size(12).text_color(t.muted).child("Limited access · only herd admins can invite devices and manage access.")));
+      .when(status?.joined && !status.admin, el => el.child(div().px(16).pb(12).text_size(12.5).text_color(t.muted).child("Limited access · only herd admins can invite devices and manage access.")));
   },
 
   herdAction(args, cx, key) {
@@ -540,22 +522,22 @@ export const herdPage = {
     const online = ["connected", "online"].includes(machine?.state) || Boolean(device && member.core_id);
     const limited = member.outbound !== "everyone" || Boolean(member.expires_at);
     const status = member.blocked ? "Blocked" : online ? "Online" : "Offline";
-    return h_flex().id("st-device-" + member.key).w_full().min_h(44).px(14).py(9).gap(10).items_center()
-      .cursor_pointer().hover(s => s.bg(t.rowHover))
+    return h_flex().id("st-device-" + member.key).w_full().h(41).px(20).gap(10).items_center().rounded(10)
+      .role("button").accessibility_label(member.name).tab_index(0).focus_ring(t.ring, -3).cursor_pointer().hover(s => s.bg(t.raised))
       .on_click((_e, cx) => {
         this.pushDevice(member, cx);
       })
       .child(this.iconBox(t, device ? "smartphone" : "monitor"))
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(h_flex().gap(6).items_center()
-          .child(div().min_w(0).truncate().text_size(13).font_medium().text_color(t.foreground).child(member.name))
+          .child(div().min_w(0).truncate().text_size(13.5).text_color(t.foreground).child(member.name))
           .when(limited, el => el.child(this.pill(t, "Limited", "warn"))))
-        .child(h_flex().gap(6).items_center().flex_wrap().text_size(11.5).text_color(t.muted)
+        .child(h_flex().gap(6).items_center().flex_wrap().text_size(12.5).text_color(t.muted)
           .child(device ? accessLabel(member) : "Your herd")
-          .when(Boolean(machine?.version), el => el.child(div().font_family(MONO).child("· hc " + machine.version)))))
+          .when(Boolean(machine?.version), el => el.child(div().font_family(mono()).child("· hc " + machine.version)))))
       .child(h_flex().flex_none().items_center().gap(8)
         .child(div().size(7).rounded_full().bg(member.blocked ? t.error ?? t.blocked : online ? t.ansi2 : t.dim))
-        .child(div().text_size(11.5).text_color(t.dim).child(status))
+        .child(div().text_size(12.5).text_color(t.dim).child(status))
         .child(svg("mods/workspace-chrome/chevron-right.svg").size(16).text_color(t.dim)));
   },
 
@@ -580,24 +562,24 @@ export const herdPage = {
         limited ? "Access can be limited by machine or expiry." : "Every machine, no end", div()),
       this.row(t, "Manage the herd", lastAdmin ? "At least one admin is required." : limited ? "Admins need full access with no expiry." : "", admin),
     ];
-    if (error(adminKey)) accessRows.push(div().px(16).py(8).child(this.notice(t, error(adminKey))));
+    if (error(adminKey)) accessRows.push(div().px(20).py(8).child(this.notice(t, error(adminKey))));
     if (machines.length) {
       const editable = this.herd.admin && !member.admin;
-      accessRows.push(v_flex().gap(6).px(16).py(12)
-        .child(div().text_size(12).font_medium().text_color(t.muted).child("Can reach these machines"))
-        .when(!editable, el => el.child(div().text_size(12).text_color(t.dim)
+      accessRows.push(v_flex().gap(6).px(20).py(9)
+        .child(div().text_size(12.5).font_medium().text_color(t.muted).child("Can reach these machines"))
+        .when(!editable, el => el.child(div().text_size(12.5).text_color(t.dim)
           .child(machines.filter(selected).map(machine => machine.name).join(", ") || "None")))
         .when(editable, el => el.child(v_flex().children(machines.map(machine => {
           const on = selected(machine);
           return h_flex().id("st-device-scope-" + machine.key).gap(9).items_center()
             .px(8).py(5).rounded(6).text_size(12.5).text_color(t.foreground)
-            .when(canChange, row => row.cursor_pointer().hover(s => s.bg(t.rowHover)).on_click((_e, cx) => {
+            .when(canChange, row => row.cursor_pointer().hover(s => s.bg(t.raised)).on_click((_e, cx) => {
               const keys = machines.filter(other => other.key === machine.key ? !on : selected(other)).map(other => other.key);
               const outbound = keys.length === machines.length ? "everyone" : keys.join(",") || "off";
               access(scopeKey, ["--outbound", outbound], cx);
             }))
             .child(div().size(16).flex_none().rounded(4).flex().justify_center().items_center()
-              .bg(on ? t.accent : t.plate).border_1().border_color(on ? t.accent : t.border)
+              .bg(on ? t.accent : t.control).border_1().border_color(on ? t.accent : t.border)
               .when(on, box => box.child(svg("mods/workspace-chrome/check.svg").size(16).text_color(t.accent_foreground))))
             .child(machine.name);
         }))))
@@ -613,14 +595,13 @@ export const herdPage = {
         .child(this.button(t, "st-device-no-expiry", "Remove expiry", canChange
           ? (_e, cx) => access(expiryKey, ["--no-expiry"], cx) : undefined, "secondary", "x")) : div();
       accessRows.push(this.row(t, days ? "Access ends in " + days + (days === 1 ? " day" : " days") : "Access expired", "", expiry));
-      if (error(expiryKey)) accessRows.push(div().px(16).py(8).child(this.notice(t, error(expiryKey))));
+      if (error(expiryKey)) accessRows.push(div().px(20).py(8).child(this.notice(t, error(expiryKey))));
     }
     return v_flex().gap(20)
       .child(this.group(t, "Access", accessRows))
       .child(this.group(t, "Key", [this.row(t, "Fingerprint", null, h_flex().gap(8).flex_wrap().items_center()
-        .child(div().text_size(12).max_w_full().min_w(0).font_family(MONO).text_color(t.muted).child(key))
-        .child(this.button(t, "st-device-copy", this.copied === key ? "Copied" : "Copy",
-          (_e, cx) => this.copyHerdText(key, cx), "secondary", this.copied === key ? "check" : "copy")))]))
+        .child(div().text_size(12.5).max_w_full().min_w(0).font_family(mono()).text_color(t.muted).child(key))
+        .child(this.copied.pill(t, "st-device-copy", key, "Copy", { small: true })))]))
       .when(this.herd.admin, el => el.child(this.herdDanger(t, "Remove from herd",
         "Remove " + member.name + "? This device will need a new invite to rejoin.",
         ["machine", "rm", member.key])));
@@ -640,9 +621,9 @@ export const herdPage = {
           })
       : this.button(t, "st-herd-danger", title, this.herdBusy
           ? undefined : (_e, cx) => { this.herdConfirm = key; cx.notify(); }, "danger", "trash");
-    return this.card(t, [
+    return this.rows(t, [
       this.row(t, title, about, controls),
-      ...(error ? [div().px(14).py(8).child(this.notice(t, error))] : []),
+      ...(error ? [div().px(20).py(8).child(this.notice(t, error))] : []),
     ]);
   },
 
@@ -657,27 +638,27 @@ export const herdPage = {
     const allMachines = this.machineList ?? [];
     const remote = allMachines.filter(m => !m.temporary && (herdEnabled() || !m.network));
     const count = this.agentCount(null);
-    const localRow = h_flex().id("st-local-machine").w_full().min_h(44).px(8).gap(11).items_center()
-      .child(svg("mods/workspace-chrome/monitor.svg").size(16).flex_none().text_color(t.muted))
-      .child(v_flex().flex_1().min_w(0)
-        .child(h_flex().gap(6).items_center()
-          .child(div().truncate().text_size(14).font_medium().text_color(t.foreground).child((herdEnabled() && this.herd?.own_name) || "This computer"))
-          .when(Boolean(herdEnabled() && this.herd?.own_name), el => el.child(this.pill(t, "This computer"))))
-        .child(div().truncate().text_size(12).text_color(t.dim).child([
-          activeWsl ? `WSL (${activeWsl})` : null, count, version ? `hc ${version}` : "hc version unknown",
-          pendingRestart ? `Restart to switch to ${selectedWsl ?? "Windows"}` : null,
-        ].filter(Boolean).join(", "))))
-      .when(hasWsl, el => el.child(this.wslButton(t)))
-      .when(pendingRestart, el => el.child(restartBtn))
-      .when(connected || !hasWsl, el => el.child(this.healthMark(t, this.machineHealth(t, "connected"))))
-      .child(div().size(16).flex_none());
+    // This computer by its own name, as every other machine is.
+    const localRow = this.line(t, "st-local-machine", {
+      icon: "mods/workspace-chrome/monitor.svg", title: (herdEnabled() && this.herd?.own_name) || here(),
+      about: [
+        activeWsl ? `WSL (${activeWsl})` : here() === "This computer" ? null : "This computer", count, version ? `hc ${version}` : "hc version unknown",
+        pendingRestart ? `Restart to switch to ${selectedWsl ?? "Windows"}` : null,
+      ].filter(Boolean).join(", "),
+      mark: h_flex().gap(6).items_center()
+        .when(hasWsl, el => el.child(this.wslButton(t)))
+        .when(pendingRestart, el => el.child(restartBtn))
+        .when(connected || !hasWsl, el => el.child(this.healthMark(t, this.machineHealth(t, "connected"))))
+        // It has no page of its own: the words still line up with the others'.
+        .child(div().w(16).flex_none()),
+    });
     const wslRow = (hasWsl && this.wslListError) || this.settingsErrors?.wsl ? [this.row(t, "WSL", this.wslListError, div(), "wsl")] : [];
-    const footer = v_flex().w_full().px(8).gap(4)
-      .when(this.machineList === null && !this.machineError, (el) => el.child(h_flex().h(34).gap(11).items_center().child(svg("mods/workspace-chrome/spinner.svg").size(16).text_color(t.working).spin(1600)).child(div().text_size(12).text_color(t.muted).child("Reading machines…"))))
-      .when(Boolean(this.machineError), (el) => el.child(div().text_size(12).text_color(t.danger).child(this.machineError)))
-      .when(Boolean(this.machineNotice), (el) => el.child(div().text_size(12).text_color(t.muted).child(this.machineNotice)));
+    const footer = v_flex().w_full().px(20).gap(4)
+      .when(this.machineList === null && !this.machineError, (el) => el.child(h_flex().h(32).gap(11).items_center().child(svg("mods/workspace-chrome/spinner.svg").size(16).text_color(t.working).spin(1600)).child(div().text_size(12.5).text_color(t.muted).child("Reading machines…"))))
+      .when(Boolean(this.machineError), (el) => el.child(div().text_size(12.5).text_color(t.danger).child(this.machineError)))
+      .when(Boolean(this.machineNotice), (el) => el.child(div().text_size(12.5).text_color(t.muted).child(this.machineNotice)));
     if (!herdEnabled()) {
-      return v_flex().w_full().gap(2)
+      return v_flex().w_full()
         .child(localRow).children(wslRow)
         .children(remote.map(m => this.machineRow(t, m)))
         .child(footer)

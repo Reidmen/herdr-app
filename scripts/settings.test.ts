@@ -144,8 +144,8 @@ mock.module("herdr", () => ({
   },
 }));
 const { default: Settings } = await import("../defaults/frame/settings/main.js");
-const { palette } = await import("../defaults/frame/settings/ui.js");
-const { surfaces } = await import("../defaults/mods/machine-add/main.js");
+const { surfaces } = await import("../defaults/frame/settings/surface.js");
+const { Copied } = await import("../defaults/frame/settings/copied.js");
 
 function contrastRatio(a: string, b: string) {
   const luminance = (hex: string) => [0.2126, 0.7152, 0.0722].reduce((sum, weight, i) => {
@@ -162,35 +162,25 @@ test.each([
   ["Graphite", { background: "#17191d", popover: "#25272b", foreground: "#eeeeef", muted: "#98999b", border: "#ffffff18", blocked: "#f0705f" }],
   ["Paper", { background: "#ffffff", popover: "#ffffff", foreground: "#1b1b1e", muted: "#69696b", border: "#00000017", blocked: "#c93c2c" }],
   ["Win98", win98],
-])("%s keeps Settings and Add a machine readable", (name, theme) => {
-  const settingsColors = palette(theme);
-  const addColors = surfaces(theme);
-  for (const colors of [settingsColors, addColors]) {
-    for (const surface of [colors.canvas, colors.card]) {
-      for (const text of [colors.foreground, colors.muted, colors.dim, colors.danger]) {
-        expect(contrastRatio(text, surface)).toBeGreaterThanOrEqual(4.5);
-      }
+])("%s keeps the pages readable", (name, theme) => {
+  const colors = surfaces(theme);
+  for (const ground of [colors.background, colors.popover, colors.raised]) {
+    for (const text of [colors.foreground, colors.muted, colors.dim, colors.danger]) {
+      expect(contrastRatio(text, ground)).toBeGreaterThanOrEqual(4.5);
     }
   }
-  expect(settingsColors).toMatchObject(addColors);
-  if (name === "Win98") {
-    expect(settingsColors.card).toBe(theme.popover);
-    expect(settingsColors.canvas).not.toBe(settingsColors.card);
-  }
+  // Its background is a terminal's, which can't carry the words: the panels' ground does.
+  if (name === "Win98") expect(colors.background).toBe(theme.popover);
 });
 
-test.each(["onyx", "chalk"])("%s draws danger in its error red, not in the amber of a permission", async (name) => {
+test.each(["onyx", "chalk"])("%s draws the pages in its own colors, danger in its error red", async (name) => {
   const file = await Bun.file(new URL(`../defaults/themes/${name}.json`, import.meta.url)).json();
   const theme = { background: file.background, ...file.colors };
-  const settingsColors = palette(theme);
-  expect(settingsColors.danger).toBe(theme.error);
-  expect(surfaces(theme).danger).toBe(theme.error);
-  expect(settingsColors.dangerWash).toBe(`${theme.error}16`);
-  for (const surface of [settingsColors.canvas, settingsColors.card]) {
-    for (const text of [settingsColors.foreground, settingsColors.muted, settingsColors.dim, settingsColors.danger]) {
-      expect(contrastRatio(text, surface)).toBeGreaterThanOrEqual(4.5);
-    }
+  const colors = surfaces(theme);
+  for (const part of ["background", "popover", "raised", "foreground", "muted", "dim", "border", "hairline", "control", "control_hover", "float_border"]) {
+    expect(colors[part], part).toBe(theme[part]);
   }
+  expect(colors.danger).toBe(theme.error);
 });
 
 function settled(invoke: (cx: unknown) => void) {
@@ -472,6 +462,7 @@ test("Your herd keeps the paused cloud link and gates setup and invites by core 
 
 test("limited and last-admin devices cannot change the admin toggle", () => {
   const view = new Settings();
+  view.copied = new Copied();
   const desktop = { key: "desktop", name: "Desktop", inbound: "everyone", outbound: "everyone", admin: true };
   const phone = { key: "phone", name: "Phone", inbound: "nobody", outbound: "desktop", expires_at: 4_000_000_000, admin: false };
   const t = { muted: "#ccc", blocked: "#f00", border: "#333", background: "#111" };
@@ -635,7 +626,7 @@ test("broken settings.json shows a warning with the current section", async () =
   }
 });
 
-test("Add a machine closes Settings before opening the settings hand-off", () => {
+test("Connect a machine opens as a page beside the sidebar, and knows the way back to Settings", () => {
   const view = new Settings();
   const previous = globalThis.window;
   Object.assign(globalThis, { window: { viewport_size: () => ({ width: 1280, height: 820 }) } });
@@ -643,16 +634,12 @@ test("Add a machine closes Settings before opening the settings hand-off", () =>
   try {
     view.openMachineAdd("invite", { name: "lab" });
     expect(overlayChanges).toEqual([
-      ["close", "settings"],
-      ["open", expect.objectContaining({
-        mod: "machine-add", kind: "dialog",
-        props: { from: "settings", tab: "invite", herdSsh: { name: "lab" } },
-      })],
+      ["open", { mod: "machine-add", kind: "page", over: "work", props: { from: "settings", tab: "invite", herdSsh: { name: "lab" } } }],
     ]);
   } finally { Object.assign(globalThis, { window: previous }); }
 });
 
-const { bindingOf, caps, KEY_GROUPS } = await import("../defaults/frame/settings/keys.js");
+const { bindingOf, KEY_GROUPS } = await import("../defaults/frame/settings/keys.js");
 const words = (tree: Rendered) => Array.from(renderedItems(tree)).filter((x): x is string => typeof x === "string");
 const stateColours = { muted: "#ccc", dim: "#aaa", blocked: "#f00", ask: "#a3b", idle: "#888", working: "#0af", border: "#333", background: "#111" };
 
@@ -710,13 +697,13 @@ test("a machine's page offers the fix for a refused key, and remove only where i
   view.stack = [{ machine: "vps", name: "vps" }];
   view.machineList = [{ name: "vps", target: "deploy@vps", state: "needs_login", version: "0.1.22" }];
   const copied: string[] = [];
-  view.copyHerdText = (text: string) => copied.push(text);
+  view.copied = new Copied();
   view.closeWindow = () => {};
   commands.length = 0;
   record = true;
   try {
     const page = view.machineDetail(stateColours, "vps", "0.1.22");
-    control(page, "st-m-login-copy-vps")!.click!(null, {});
+    control(page, "st-m-login-copy-vps")!.click!(null, { write_to_clipboard: (text: string) => copied.push(text), notify() {} });
     expect(copied).toEqual(["hc machine login vps"]);
     control(page, "st-m-login-vps")!.click!(null, {});
     // Not in the space on screen: that one may be on the machine that refuses.
@@ -742,9 +729,6 @@ test("a machine that is away says when it was last seen", () => {
 });
 
 test("keys are listed by name, with the key that is bound", () => {
-  expect(caps("ctrl-shift-o", false)).toBe("Ctrl ⇧ O");
-  expect(caps("cmd-,", true)).toBe("⌘,");
-  expect(caps("ctrl--", false)).toBe("Ctrl -");
   const bound = [
     { section: "terminal", keys: "ctrl-x", action: "tab.next" },
     { section: "global", keys: "ctrl-pagedown", action: "tab.next" },
