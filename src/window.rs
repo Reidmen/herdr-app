@@ -3544,15 +3544,28 @@ impl AppWindow {
             .filter_map(|address| {
                 let record = self.live.get(&address)?;
                 let helper = record["parent"].as_str().is_some_and(|p| !p.is_empty());
-                Some((agent_state(record), json!({ "terminal": address, "name": ending_name(&address, record, self.model.pane_name(&address).as_deref()), "state": end_state(record), "helper": helper })))
+                Some(json!({ "terminal": address, "name": ending_name(&address, record, self.model.pane_name(&address).as_deref()), "state": end_state(record), "helper": helper }))
             })
             .collect();
-        ended.sort_by_key(|(state, _)| match state { Some("asking") => 0, Some(_) => 1, None => 2 });
-        ended.first().is_some_and(|(state, _)| state.is_some()).then(|| ended.into_iter().map(|(_, end)| end).collect())
+        ended.sort_by_key(|end| match end["state"].as_str() { Some("working") => 1, _ if interrupted(end) => 0, _ => 2 });
+        ended.first().is_some_and(interrupted).then_some(ended)
     }
 
-    /// The close question. Confirming runs `command`; keeping runs nothing.
-    fn confirm_close(&mut self, title: &str, detail: &str, ends: Vec<Value>, command: &str, args: Value, window: &mut Window, cx: &mut Context<Self>) {
+    /// Whether the person already agreed to end these. `confirmed: true` agrees to
+    /// anything; the close question sends the programs it named instead, and an
+    /// agent that works or asks now and did not then has to be asked about.
+    fn agreed(confirmed: Option<&Value>, ends: Option<&[Value]>) -> bool {
+        match confirmed {
+            Some(Value::Array(named)) => ends.unwrap_or_default().iter().filter(|end| interrupted(end))
+                .all(|end| named.iter().any(|then| then["terminal"] == end["terminal"] && interrupted(then))),
+            confirmed => confirmed.and_then(Value::as_bool) == Some(true),
+        }
+    }
+
+    /// The close question. Confirming runs `command` for the programs it named;
+    /// keeping runs nothing.
+    fn confirm_close(&mut self, title: &str, detail: &str, ends: Vec<Value>, command: &str, mut args: Value, window: &mut Window, cx: &mut Context<Self>) {
+        args["confirmed"] = ends.iter().map(|end| json!({ "terminal": end["terminal"], "state": end["state"] })).collect();
         // One at a time: asking again replaces the open question.
         self.close_overlay("close-confirm", window, cx);
         let spec = json!({ "mod": "confirm", "kind": "dialog", "width": 380,
@@ -3860,15 +3873,16 @@ impl AppWindow {
             "space.close" => {
                 let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no space to close") };
                 let Some(p) = self.model.space(&id) else { return self.fail(format!("no space {id:?}")) };
-                if a.get("confirmed").and_then(Value::as_bool) != Some(true) {
-                    if !person {
-                        return self.fail("space.close ends its terminals: pass confirmed: true");
-                    }
+                let ends = self.agents_ended(p.tabs.iter().flat_map(|c| model::addresses(&c.root)).collect());
+                let agreed = Self::agreed(a.get("confirmed"), ends.as_deref());
+                if !agreed && !person {
+                    return self.fail("space.close ends its terminals: pass confirmed: true");
+                }
+                // Only what would be interrupted is worth a question: idle shells just close.
+                if !agreed && let Some(ends) = ends {
                     let panes: usize = p.tabs.iter().map(|c| c.root.panes().len()).sum();
                     let detail = format!("{} \u{2014} {}, {}", self.model.space_name(p, &home()), counted(p.tabs.len(), "tab"), counted(panes, "terminal"));
-                    let addrs = p.tabs.iter().flat_map(|c| model::addresses(&c.root)).collect();
-                    let ends = self.agents_ended(addrs).unwrap_or_default();
-                    self.confirm_close("Close space?", &detail, ends, "space.close", json!({ "id": id, "confirmed": true }), window, cx);
+                    self.confirm_close("Close space?", &detail, ends, "space.close", json!({ "id": id }), window, cx);
                     return;
                 }
                 let addrs = self.model.remove_space(&id);
@@ -3918,13 +3932,13 @@ impl AppWindow {
                     args["confirmed"] = a.get("confirmed").cloned().unwrap_or(Value::Null);
                     return self.dispatch("space.close", &args, person, window, cx);
                 }
-                if person && a.get("confirmed").and_then(Value::as_bool) != Some(true)
-                    && let Some(tab) = self.model.tab(&id)
+                if person && let Some(tab) = self.model.tab(&id)
                     && let Some(ends) = self.agents_ended(model::addresses(&tab.root))
+                    && !Self::agreed(a.get("confirmed"), Some(&ends))
                 {
                     let title = match tab.name.as_str() { "" => "Close this tab?".to_owned(), name => format!("Close tab \"{name}\"?") };
                     let detail = close_detail(&ends);
-                    self.confirm_close(&title, &detail, ends, "tab.close", json!({ "id": id, "confirmed": true }), window, cx);
+                    self.confirm_close(&title, &detail, ends, "tab.close", json!({ "id": id }), window, cx);
                     return;
                 }
                 let (addrs, _) = self.model.remove_tab(&id);
@@ -4004,15 +4018,15 @@ impl AppWindow {
                     return self.dispatch("tab.close", &json!({ "id": id, "confirmed": a.get("confirmed") }), person, window, cx);
                 }
                 let addr = self.model.address_of(&pane);
-                if person && a.get("confirmed").and_then(Value::as_bool) != Some(true)
-                    && let Some(ends) = self.agents_ended(addr.iter().cloned().collect())
+                if person && let Some(ends) = self.agents_ended(addr.iter().cloned().collect())
+                    && !Self::agreed(a.get("confirmed"), Some(&ends))
                 {
                     let title = match c.root.find(&pane).and_then(|n| n.title.as_deref()) {
                         Some(name) => format!("Close {name}?"),
                         None => "Close this pane?".to_owned(),
                     };
                     let detail = close_detail(&ends);
-                    self.confirm_close(&title, &detail, ends, "pane.close", json!({ "pane": pane, "confirmed": true }), window, cx);
+                    self.confirm_close(&title, &detail, ends, "pane.close", json!({ "pane": pane }), window, cx);
                     return;
                 }
                 self.model.remove_pane(&pane);
@@ -6586,25 +6600,24 @@ fn ended_with(mut doomed: Vec<String>, live: &HashMap<String, Value>) -> Vec<Str
     doomed
 }
 
-/// "asking" (waiting for the person), "working", or None: nothing a close would
-/// interrupt. A startup question arrives in a child record with no root status.
-fn agent_state(record: &Value) -> Option<&'static str> {
-    let children = record["records"].as_object().into_iter().flatten().map(|(_, r)| &r["state"]);
-    let words: Vec<_> = std::iter::once(&record["status"]).chain(children).filter_map(Value::as_str).collect();
-    if words.contains(&"blocked") {
-        Some("asking")
-    } else {
-        words.contains(&"working").then_some("working")
-    }
+/// The state (`reason.js`) a close would end a terminal in: what it or a child
+/// record of it asks (a startup question has no root status), else that one of
+/// them works, else that it failed, else none.
+fn end_state(record: &Value) -> Option<&'static str> {
+    let said = |r: &Value| match model::Request::read(r) {
+        Some(request) => Some(request.kind.state()),
+        None => (crate::hc::status_word(r) == "working").then_some("working"),
+    };
+    let children = record["records"].as_object().into_iter().flatten().map(|(_, r)| r);
+    // `status` repeats the word that counts, without what is asked.
+    std::iter::once(&record["report"]).chain(children).chain([&record["status"]]).filter_map(said)
+        .min_by_key(|state| match *state { "error" => 2, "working" => 1, _ => 0 })
 }
 
-/// The state `reason.js` gives a terminal a close would end: what it asks or
-/// how it failed, else working, else none.
-fn end_state(record: &Value) -> Option<&'static str> {
-    match model::Request::of(record) {
-        Some(request) => Some(request.kind.state()),
-        None => (agent_state(record) == Some("working")).then_some("working"),
-    }
+/// Whether closing what this entry of the close question names would interrupt
+/// it: it works, or it waits for an answer.
+fn interrupted(end: &Value) -> bool {
+    end["state"].as_str().is_some_and(|state| state != "error")
 }
 
 /// How the close question and the kill notice call a terminal: its program,
@@ -8927,6 +8940,11 @@ export default class extends View {
     }
 
     #[test]
+    fn end_and_close_asks_again_about_an_agent_it_never_named() {
+        in_own_process("close_agent_that_appeared");
+    }
+
+    #[test]
     fn closing_names_a_helper_that_has_its_own_pane() {
         in_own_process("close_helper_with_own_pane");
     }
@@ -9006,6 +9024,7 @@ export default class extends View {
         // An agent between turns, one that stopped on an error and a plain
         // program aren't interrupted by a close either.
         let (view, cx, killed) = close_fixture(cx, &[("t2", claude("idle")), ("t3", claude("error"))]);
+        cx.update(|_, cx| view.update(cx, |this, _| assert_eq!(this.model.tab("a").unwrap().root.panes().len(), 2)));
         cx.update(|window, cx| view.update(cx, |this, cx| {
             this.run("pane.close", json!({ "pane": "pa" }), window, cx);
             assert!(question(this).is_none());
@@ -9013,12 +9032,73 @@ export default class extends View {
             this.run("tab.close", json!({ "id": "b" }), window, cx);
             assert!(question(this).is_none());
             assert!(this.model.tab("b").is_none());
+            // The space's last terminal takes the space with it, and that asks
+            // nothing either while nothing in it is interrupted.
+            this.run("tab.close", json!({ "id": "a" }), window, cx);
+            assert!(question(this).is_none());
+            assert!(this.model.spaces.is_empty());
         }));
         cx.run_until_parked();
-        wait_for(cx, || killed.lock().unwrap().len() == 2);
+        wait_for(cx, || killed.lock().unwrap().len() == 3);
         let mut killed = killed.lock().unwrap().clone();
         killed.sort();
-        assert_eq!(killed, ["t1", "t3"]);
+        assert_eq!(killed, ["t1", "t2", "t3"]);
+    }
+
+    #[gpui::test]
+    fn close_agent_that_appeared(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("close_agent_that_appeared") { return; }
+        let (view, cx, killed) = close_fixture(cx, &[("t1", claude("working")), ("t2", claude("idle"))]);
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            let say = |this: &mut super::AppWindow, address: &str, status: &str| {
+                this.live.get_mut(address).unwrap()["status"] = json!(status);
+            };
+            let ask = |this: &mut super::AppWindow, name: &str, args: serde_json::Value, window: &mut gpui::Window, cx: &mut gpui::Context<super::AppWindow>| {
+                say(this, "t1", "working");
+                say(this, "t2", "idle");
+                this.run(name, args, window, cx);
+                let named = question(this).unwrap()["command"]["args"]["confirmed"].clone();
+                assert_eq!(named[0], json!({ "terminal": "t1", "state": "working" }));
+                assert!(named.as_array().unwrap().contains(&json!({ "terminal": "t2", "state": null })), "{named}");
+            };
+            for (name, args) in [("tab.close", json!({ "id": "a" })), ("space.close", json!({ "id": "s1" }))] {
+                for state in ["working", "blocked"] {
+                    ask(this, name, args.clone(), window, cx);
+                    // Idle when it was listed, and at work by the time of the answer.
+                    say(this, "t2", state);
+                    end_and_close(this, window, cx);
+                    let again = question(this).unwrap_or_else(|| panic!("{name}: an agent that became {state} was ended unasked"));
+                    assert!(this.model.pane_of("t1").is_some() && this.model.pane_of("t2").is_some());
+                    assert!(again["ends"].as_array().unwrap().iter().any(|e| e["terminal"] == "t2" && !e["state"].is_null()), "{again}");
+                }
+            }
+            // One that was named and now asks, or finished, needs no second question.
+            ask(this, "tab.close", json!({ "id": "a" }), window, cx);
+            say(this, "t1", "blocked");
+            end_and_close(this, window, cx);
+            assert!(question(this).is_none());
+            assert!(this.model.tab("a").is_none());
+        }));
+        wait_for(cx, || killed.lock().unwrap().len() == 2);
+    }
+
+    #[test]
+    fn a_close_question_names_one_state_per_program() {
+        use serde_json::json;
+        for (record, state) in [
+            (json!({ "report": { "state": "blocked", "kind": "question" } }), Some("question")),
+            (json!({ "report": { "state": "working" } }), Some("working")),
+            (json!({ "report": "blocked" }), Some("needs")),
+            // It works, and a child of it asks: that is what a close would cut off.
+            (json!({ "report": { "state": "working" }, "records": { "c": { "state": "blocked", "kind": "permission" } } }), Some("permission")),
+            (json!({ "report": { "state": "error" }, "records": { "c": { "state": "working" } } }), Some("working")),
+            (json!({ "report": { "state": "error" } }), Some("error")),
+            (json!({ "report": { "state": "idle" } }), None),
+            (json!({ "report": null }), None),
+        ] {
+            assert_eq!(super::end_state(&record), state, "{record}");
+        }
     }
 
     #[gpui::test]

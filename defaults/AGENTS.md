@@ -908,9 +908,11 @@ The main ones:
   When a person closes a pane or tab (key, click, menu, or a mod's `run`) and
   that would end an agent that is working or waiting for an answer (a helper
   with a pane elsewhere counts), Herdr asks first and names what ends: "Keep
-  running" or "End and close". `space.close` always asks a person. `confirmed:
+  running" or "End and close". Closing a space asks by the same rule. `confirmed:
   true` skips the question (only pass it when your own UI already asked and
-  named the agent). `herdr-app do` is never asked, except that `space.close`,
+  named the agent). The question itself passes `confirmed: [{terminal, state}]`,
+  what it named: an agent that started working or asking since is asked about
+  again. A `confirm` mod of your own runs `command.args` unchanged. `herdr-app do` is never asked, except that `space.close`,
   and closing a space's last tab, need `--confirmed true`. A terminal that
   could not be ended shows an error notice and keeps running.
 - Under a terminal whose agent asks, Herdr adds one line on how to answer it
