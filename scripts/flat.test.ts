@@ -149,14 +149,14 @@ test("the closed Spaces shelf still shows the machines that need a hand, and onl
 // name.js as the tab bar imports it: beside its own `clean`, `telling` under another name.
 const naming = () => `const titleSays = (() => { ${strip("defaults/mods/sheet-tabs/name.js")}; return telling; })();\n`;
 
-function tabs(style: string, names: string[], changes: unknown = null) {
+function tabs(style: string, names: string[], changes: unknown = null, spaceList: any[] | null = null) {
   const code = naming() + strip("defaults/mods/sheet-tabs/reason.js") + strip("defaults/mods/sheet-tabs/sidebar.js")
     + strip("defaults/mods/sheet-tabs/totals.js") + strip("defaults/mods/sheet-tabs/main.js");
   const Tabs = load(code, "Tabs", {
     ...elements, View: class {}, Keeper: class { count() {} }, ScrollHandle: { new: () => ({ scroll_to_item() {}, offset: () => ({ x: 0 }), viewport_size: () => ({ width: 0 }) }) },
     PathBuilder: { fill: () => el("path") }, Background: { linear_gradient: () => null }, Button: { new: (id: string) => el("button").id(id) },
     window: () => null, props: () => null, theme: () => ({}), layout: () => null, layoutOptions: () => ({ style }), settings: () => ({ zoom: 1 }),
-    spaces: () => [{ id: "s1", name: "lumen-api", active: true, tabs: names.map((name, i) => ({ id: `t${i}`, name, named: true, active: i === 0 })) }],
+    spaces: () => spaceList ?? [{ id: "s1", name: "lumen-api", active: true, tabs: names.map((name, i) => ({ id: `t${i}`, name, named: true, active: i === 0 })) }],
     panes: () => [], agents: () => [], terminals: () => [], machines: () => [], shared: () => null, checking: () => true,
     globalThis: { window: { paint_path: () => el("path") } }, localStorage: { getItem: () => null, setItem() {} },
   });
@@ -176,6 +176,16 @@ test("flat joins the project and its tabs into a breadcrumb", () => {
   expect(icons(find(two, "tab-t1"))).toEqual(["app-window"]);
   expect(texts(find(two, "tab-new"))).toEqual(["New"]);
   expect(find(tabs("card", ["agents"]), "sheet-crumb")).toBeUndefined();
+});
+
+test("with no space open flat offers nothing that has nothing to act on", () => {
+  // The bar is only the window's own then, and Card keeps its New tab.
+  const bar = tabs("flat", [], null, []);
+  for (const id of ["sheet-crumb", "tab-new", "panel-changes", "panel-files"]) expect(find(bar, id), id).toBeUndefined();
+  expect(find(tabs("card", [], null, []), "tab-new")).toBeDefined();
+  // No "Spaces 0", and a machine that needs a hand still shows.
+  expect(shelf({}, [])).toEqual([]);
+  expect(shelf({ spaces: true }, [])).toEqual([]);
 });
 
 test("flat shows how much changed, else the Changes button alone", () => {

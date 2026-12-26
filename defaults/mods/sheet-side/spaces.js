@@ -653,6 +653,8 @@ export class SpaceList {
   // open or closed.
   flatShelf(t, list) {
     const sp = spaces(), open = list.shelves.spaces;
+    // No space, no shelf for them; a machine that needs a hand is still told.
+    if (!sp.length) return this.grouped(t, false, sp, machines(), {}, true);
     const header = list.shelf(t, { id: "spaces", icon: "mods/workspace-chrome/layers.svg", word: "Spaces" }, sp.length, open);
     const ms = machines();
     // A machine that needs a hand stays in sight while the shelf is closed.
