@@ -937,7 +937,9 @@ The main ones:
   Windows, clipboard text is pasted; otherwise Ctrl+V goes to the program, which
   reads the clipboard itself). TIFF and BMP clipboard
   images are converted to PNG before sending. While files go to another
-  machine the pane says so, then "Attached", or "Not attached" with Retry,
+  machine a card in the pane shows the picture and the machine, then "Attached",
+  or "Not attached" with the reason and Retry (it goes when you send your message
+  without them). The core tells no progress, so there is no percentage,
   `terminal.send_key {keys, terminal?}` (one key in keys.json syntax, defaulting to
   the focused terminal; requires an attached view and uses the terminal's current
   keyboard mode and typing connection),

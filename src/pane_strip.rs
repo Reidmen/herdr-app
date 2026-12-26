@@ -6,7 +6,7 @@ use crate::model::Kind;
 use crate::settings::{self, color, z};
 use crate::ui;
 use gpui::prelude::*;
-use gpui::{AnyElement, FontWeight, MouseButton, Pixels, Svg, div, svg};
+use gpui::{AnyElement, FontWeight, Pixels, Svg, div, svg};
 
 /// The line's measures as designed, at zoom 1.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -163,9 +163,8 @@ pub fn render(line: &Line) -> AnyElement {
         .into_any_element()
 }
 
-/// The row both this line and an upload's state are written in. A click on it
-/// is not a click in the terminal.
-pub fn bar() -> gpui::Div {
+/// The row this line is written in.
+fn bar() -> gpui::Div {
     let m = measures();
     // In the flat style it starts where the terminal's text does.
     let left = if ui::flat() { settings::get().terminal_padding[0] } else { 12.0 };
@@ -184,7 +183,6 @@ pub fn bar() -> gpui::Div {
         .whitespace_nowrap()
         .text_size(z(m.text))
         .text_color(color("muted"))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
 #[cfg(test)]

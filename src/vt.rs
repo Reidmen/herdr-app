@@ -1122,6 +1122,15 @@ impl Vt {
         }
     }
 
+    /// The cursor's row on screen, also when the program hides the cursor;
+    /// None while history is on screen.
+    pub fn cursor_row(&self) -> Option<u16> {
+        let mut row = 0u16;
+        unsafe { ghostty_terminal_get(self.term, GHOSTTY_TERMINAL_DATA_CURSOR_Y, &mut row as *mut _ as *mut c_void) };
+        let bar = self.scrollbar();
+        (bar.offset + bar.len >= bar.total).then_some(row)
+    }
+
     fn cursor_position(&self) -> CellPosition {
         let (mut col, mut row) = (0u16, 0u16);
         unsafe {
