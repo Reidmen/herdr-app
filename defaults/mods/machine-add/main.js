@@ -2,13 +2,14 @@
 // place of the work area, beside the sidebar. Esc goes back.
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, ScrollHandle } from "gpui-base";
-import { hc, exec, home, readTextFile, settings, shared, theme, props, closeOverlay, run, spaces, terminals } from "herdr";
+import { hc, exec, home, readTextFile, setShared, settings, shared, theme, props, closeOverlay, run, spaces, terminals } from "herdr";
 import { HerdAdd } from "./herd.js";
 import { alpha, pill } from "./button.js";
 import { checkRows, found, needsPerson, wayPast } from "./checks.js";
 import { field, segmented } from "./controls.js";
 import { Copied } from "./copied.js";
 import { windowButtons } from "./page.js";
+import { elapsed } from "./reason.js";
 import { surfaces } from "./surface.js";
 
 const I = (name) => `mods/workspace-chrome/${name}.svg`;
@@ -60,6 +61,15 @@ async function parseConfig(text, hosts = [], depth = 0) {
   return hosts;
 }
 
+// The hosts whose adding was called off while hc was still at it, with when it
+// began: hc can't be stopped, so what it adds after all is taken out again. By
+// this page, or once that is closed by the layout's bar (keeper.js).
+const UNWANTED = "machines.unwanted";
+function unwanted(target, at) {
+  const { [target]: _gone, ...others } = shared(UNWANTED) ?? {};
+  if (at || _gone) setShared(UNWANTED, at ? { ...others, [target]: at } : others);
+}
+
 const herdEnabled = () => Boolean(shared("herd.enabled"));
 
 export default class MachineAdd extends View {
@@ -71,6 +81,7 @@ export default class MachineAdd extends View {
     this.hosts = null;
     this.added = [];
     this.state = {}; // target -> "adding" | "failed"
+    this.tries = {}; // target -> { at, known, off? } while hc works on it
     this.step = "host"; // host, checks, connected (the checks, all passed)
     this.target = ""; // what the checks are about
     this.why = {}; // target -> what hc refused with
@@ -98,6 +109,8 @@ export default class MachineAdd extends View {
       await this.refresh();
       cx.notify();
     });
+    // How long the checks have run, to the second.
+    cx.timer.every(1000, (cx) => { if (this.step === "checks" && this.state[this.target] === "adding") cx.notify(); });
     cx.timer.every(3000, (cx) => {
       if ((!this.pending.size && !this.added.length) || this.refreshing) return;
       this.refreshing = true;
@@ -150,8 +163,22 @@ export default class MachineAdd extends View {
     // The field is gone from view: Escape and Enter must still reach the page.
     this.handle?.focus();
     cx.notify();
+    unwanted(target);
+    // Called off a moment ago and wanted again: hc is still at it.
+    if (this.tries[target]) { this.tries[target].off = false; return; }
+    const attempt = this.tries[target] = { at: Date.now(), known: this.isAdded(target) };
     cx.spawn(async (cx) => {
-      const r = await hc(["machine", "add", target, "--json"]).catch((e) => ({ code: 1, stderr: String(e), stdout: "" }));
+      // An answer that never came is a machine that didn't answer.
+      const r = await hc(["machine", "add", target, "--json"]).catch((e) => ({ code: 1, stdout: "", stderr: /took longer than/.test(String(e))
+        ? JSON.stringify({ error: { kind: "unreachable", message: String(e) } }) : String(e) }));
+      delete this.tries[target];
+      if (attempt.off) {
+        if (r.code === 0 && !attempt.known) await hc(["machine", "rm", target]).catch(() => null);
+        unwanted(target);
+        await this.refresh();
+        cx.notify();
+        return;
+      }
       let why = null;
       try {
         why = r.code === 0 ? null : (JSON.parse(r.stdout || r.stderr).error ?? { message: (r.stderr || r.stdout).trim() });
@@ -256,12 +283,32 @@ export default class MachineAdd extends View {
   }
 
   key(e, cx) {
-    if (e.key === "escape") this.dismiss(cx);
+    if (e.key === "escape") this.back(cx);
     else if ((e.key === "down" || e.key === "up") && this.tab === "ssh" && this.step === "host") this.walk(e.key === "down" ? 1 : -1, cx);
     // Off the field, Enter presses the blue one.
     else if (e.key === "enter" && this.tab === "ssh" && this.step !== "host" && this.handle?.is_focused?.() && this.main) this.main(e, cx);
     else return;
     cx.stop_propagation();
+  }
+
+  // Escape: one step back while hc is at work, else out of the page.
+  back(cx) {
+    if (this.tab === "ssh" && this.step === "checks" && this.state[this.target] === "adding") this.callOff(cx);
+    else this.dismiss(cx);
+  }
+
+  // Back to the host, with its name still there. hc goes on until it has its
+  // answer; a machine it adds then is not kept.
+  callOff(cx) {
+    const target = this.target, attempt = this.tries[target];
+    if (attempt) {
+      attempt.off = true;
+      if (!attempt.known) unwanted(target, attempt.at);
+    }
+    delete this.state[target];
+    this.typed = target;
+    this.input.set_value(target);
+    this.goTo("host", cx);
   }
 
   goTo(step, cx) {
@@ -288,7 +335,7 @@ export default class MachineAdd extends View {
         .child(div().text_size(13).line_height("17.5px").text_color(current ? t.foreground : past ? t.muted : t.dim).when(current, el => el.font_semibold()).child(label));
       // Back to the host: the one step that can be gone to.
       const step = past ? node.cursor_pointer().role("button").accessibility_label("Change the host").tooltip("Change the host")
-        .tab_index(0).focus_ring(t.ring).on_click((_e, cx) => this.goTo("host", cx)) : node;
+        .tab_index(0).focus_ring(t.ring).on_click((_e, cx) => (this.state[this.target] === "adding" ? this.callOff(cx) : this.goTo("host", cx))) : node;
       // From circle to circle.
       return i ? [div().flex_1().h(1).mt(22).mx(-16).bg(t.border), step] : [step];
     }));
@@ -358,8 +405,11 @@ export default class MachineAdd extends View {
       failed: ["Not added", "alert-circle-filled", red],
     }[state];
     const glyph = svg(I(mark)).size(16).text_color(color);
+    // How long is all that is known while hc works: no share of it.
+    const since = this.tries[this.target]?.at;
+    const said = state === "checking" && since ? `${word} ${elapsed(Date.now() - since)}` : word;
     return this.row(t, `ma-check-${id}`, icon, label, null, h_flex().flex_none().gap(5).items_center().text_size(13).font_semibold().text_color(color)
-      .child(state === "checking" ? glyph.spin(1600) : glyph).child(word));
+      .child(state === "checking" ? glyph.spin(1600) : glyph).child(said));
   }
 
   // The two answers under a failed check, half the row each: what helps in blue.
@@ -372,7 +422,7 @@ export default class MachineAdd extends View {
     const failed = this.state[target] === "failed" && why;
     const column = v_flex().w_full().children(checkRows(failed ? why : "adding").map(check => this.checkRow(t, check)));
     this.main = null;
-    if (!failed) return column;
+    if (!failed) return column.child(h_flex().pt(10).px(16).child(pill(t, "ma-cancel", "x", "Cancel", (_e, cx) => this.callOff(cx)).w_full()));
     const { command, text } = wayPast(why, target, shellArg(target), this.isAdded(target));
     const retry = (kind) => pill(t, "ma-retry", "refresh-cw", "Retry", (_e, cx) => this.add(target, cx), { kind });
     const line = h_flex().w_full().flex_wrap().pt(4).px(20).text_size(14).line_height("20.7px").text_color(t.muted);
@@ -423,7 +473,7 @@ export default class MachineAdd extends View {
     const buttons = windowButtons(t);
     return v_flex().id("machine-add").track_focus(this.handle)
       .on_key_down((e, cx) => this.key(e, cx))
-      .on_action("overlay.close", (_e, cx) => { this.dismiss(cx); cx.stop_propagation(); })
+      .on_action("overlay.close", (_e, cx) => { this.back(cx); cx.stop_propagation(); })
       .on_size_change(({ height }, cx) => {
         const tall = height / (settings()?.zoom ?? 1);
         if (tall !== this.height) { this.height = tall; cx.notify(); }

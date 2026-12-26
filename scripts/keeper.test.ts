@@ -11,13 +11,13 @@ const read = (path: string) => readFileSync(join(root, path), "utf8");
 type Machine = { name: string; state: string; since_ms?: number; temporary?: boolean };
 function app() {
   const store: Record<string, any> = {}, writes: string[] = [], badges: (string | null)[] = [], timers: ((cx: any) => void)[] = [];
-  const world = { slots: [{ name: null, layout: "ready" }] as any[], listed: [] as Machine[], code: 0, asked: 0, agents: [] as any[], terminals: [] as any[], checking: false, visible: true, labels: [] as string[][], named: [] as string[], name: { code: 1, stdout: "" } };
+  const world = { slots: [{ name: null, layout: "ready" }] as any[], listed: [] as Machine[], code: 0, asked: 0, agents: [] as any[], terminals: [] as any[], checking: false, visible: true, labels: [] as string[][], removed: [] as string[], named: [] as string[], name: { code: 1, stdout: "" } };
   const tasks: Promise<void>[] = [];
   const cx: any = { notify() {}, spawn: (fn: any) => tasks.push(fn(cx)), timer: { every: (_ms: number, fn: any) => timers.push(fn), after() {} } };
   const host = {
     checking: () => world.checking, window: () => ({ visible: world.visible }), machines: () => world.slots, agents: () => world.agents, terminals: () => world.terminals,
     shared: (k: string) => store[k] ?? null, setShared: (k: string, v: unknown) => { store[k] = v; writes.push(k); }, setBadge: (text: string | null) => badges.push(text),
-    hc: async (args: string[]) => { if (args[1] === "server") { world.named.push(args.join(" ")); return world.name; } if (args[0] === "label") { world.labels.push(args); return { code: world.code }; } expect(args).toEqual(["machine", "ls", "--json"]); world.asked++; return { code: world.code, stdout: JSON.stringify({ machines: world.listed }) }; },
+    hc: async (args: string[]) => { if (args[1] === "server") { world.named.push(args.join(" ")); return world.name; } if (args[0] === "label") { world.labels.push(args); return { code: world.code }; } if (args[1] === "rm") { world.removed.push(args[2]); world.listed = world.listed.filter((m) => m.name !== args[2]); return { code: 0 }; } expect(args).toEqual(["machine", "ls", "--json"]); world.asked++; return { code: world.code, stdout: JSON.stringify({ machines: world.listed }) }; },
   };
   const { Keeper, AWAY, WELL } = loadMod("defaults/mods/sheet-tabs/keeper.js", "{ Keeper, AWAY, WELL }", host);
   return { store, writes, badges, world, cx, AWAY, WELL, keeper: () => new Keeper(cx), settle: () => Promise.all(tasks.splice(0)) };
@@ -160,4 +160,28 @@ test("a turn the person ended with Esc is marked as looked at and stopped, once;
   one.count();
   await settle();
   expect(world.labels.length).toBe(1);
+});
+
+test("a machine whose adding was called off is taken out when hc adds it after all, also with the page closed", async () => {
+  const { store, world, cx, AWAY, keeper, settle } = app();
+  world.slots.push({ name: "vps", layout: "ready" });
+  world.listed = [{ name: "vps", state: "connected" }];
+  const start = Date.now();
+  store["machines.unwanted"] = { "me@box": start };
+  const k = keeper();
+  await settle();
+  // Not there yet: looked for again soon, though every machine is well.
+  expect([world.removed, store["machines.unwanted"]]).toEqual([[], { "me@box": start }]);
+  world.listed.push({ name: "box", target: "me@box", state: "connected" } as Machine);
+  k.look(cx, start + AWAY + 100);
+  await settle();
+  expect([world.removed, store["machines.unwanted"]]).toEqual([["box"], {}]);
+  // hc has its answer by then: a machine added later is the person's own.
+  store["machines.unwanted"] = { cloud: start };
+  k.look(cx, start + 60000);
+  await settle();
+  world.listed.push({ name: "cloud", state: "connected" });
+  k.look(cx, start + 80000);
+  await settle();
+  expect([world.removed, world.listed.map((m) => m.name)]).toEqual([["box"], ["vps", "cloud"]]);
 });

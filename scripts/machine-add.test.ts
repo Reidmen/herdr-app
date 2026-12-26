@@ -136,6 +136,87 @@ test("while hc works only the first check is on its way: it answers once, at the
   expect(rows).toEqual(["MachineChecking"]);
 });
 
+// hc answers when the test says so.
+function slow(known: string[] = []) {
+  const answers: ((r: unknown) => void)[] = [], calls: string[][] = [], store: Record<string, any> = {}, timers: ((cx: any) => void)[] = [], tasks: Promise<unknown>[] = [];
+  const machines = known.map((name) => ({ name, target: name, state: "needs_login" }));
+  const closed: unknown[] = [];
+  const MachineAdd = loadMod(path, "MachineAdd", {
+    View: class {}, InputState: { new: () => ({ on() {}, focus() {}, set_value(v: string) { (this as any).v = v; }, value() { return (this as any).v; } }) },
+    home: () => "/home/test", readTextFile: async () => null, shared: (k: string) => store[k], setShared: (k: string, v: unknown) => { store[k] = v; }, props: () => ({ tab: "ssh" }),
+    exec: async () => ({ stdout: "" }), run() {}, ...drawing, closeOverlay: (id: unknown) => closed.push(id),
+    hc: (args: string[]) => {
+      calls.push(args);
+      if (args[1] === "add") return new Promise((done) => answers.push((r: any) => { if (r.code === 0) machines.push({ name: args[2], target: args[2], state: "connected" }); done(r); }));
+      if (args[1] === "rm") machines.splice(machines.findIndex((m) => m.name === args[2]), 1);
+      return Promise.resolve({ code: 0, stdout: JSON.stringify({ machines }) });
+    },
+  });
+  const cx: any = { notify() {}, stop_propagation() {}, focus_handle: () => ({ focus() {} }), spawn: (fn: any) => { tasks.push(fn(cx)); }, timer: { after() {}, every: (_ms: number, fn: any) => timers.push(fn) } };
+  const view = new MachineAdd();
+  view.init({}, cx);
+  const settle = async () => { while (tasks.length) await Promise.all(tasks.splice(0)); };
+  const row = (id: string) => all(view.render()).find((n) => idOf(n) === id);
+  return { view, cx, answers, calls, store, machines, closed, settle, row, press: (id: string) => row(id).calls.find(([k]: [string]) => k === "on_click")[1][0](null, cx), names: () => machines.map((m) => m.name) };
+}
+
+test("while hc works the page says for how long, and nothing of how far", async () => {
+  const s = slow();
+  await s.settle();
+  s.view.add("vps", s.cx);
+  s.view.tries.vps.at -= 65_000;
+  expect(words(s.row("ma-check-reached"))).toBe("MachineChecking 1:05");
+  expect(all(s.view.render()).filter((n) => /^ma-(check-|cancel)/.test(idOf(n) ?? "")).map(idOf)).toEqual(["ma-check-reached", "ma-cancel"]);
+});
+
+test("Cancel and Escape go back to the host, its name still there, and what hc adds after all is not kept", async () => {
+  for (const cancel of [(s: any) => s.press("ma-cancel"), (s: any) => s.view.key({ key: "escape" }, s.cx), (s: any) => s.press("ma-step-host")]) {
+    const s = slow();
+    await s.settle();
+    s.view.add("vps", s.cx);
+    cancel(s);
+    expect([s.view.step, s.view.typed, s.closed]).toEqual(["host", "vps", []]);
+    // Told to the layout's bar too, for when this page closes first.
+    expect(Object.keys(s.store["machines.unwanted"])).toEqual(["vps"]);
+    s.answers[0]({ code: 0, stdout: "{}" });
+    await s.settle();
+    expect([s.names(), s.store["machines.unwanted"], s.view.step]).toEqual([[], {}, "host"]);
+    // Now Escape leaves.
+    s.view.key({ key: "escape" }, s.cx);
+    expect(s.closed).toHaveLength(1);
+  }
+});
+
+test("called off and wanted again, the host is asked for once and kept", async () => {
+  const s = slow();
+  await s.settle();
+  s.view.add("vps", s.cx);
+  s.press("ma-cancel");
+  s.view.add("vps", s.cx);
+  s.answers[0]({ code: 0, stdout: "{}" });
+  await s.settle();
+  expect([s.calls.filter((c) => c[1] === "add").length, s.names(), s.view.step, s.store["machines.unwanted"]]).toEqual([1, ["vps"], "connected", {}]);
+});
+
+test("Cancel never takes out a machine that was there before", async () => {
+  const s = slow(["vps"]);
+  await s.settle();
+  s.view.add("vps", s.cx);
+  s.press("ma-cancel");
+  expect(s.store["machines.unwanted"]).toBeUndefined();
+  s.answers[0]({ code: 0, stdout: "{}" });
+  await s.settle();
+  expect(s.calls.some((c) => c[1] === "rm")).toBe(false);
+});
+
+test("an answer that never came is a machine that did not answer", async () => {
+  const s = setup({}, { ...drawing, hc: async (args: string[]) => { if (args[1] === "add") throw Error("hc took longer than 30 s and was stopped"); return { code: 0, stdout: "{}" }; } });
+  await s.add("vps");
+  const said = words(s.view.render());
+  expect(said).toContain("MachineNo answer");
+  expect(said).not.toContain("stopped");
+});
+
 test("connected: every check passed, on the Checks step, and what runs there with the way to it", async () => {
   const claude = { agent: true, key: "claude", name: "Claude Code", icon: "icons/claude.svg", tint: false };
   const s = setup({ code: 0, stdout: "{}" }, { ...drawing, terminals: () => [{ address: "vps/t1", state: "live", program: claude }] });
