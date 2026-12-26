@@ -226,8 +226,8 @@ Under Settings > Look, Style picks Card (the default) or Flat. Flat lists
 agents on two lines: those that ask or failed first with no title, then
 unreachable, finished and looked-at ones, with Working and Idle folded at
 the bottom (the agent on screen still shows).
-Flat also drops the card: one hairline splits the sidebar (290 wide until
-you resize it) from the panes. The sidebar's top row is Search, More
+Flat also drops the card: one hairline splits the sidebar (290 wide with
+its hairline until you resize it) from the panes. The sidebar's top row is Search, More
 (settings, keys, fold or hide the sidebar, machines) and New; there is no
 footer. Spaces is a shelf under the agents: each row has the state that
 matters most, the machine, the branch and one count, spaces without an
@@ -469,7 +469,7 @@ Values with no entry use the layout and its saved clicks.
 }
 ```
 
-`default_size` (`{ "px": 290 }`) is the node's size only while nobody has
+`default_size` (`{ "px": 289 }`) is the node's size only while nobody has
 changed it: unlike `size`, a saved resize wins and the edge stays draggable.
 
 A patch can change visibility, size and limits, gap, padding, divider,
@@ -1263,7 +1263,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   `shield-filled` (permission), `help-circle-filled` (question), `key-filled`
   (sign in), `user-exclamation-filled` (needs you), `alert-circle-filled`
   (error), `circle-check-filled` (done), `circle` (idle), `spinner` (working,
-  with `.spin(900)`) and `wifi-off` (offline). Draw icons at 16, 20 or 24, and
+  with `.spin(1600)`) and `wifi-off` (offline). Draw icons at 16, 20 or 24, and
   give a control with no words an `accessibility_label` and a `tooltip`.
 - Read the default layout's `sheet-side`, `sheet-tabs` and `sheet-pane`
   as examples of sidebar, tab and pane header mods.

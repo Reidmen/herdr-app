@@ -9,7 +9,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, agents, terminals, machines, theme } from "herdr";
+import { run, props, closeOverlay, agents, terminals, machines, shared, theme } from "herdr";
 import { pill } from "./button.js";
 import { reader, stateMark } from "./reason.js";
 import { CONFIRM, Entrances } from "./motion.js";
@@ -17,7 +17,7 @@ import { CONFIRM, Entrances } from "./motion.js";
 // What a program does now, in the state its row shows; what was true when the
 // question was asked, for one that is gone.
 function stateNow(end) {
-  const { state } = reader(agents(), terminals(), machines(), {}, Date.now())(end.terminal);
+  const { state } = reader(agents(), terminals(), machines(), shared("machines.link"), Date.now())(end.terminal);
   const now = state ?? end.state;
   return now === "seen" ? "idle" : now;
 }

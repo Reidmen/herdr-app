@@ -276,3 +276,12 @@ test("flat's rail is as wide from the tab bar as from the sidebar", () => {
     expect([rail("flat"), rail("card"), rail("flat", "macos")], mod).toEqual([56, 44, 76]);
   }
 });
+
+test("flat's sidebar and its hairline are the guide's 290, and the guide for mods says the same", () => {
+  const layout = JSON.parse(readFileSync(join(import.meta.dir, "../defaults/layouts/main.json"), "utf8"));
+  const set = layout.options.style.set.flat;
+  expect(set.sidebar.default_size.px + set.root.divider.width).toBe(290);
+  const guide = readFileSync(join(import.meta.dir, "../defaults/AGENTS.md"), "utf8");
+  expect(guide).toContain(`\`default_size\` (\`{ "px": ${set.sidebar.default_size.px} }\``);
+  expect(guide.replace(/\s+/g, " ")).toContain("290 wide with its hairline");
+});

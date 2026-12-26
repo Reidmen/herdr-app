@@ -156,6 +156,8 @@ test("every mod that draws a state carries the same reason.js", () => {
   // The default layout's surfaces, each of which must have one.
   for (const mod of ["sheet-side", "sheet-tabs", "sheet-pane", "pane", "peek", "picker"]) expect(copies).toContain(`defaults/mods/${mod}`);
   for (const dir of copies) expect(read(`${dir}/reason.js`), dir).toBe(first);
+  // The guide for mods gives the ring's own time.
+  expect(first.match(/\.spin\((\d+)\)/)![1]).toBe(read("defaults/AGENTS.md").match(/`\.spin\((\d+)\)`/)![1]);
 });
 
 test("a tab shows its most urgent news, and nothing for agents at rest", () => {

@@ -150,3 +150,17 @@ test("the picker's Needs you filter holds requests only; a failed agent leads Al
   expect(draw("error", "all")).toEqual(["error"]);
   expect(draw("blocked", "needs")).toEqual(["needs"]);
 });
+
+test("the close question names why a machine is away, as its row does", () => {
+  for (const [link, word] of [["connecting", "Reconnecting"], ["needs_login", "Key refused"], ["unreachable", "Offline"]]) {
+    const w = world({ state: "working" });
+    const names = {
+      ...w.globals, terminals: () => [{ address: "vps/t1", state: "live", program, report: { state: "working" }, turn: 1, labels: {} }], agents: () => [],
+      machines: () => [{ name: null, layout: "ready" }, { name: "vps", layout: "unavailable" }],
+      shared: (key: string) => (key === "machines.link" ? { vps: link } : null), pill: () => el("pill"), theme: () => ({}),
+      props: () => ({ title: "Close this tab?", command: { name: "tab.close" }, ends: [{ terminal: "vps/t1", name: "Codex", state: "working" }, { terminal: "vps/t2", name: "zsh", state: null }] }),
+    };
+    const Confirm = load("confirm", "main.js", names, "Confirm", ["defaults/mods/confirm/motion.js"]);
+    expect(said(new Confirm().render({})), link).toContain(word);
+  }
+});

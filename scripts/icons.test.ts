@@ -202,6 +202,78 @@ test("every icon path written in a mod is in the map", () => {
   expect(bad).toEqual([]);
 });
 
+// `mods/workspace-chrome/${icon}.svg`: every value the hole can hold, as far as
+// the file says it: a word, a choice, a constant, or what a helper's callers pass.
+// null: decided elsewhere.
+function values(node: ts.Expression, file: ts.SourceFile, depth = 0): (string | null)[] {
+  const go = (n: ts.Expression) => values(n, file, depth + 1);
+  if (depth > 8) return [null];
+  if (ts.isParenthesizedExpression(node)) return go(node.expression);
+  if (ts.isStringLiteralLike(node)) return [node.text];
+  if (ts.isConditionalExpression(node)) return [...go(node.whenTrue), ...go(node.whenFalse)];
+  if (ts.isTemplateExpression(node)) {
+    return node.templateSpans.reduce<(string | null)[]>((heads, span) => heads.flatMap((head) => go(span.expression)
+      .map((v) => (head === null || v === null ? null : head + v + span.literal.text))), [node.head.text]);
+  }
+  if (!ts.isIdentifier(node)) return [null];
+  for (let at: ts.Node | undefined = node.parent; at; at = at.parent) {
+    if (!ts.isFunctionLike(at)) continue;
+    const i = at.parameters.findIndex((p) => ts.isIdentifier(p.name) && p.name.text === node.text);
+    if (i < 0) continue;
+    const named = at.name ?? (ts.isVariableDeclaration(at.parent) ? at.parent.name : null);
+    if (!named) return [null];
+    const passed: (string | null)[] = [];
+    visit(file, (n) => {
+      if (!ts.isCallExpression(n)) return;
+      const callee = ts.isPropertyAccessExpression(n.expression) ? n.expression.name.text : n.expression.getText();
+      if (callee === named.getText() && n.arguments[i]) passed.push(...go(n.arguments[i]));
+    });
+    return passed.length ? passed : [null];
+  }
+  const found: ts.Expression[] = [];
+  visit(file, (n) => { if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.name.text === node.text && n.initializer) found.push(n.initializer); });
+  return found.length ? found.flatMap(go) : [null];
+}
+
+test("an icon named through a template is in the map too", () => {
+  const bad = new Set<string>();
+  let resolved = 0;
+  for (const { path, file } of sources) {
+    // The words in this file's tables, for the names a table decides.
+    const words = new Set<string>();
+    visit(file, (n) => { if (ts.isPropertyAssignment(n)) visit(n.initializer, (w) => { if (ts.isStringLiteralLike(w)) words.add(w.text); }); });
+    visit(file, (n) => {
+      if (!ts.isTemplateExpression(n) || !n.templateSpans.at(-1)!.literal.text.endsWith(".svg")) return;
+      // `icon === "agent" ? its own picture : ..` and `OWN[icon] ?? ..` never come here with those.
+      const aside: string[] = [];
+      for (let at: ts.Node = n; at.parent; at = at.parent) {
+        const p = at.parent;
+        if (ts.isConditionalExpression(p) && p.whenFalse === at && ts.isBinaryExpression(p.condition) && ts.isStringLiteralLike(p.condition.right)) aside.push(p.condition.right.text);
+        if (ts.isBinaryExpression(p) && p.right === at && ts.isElementAccessExpression(p.left)) {
+          const table = p.left.expression.getText();
+          visit(file, (v) => {
+            if (ts.isVariableDeclaration(v) && v.name.getText() === table && v.initializer && ts.isObjectLiteralExpression(v.initializer)) aside.push(...v.initializer.properties.map((k) => k.name!.getText().replace(/"/g, "")));
+          });
+        }
+      }
+      for (const name of new Set(values(n, file))) {
+        if (name === null) {
+          for (const old of LEGACY) {
+            const [dir, base] = [old.slice("defaults/".length, old.lastIndexOf("/") + 1), old.slice(old.lastIndexOf("/") + 1, -".svg".length)];
+            if (n.head.text === dir && words.has(base)) bad.add(`${path}: ${old} (named by a word)`);
+          }
+        } else if (/^(mods|frame|icons)\//.test(name) && !aside.some((word) => name.endsWith(`/${word}.svg`))) {
+          resolved++;
+          if (!byFile.has(`defaults/${name}`) && !SHAPES.includes(`defaults/${name}`)) bad.add(`${path}: ${name}`);
+        }
+      }
+    });
+  }
+  // The check must be looking at something.
+  expect(resolved).toBeGreaterThan(40);
+  expect([...bad]).toEqual([]);
+});
+
 // The words a name can be: "x", a ? "server" : "monitor".
 function literals(node: ts.Expression): string[] {
   if (ts.isStringLiteralLike(node)) return [node.text];
