@@ -1009,8 +1009,6 @@ impl AppWindow {
         Self::note_core(&w.core);
         w.sync(window, cx);
         w.restore_focus(window, cx);
-        // The first time the app opens: the frame's welcome (it sets
-        // "frame.welcomed" when you start or skip).
         cx.defer_in(window, |this, window, cx| this.open_kept_windows(window, cx));
         // 0.1.0 kept space colors under its own word.
         if mods::shared("space.colors").is_none()
@@ -1018,10 +1016,13 @@ impl AppWindow {
         {
             mods::set_shared("space.colors".into(), c);
         }
+        // The empty window says what to do next, so nothing opens over it the first
+        // time. The welcome is a command (Help, the palette), and says so itself
+        // when it is finished or skipped.
         let first_install = mods::shared("frame.welcomed").is_none();
         crate::update_notes::started(first_install);
         if first_install {
-            cx.defer_in(window, |this, window, cx| this.open_welcome(window, cx));
+            mods::set_shared("frame.welcomed".into(), json!("not_shown"));
         } else if !crate::update_notes::spotlights().is_empty() {
             cx.defer_in(window, |this, window, cx| this.open_whats_new(false, window, cx));
         } else {
@@ -7714,6 +7715,33 @@ mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| super::AppWindow::with_file_events(crate::hc::offline(), requests, Some(crate::files::FileEvents::for_test(home.clone())), window, cx));
         assert_eq!(view.update(cx, |this, _| this.layout_name.clone()), "test");
         (view, cx)
+    }
+
+    #[test]
+    fn a_first_start_opens_nothing_over_the_empty_window() {
+        in_own_process("first_start");
+    }
+
+    #[gpui::test]
+    fn first_start(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("first_start") { return; }
+        cx.update(crate::mods::init);
+        crate::mods::write_workspace().unwrap();
+        let home = crate::mods::app_dir();
+        std::fs::create_dir_all(home.join("layouts")).unwrap();
+        std::fs::write(home.join("layouts/test.json"), json!({"id":"test","type":"block","content":{"tab":"active"}}).to_string()).unwrap();
+        let requests = crate::mods::install_policy();
+        crate::mods::set_shared("layout".into(), json!("test"));
+        assert_eq!(crate::mods::shared("frame.welcomed"), None, "nobody was here before");
+        let (view, cx) = cx.add_window_view(|window, cx| super::AppWindow::with_file_events(crate::hc::offline(), requests, Some(crate::files::FileEvents::for_test(home.clone())), window, cx));
+        cx.run_until_parked();
+        view.update(cx, |this, _| assert!(this.overlays.is_empty(), "{:?}", this.overlays.iter().map(|o| &o.id).collect::<Vec<_>>()));
+        assert!(cx.debug_bounds("empty-new-terminal").is_some(), "one click to a terminal");
+        // The next start is no first one either, and the tour is there when asked for.
+        assert_eq!(crate::mods::shared("frame.welcomed"), Some(json!("not_shown")));
+        view.update_in(cx, |this, window, cx| this.run("app.welcome", json!({}), window, cx));
+        view.update(cx, |this, _| assert_eq!(this.overlays.len(), 1));
     }
 
     #[test]

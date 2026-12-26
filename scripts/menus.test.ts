@@ -91,6 +91,14 @@ test("a click runs the row it was drawn on, and rows keep their own ids", () => 
   expect(did).toEqual([["shut", "o"], ["pane.close"]]);
 });
 
+test("Help leads to the welcome, which nothing opens by itself", () => {
+  const did: any[] = [];
+  const Help = load(["defaults/mods/help/main.js"], { ...gpui, Input: { new: el }, theme, keys: () => [], window: () => ({}), layout: () => null, settings: () => ({}), props: () => ({ overlay: "o" }), closeOverlay: (o: string) => did.push(o), run: (n: string) => did.push(n) }, "Help");
+  const help = Object.assign(Object.create(Help.prototype), { filter: "" });
+  row(help.render(cx), "Welcome").calls.on_click[0]();
+  expect(did).toEqual(["o", "app.welcome"]);
+});
+
 function sidebarMenu(options: any) {
   const did: any[] = [];
   let terminals: any[] = [codex];
