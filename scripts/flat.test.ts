@@ -75,6 +75,7 @@ test("More is Settings and Connect a machine, then what has no other place, each
 });
 
 type Report = { state: string; kind?: string } | null;
+const reached: string[] = [];
 function shelf(open: Record<string, boolean>, spaceList: { name: string; reports: Report[]; active?: boolean; machine?: string }[], machineState = "connected", about = {}) {
   const spaces = spaceList.map((s, i) => ({ id: s.name, name: s.name, folder: `/w/${s.name}`, active: s.active, machine: s.machine ?? null, tabs: [{ id: `tab${i}` }] }));
   const panes = spaceList.flatMap((s, i) => s.reports.map((_, j) => ({ tab: `tab${i}`, terminal: `${s.name}${j}`, cwd: `/w/${s.name}` })));
@@ -94,6 +95,7 @@ function shelf(open: Record<string, boolean>, spaceList: { name: string; reports
   view.machines = remotes.map(name => ({ name, state: machineState, ...about }));
   const list = { shelves: open, keys: { reach: (_t: unknown, box: any) => box }, scrolls: { spaces: { scroll_to_item() {} } }, beside: () => null,
     shelf: (_t: unknown, s: { id: string; word: string }, count: number) => el("shelf").id(`shelf-${s.id}`).child(s.word).child(String(count)) };
+  list.keys.reach = (_t: unknown, box: any, item: { id: string }) => { reached.push(item.id); return box; };
   const part = view.flatShelf({}, list);
   return (part ? [part.header, ...part.rows.map((row: any) => row.el)].filter(Boolean) : []) as any[];
 }
@@ -125,6 +127,16 @@ test("spaces without an agent fold under Empty spaces, the one on screen never",
   expect(open.map(r => r.nid)).toContain("space-quiet");
   const onScreen = shelf({ spaces: true }, [{ name: "quiet", active: true, reports: [null] }]);
   expect(onScreen.map(r => r.nid)).toEqual(["shelf-spaces", "space-quiet"]);
+});
+
+test("the keyboard stops only at rows that are drawn: a machine that is well has none", () => {
+  const remote = [{ name: "deploy", machine: "vps", reports: [null], active: true }];
+  reached.length = 0;
+  shelf({ spaces: true }, remote);
+  expect(reached).toEqual(["space deploy"]);
+  reached.length = 0;
+  shelf({}, remote, "unreachable");
+  expect(reached).toEqual(["machine vps"]);
 });
 
 test("a connected machine has one mark, a lost one says so", () => {

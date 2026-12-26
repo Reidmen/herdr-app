@@ -390,6 +390,13 @@ test("rows and shelves answer to the keyboard: arrows move, the ring follows, sh
     keys.press({ key: style === "flat" ? "right" : "left" }, cx);
     s.draw();
     expect(keys.item().open, style).toBe(style === "flat");
+    // Its menu closes and gives the keyboard back to the same row, not to the one on screen.
+    keys.press({ key: "home" }, cx);
+    keys.press({ key: "down" }, cx);
+    s.draw();
+    const row = keys.at;
+    keys.first = "ask";
+    if (keys.item().menu) { keys.press({ key: "f10", modifiers: { shift: true } }, cx); keys.focus(); expect(keys.at, style).toBe(row); }
     // A row that goes hands the keyboard to the one that takes its place.
     keys.at = "fail";
     s.draw();

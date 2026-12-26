@@ -48,9 +48,11 @@ export class ListKeys {
     return el.track_focus(this.handle).tab_index(0).focus_ring(t.ring, -3).when(this.focused(), row => row.rounded(corner >= 10 ? 12 : corner));
   }
 
-  // The keyboard comes in at the row on screen, where there is one.
+  // The keyboard comes in at the row on screen, where there is one, and back
+  // from a row's menu at that row.
   focus(id = this.first) {
-    if (this.items.some(item => item.id === id)) this.at = id;
+    if (!this.away && this.items.some(item => item.id === id)) this.at = id;
+    this.away = false;
     this.follow = 2;
     this.handle?.focus();
   }
@@ -70,7 +72,7 @@ export class ListKeys {
     } else if (e.key === "right" && item?.open === false) item.press(cx);
     else if (e.key === "left" && item?.open === true) item.press(cx);
     else if (e.key === "right" || e.key === "escape") run("pane.go", { direction: "right" });
-    else if ((e.key === "menu" || (e.key === "f10" && m.shift)) && item?.menu) item.menu(item.at?.());
+    else if ((e.key === "menu" || (e.key === "f10" && m.shift)) && item?.menu) { this.away = true; item.menu(item.at?.()); }
     else return;
     cx.stop_propagation();
     cx.notify();

@@ -475,7 +475,10 @@ export class SpaceList {
         this.save("machines.folded", [...this.folded]);
         cx.notify();
       };
-      const head = this.keys.reach(t, h_flex().id(`machine-${m ?? "local"}`).rounded(6), { id: `machine ${m ?? ""}`, press: fold, open: collapsed ? undefined : !folded }, 6).h(26).flex_none().px(collapsed ? 0 : 8).gap(7).items_center().text_size(11).text_color(t.dim)
+      const troubled = Boolean(m) && (!connected || Boolean(login) || machine?.keeps_running_after_logout === false);
+      // Only what is drawn is a stop for the keyboard.
+      const stop = (el, item, corner) => (notices && !troubled ? el : this.keys.reach(t, el, item, corner));
+      const head = stop(h_flex().id(`machine-${m ?? "local"}`).rounded(6), { id: `machine ${m ?? ""}`, press: fold, open: collapsed ? undefined : !folded }, 6).h(26).flex_none().px(collapsed ? 0 : 8).gap(7).items_center().text_size(11).text_color(t.dim)
         .accessibility_label(machineName(m))
         .when(collapsed, el => el.mt(4).w(RAIL_CELL).justify_center().rounded(6).tooltip(login ? `${m} needs a login: run ${login}. Click for Copy.` : m ? `${m} · ${connected ? "connected" : (machine?.state ?? "asleep").replace(/_/g, " ")}` : here()))
         .cursor_pointer().hover(s => s.bg(t.hover))
@@ -504,7 +507,8 @@ export class SpaceList {
           .when(!notices, el => el.child(div().size(6).rounded(3).flex_none().bg(connected ? t.ansi2 : t.dim))
             .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(16).flex_none())));
       const add = () => run("space.new", { machine: m ?? "" });
-      const empty = this.keys.reach(t, h_flex().id(`machine-new-${m ?? "local"}`).rounded(7), { id: `new ${m ?? ""}`, press: add }, 7).h(28).flex_none().px(collapsed ? 0 : 8).gap(7).items_center()
+      const vacant = !notices && !folded && !mine.length && !loading(m);
+      const empty = (vacant ? this.keys.reach.bind(this.keys) : (_t, el) => el)(t, h_flex().id(`machine-new-${m ?? "local"}`).rounded(7), { id: `new ${m ?? ""}`, press: add }, 7).h(28).flex_none().px(collapsed ? 0 : 8).gap(7).items_center()
         .text_size(12).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
         .on_click(add)
         .accessibility_label(`New space on ${machineName(m)}`)
@@ -513,7 +517,6 @@ export class SpaceList {
             .child(svg("mods/workspace-chrome/plus.svg").size(16))))
         .when(!collapsed, el => el.child(svg("mods/workspace-chrome/plus.svg").size(16)).child("New space there"));
       if (!collapsed && rebuilt) { before += 1; return [head]; }
-      const troubled = Boolean(m) && (!connected || Boolean(login) || machine?.keeps_running_after_logout === false);
       const cell = collapsed ? railCell : (el) => el;
       const guidance = !collapsed && login ? [v_flex().px(8).pb(6).gap(3).flex_none()
         .child(div().text_size(11).text_color(t.blocked).child("needs a login: run"))
