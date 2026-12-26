@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::task::Poll;
 use crate::links;
+use crate::pane_strip;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -220,6 +221,8 @@ pub struct TerminalView {
     /// Files on their way to this terminal's machine for over a second: what
     /// the pane says meanwhile, by send.
     sending: Vec<(u64, &'static str)>,
+    /// How to answer the agent here, or that its machine is away.
+    pub line: Option<pane_strip::Line>,
     grid: Rc<RefCell<Grid>>,
     focus: FocusHandle,
     was_focused: bool,
@@ -422,6 +425,7 @@ impl TerminalView {
             link_click_resolver: None,
             right_click_to_program: false,
             sending: Vec::new(),
+            line: None,
             grid: Rc::new(RefCell::new(Grid {
                 padding: None,
                 vt: Vt::new(size_hint.0.max(2), size_hint.1.max(1)),
@@ -988,6 +992,22 @@ impl TerminalView {
             });
         })
         .detach();
+    }
+
+    /// How far the screen moves up so a line `need` tall under it covers no
+    /// output: the grid keeps its size, so no program is resized or redraws.
+    fn covered(&self, need: Pixels, cell: Size<Pixels>) -> Pixels {
+        let grid = self.grid.borrow();
+        let mut free = px(0.0);
+        for row in (0..grid.vt.rows).rev() {
+            let blank = grid.vt.viewport_row(row).is_some_and(|cells| cells.iter().all(|c| c.text.trim().is_empty() && c.bg.is_none()));
+            if !blank || free >= need + cell.height {
+                break;
+            }
+            free += cell.height;
+        }
+        // The line below the last output is where the cursor waits.
+        (need + cell.height - free).max(px(0.0)).min(need)
     }
 
     /// Text as a paste; copied files (Finder, a clipboard manager's image) as
@@ -3338,6 +3358,8 @@ impl Render for TerminalView {
             format!("{} matches", search_progress.total)
         };
         let address = self.address.clone();
+        let strips: Vec<AnyElement> = self.line.as_ref().map(pane_strip::render).into_iter().collect();
+        let shift = if strips.is_empty() { px(0.0) } else { self.covered(pane_strip::height() * strips.len() as f32, cell) };
 
         div()
             .id(SharedString::from(format!("term-{}", self.address)))
@@ -3345,6 +3367,7 @@ impl Render for TerminalView {
             .key_context("Terminal")
             .size_full()
             .relative()
+            .overflow_hidden()
             // Below 1, the layout's background shows through (cells a program colors stay solid).
             .bg(hsla(vt::theme().bg).opacity(crate::settings::get().terminal_opacity))
             .on_action(cx.listener(|this, a: &herdr_shell::action::ShellAction, window, cx| {
@@ -3444,7 +3467,7 @@ impl Render for TerminalView {
                     this.mouse(GHOSTTY_MOUSE_ACTION_MOTION, None, ev.position, ev.modifiers);
                 }
             }))
-            .child(
+            .child(div().absolute().left_0().top(-shift).size_full().child(
                 canvas(
                     move |bounds, window, _cx| {
                         let (cols, rows) = grid_size(bounds.size, cell);
@@ -3539,7 +3562,7 @@ impl Render for TerminalView {
                     },
                 )
                 .size_full(),
-            )
+            ))
             .when(show_fit, |d| {
                 use crate::settings::color;
                 d.child(
@@ -3720,6 +3743,11 @@ impl Render for TerminalView {
                         .text_xs()
                         .child(*label),
                 )
+            })
+            .when(!strips.is_empty(), |d| {
+                d.child(div().absolute().left_0().right_0().bottom_0().flex().flex_col()
+                    .bg(hsla(vt::theme().bg))
+                    .children(strips))
             })
     }
 }
@@ -4123,6 +4151,24 @@ mod tests {
             assert!(root.second.read(cx).search_open);
             assert_eq!(root.first.read(cx).search_query, "alpha");
             assert_eq!(root.second.read(cx).search_query, "beta");
+        });
+    }
+
+    #[gpui::test]
+    fn a_line_under_the_terminal_covers_no_output(cx: &mut gpui::TestAppContext) {
+        use gpui::{AppContext as _, px, size};
+        let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
+        let view = cx.update(|_, cx| cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 6), cx)));
+        let cell = size(px(8.0), px(16.0));
+        view.read_with(cx, |view, _| {
+            // Room under the output: the screen stays where it is.
+            view.grid.borrow_mut().vt.write(b"one line");
+            assert_eq!(view.covered(px(32.0), cell), px(0.0));
+            // Output down to the last row: it moves up by the line's height.
+            view.grid.borrow_mut().vt.write(b"\r\n2\r\n3\r\n4\r\n5\r\nlast");
+            assert_eq!(view.covered(px(32.0), cell), px(32.0));
+            let grid = view.grid.borrow();
+            assert_eq!((grid.vt.cols, grid.vt.rows), (40, 6), "the program is never resized for it");
         });
     }
 

@@ -24,6 +24,7 @@ mod macos;
 #[cfg(target_os = "macos")]
 mod macos_check;
 mod mods;
+mod pane_strip;
 mod mod_files;
 mod process_cwd;
 mod programs;

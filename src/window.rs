@@ -6,6 +6,7 @@
 
 use crate::hc::Core;
 mod corners;
+mod empty;
 mod floats;
 mod movable;
 mod pane_drag;
@@ -14,6 +15,7 @@ mod titlebar;
 
 use crate::layout::{Axis, Background as Paint, Content, Divider, Fit, HeaderContent, Kind, Line, Node, PaneFrame, Size as Span};
 use crate::model::{self, Tab, Model};
+use crate::pane_strip;
 use crate::mods::{self, Found, Instance, Request};
 use crate::settings;
 use crate::layout_sync;
@@ -2581,11 +2583,22 @@ impl AppWindow {
         let cwd = self.cwds.get(addr).map(std::path::PathBuf::from);
         let record = self.live.get(addr);
         let to_program = record.and_then(|r| r.pointer("/labels/herdr.right-click")).and_then(Value::as_str) == Some("program");
-        view.update(cx, |v, _| {
+        let line = self.pane_line(addr);
+        view.update(cx, |v, cx| {
+            if v.line != line {
+                v.line = line;
+                cx.notify();
+            }
             v.cwd = cwd;
             v.link_handlers = self.link_handlers.clone();
             v.right_click_to_program = to_program;
         });
+    }
+
+    /// The line under a terminal: how to answer what it asks.
+    fn pane_line(&self, addr: &str) -> Option<pane_strip::Line> {
+        let request = model::Request::of(self.live.get(addr)?)?;
+        (request.kind != model::Kind::Error).then_some(pane_strip::Line::Asking(request.kind))
     }
 
     fn terminals_listed(&mut self, v: Value, window: &mut Window, cx: &mut Context<Self>) {
@@ -5509,22 +5522,11 @@ impl AppWindow {
                     }
                     None if self.documents.get("").is_some_and(|s| s.layout() == "loading") => div().size_full().into_any_element(),
                     None => {
-                        let hint = crate::keys::listing().into_iter().find(|(section, _, action)| section == "global" && action == "space.new")
-                            .map_or_else(
-                                || "A space keeps a folder, its terminals, and its agents together.".into(),
-                                |(_, key, _)| format!("Press {} to create a space.", crate::keys::shortcut_label(&key)),
-                            );
                         let surface = c("surface");
                         let opacity = settings::get().terminal_opacity;
                         let radius = settings::z(pane.as_ref().and_then(|frame| frame.radius).unwrap_or_default());
                         div().size_full().flex().items_center().justify_center().bg(surface.opacity(opacity)).rounded(radius)
-                            .child(div().w_full().max_w(settings::z(420.0)).min_w_0()
-                                .flex().flex_col().items_center().gap(settings::z(8.0))
-                                .p(settings::z(12.0)).text_center().whitespace_normal()
-                                .when(opacity < 1.0, |d| d.bg(surface).rounded(radius))
-                                .child(div().text_size(settings::z(16.0)).font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(c("foreground")).child("No space open"))
-                                .child(div().w_full().text_size(settings::z(13.0)).text_color(c("muted")).child(hint)))
+                            .child(self.nothing_running(cx).when(opacity < 1.0, |d| d.bg(surface).rounded(radius)))
                             .into_any_element()
                     }
                 };
@@ -7463,6 +7465,26 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_window_offers_the_next_step() {
+        in_own_process("empty_window_offers");
+    }
+
+    #[gpui::test]
+    fn empty_window_offers(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("empty_window_offers") { return; }
+        let layout = json!({"id":"test","type":"block","content":{"tab":"active"}});
+        let (view, cx) = open_window(cx, "machine-add", "export default () => null;", layout);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("empty-new-terminal").is_some(), "New terminal");
+        let connect = cx.debug_bounds("empty-connect").expect("Connect a machine");
+        cx.simulate_click(connect.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(view.update(cx, |this, _| this.overlays.iter().any(|o| o.id == "mod-machine-add")));
+    }
+
+    #[test]
     fn initial_options_preserve_saved_clicks() {
         in_own_process("saved_clicks_with_options");
     }
@@ -9016,6 +9038,30 @@ export default class extends View {
                 assert!(!source.contains(gone), "{gone}");
             }
         }
+    }
+
+    #[test]
+    fn a_pane_says_how_to_answer() {
+        in_own_process("pane_lines");
+    }
+
+    #[gpui::test]
+    fn pane_lines(cx: &mut gpui::TestAppContext) {
+        use crate::pane_strip::Line;
+        use serde_json::json;
+        if !running_alone("pane_lines") { return; }
+        let (view, cx) = open_window(cx, "unused", "", json!({ "id": "root", "type": "block", "content": { "tab": "active" } }));
+        cx.update(|_, cx| view.update(cx, |this, _| {
+            let asks = |kind: &str| json!({ "address": "t1", "report": { "state": "blocked", "kind": kind } });
+            this.live.insert("t1".into(), asks("permission"));
+            assert_eq!(this.pane_line("t1"), Some(Line::Asking(crate::model::Kind::Permission)));
+            this.live.insert("t1".into(), json!({ "report": null, "records": { "trust": { "state": "blocked", "kind": "question" } } }));
+            assert_eq!(this.pane_line("t1"), Some(Line::Asking(crate::model::Kind::Question)));
+            for state in ["working", "done", "idle", "error"] {
+                this.live.insert("t1".into(), json!({ "report": { "state": state } }));
+                assert_eq!(this.pane_line("t1"), None, "{state} asks nothing");
+            }
+        }));
     }
 
     #[test]
