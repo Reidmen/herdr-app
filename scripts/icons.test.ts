@@ -26,6 +26,49 @@ const SHARED = [
 ];
 // Pictures that are not icons: tab feet and a layout's preview picture.
 const SHAPES = ["defaults/mods/sheet-tabs/foot-left.svg", "defaults/mods/sheet-tabs/foot-right.svg", "defaults/mods/sheet-tabs/preview.svg"];
+// Drawings Herdr shipped before the one set. A person's own mod, or an edited
+// copy of a shipped one, may still point at them, so they stay; nothing shipped
+// draws them.
+const LEGACY = [
+  "defaults/frame/palette/command.svg",
+  "defaults/frame/settings/bell.svg",
+  "defaults/frame/settings/keyboard.svg",
+  "defaults/frame/settings/palette.svg",
+  "defaults/frame/settings/refresh.svg",
+  "defaults/frame/settings/server.svg",
+  "defaults/frame/settings/shield.svg",
+  "defaults/frame/settings/smartphone.svg",
+  "defaults/frame/welcome/arrow-right.svg",
+  "defaults/frame/welcome/bot.svg",
+  "defaults/frame/welcome/check.svg",
+  "defaults/frame/welcome/folder.svg",
+  "defaults/frame/welcome/layers.svg",
+  "defaults/frame/welcome/messages.svg",
+  "defaults/frame/welcome/terminal.svg",
+  "defaults/mods/files/chevron-down.svg",
+  "defaults/mods/files/chevron-right.svg",
+  "defaults/mods/files/file.svg",
+  "defaults/mods/files/folder.svg",
+  "defaults/mods/pane/close.svg",
+  "defaults/mods/pane/unzoom.svg",
+  "defaults/mods/terminals-bar/command.svg",
+  "defaults/mods/terminals-bar/plus.svg",
+  "defaults/mods/terminals-bar/stack.svg",
+  "defaults/mods/terminals-bar/win-close.svg",
+  "defaults/mods/terminals-bar/win-max.svg",
+  "defaults/mods/terminals-bar/win-min.svg",
+  "defaults/mods/terminals-bar/win-restore.svg",
+  "defaults/mods/workspace-chrome/archive.svg",
+  "defaults/mods/workspace-chrome/branch.svg",
+  "defaults/mods/workspace-chrome/circle-check.svg",
+  "defaults/mods/workspace-chrome/folder-plus.svg",
+  "defaults/mods/workspace-chrome/git-compare.svg",
+  "defaults/mods/workspace-chrome/panel-bottom.svg",
+  "defaults/mods/workspace-chrome/panel-left.svg",
+  "defaults/mods/workspace-chrome/panel-right.svg",
+  "defaults/mods/workspace-chrome/square-pen.svg",
+  "defaults/mods/workspace-chrome/terminal.svg",
+];
 // Windows 98 is a theme with its own complete pixel set.
 const OWN_SET = "defaults/mods/win98";
 
@@ -47,9 +90,16 @@ function visit(node: ts.Node, fn: (n: ts.Node) => void) {
 }
 
 test("every shipped drawing has a meaning, and every meaning's file exists", () => {
-  expect(svgs.filter((p) => !byFile.has(p) && !SHAPES.includes(p))).toEqual([]);
+  expect(svgs.filter((p) => !byFile.has(p) && !SHAPES.includes(p) && !LEGACY.includes(p))).toEqual([]);
   expect([...byFile.keys()].filter((p) => !existsSync(join(root, p)))).toEqual([]);
   for (const e of map) expect(["who", "happening", "needs_me", "can_do", "did"], e.id).toContain(e.answers_kind);
+});
+
+test("legacy aliases stay, and no shipped code draws one", () => {
+  expect(LEGACY.filter((p) => !existsSync(join(root, p)))).toEqual([]);
+  expect(LEGACY.filter((p) => byFile.has(p))).toEqual([]);
+  const used = sources.flatMap(({ path }) => LEGACY.filter((p) => read(path).includes(p.replace("defaults/", ""))).map((p) => `${path}: ${p}`));
+  expect(used).toEqual([]);
 });
 
 test("one meaning has one file, and one file has one meaning", () => {
