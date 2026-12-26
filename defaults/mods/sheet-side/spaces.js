@@ -680,7 +680,7 @@ export class SpaceList {
           // The machine's name gives way to it, as in an agent's row.
           .child(div().flex_none().max_w(96).truncate().child(g.branch)))
         .child(div().flex_1())
-        .when(many > 0, el => el.child(h_flex().flex_none().gap(5).items_center().child(glyph(icon)).child(String(many)))));
+        .when(many > 0, el => el.child(h_flex().flex_none().ml(8).gap(5).items_center().child(glyph(icon)).child(String(many)))));
   }
 
   // Flat's Spaces shelf, and what is under it while open: every space, what
