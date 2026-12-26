@@ -298,6 +298,16 @@
       "id": "work",
       "type": "column",
       "resizable": false,
+      "floating": [
+        {
+          "id": "machine-notice",
+          "edge": "bottom",
+          "align": "end",
+          "content": {
+            "mod": "machine-notice"
+          }
+        }
+      ],
       "children": [
         {
           "id": "tabs",

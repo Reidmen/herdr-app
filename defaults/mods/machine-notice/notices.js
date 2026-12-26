@@ -1,0 +1,55 @@
+// Which machines are worth a notice right now, and what each one says.
+import { linkOf, linksOf } from "./reason.js";
+
+// A machine is often away for a moment while it dials: say nothing until it
+// has been gone this long (ms).
+export const SETTLE = 3000;
+// How long "is connected" stays.
+export const BACK = 4000;
+
+const two = (n) => String(n).padStart(2, "0");
+
+// "09:12", with the day when it isn't today.
+export function clock(ms, now) {
+  if (!ms) return null;
+  const d = new Date(ms);
+  const day = new Date(now).toDateString() === d.toDateString() ? "" : `${d.getDate()}.${d.getMonth() + 1}. `;
+  return `${day}${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+
+// seen: name -> { since (first seen away here), state, told }, kept between
+// looks. listed: `hc machine ls`. slots: machines(). Returns the notices.
+export function notices(seen, listed, slots, now) {
+  const links = linksOf({ machines: listed });
+  const out = [];
+  const names = new Set();
+  for (const m of listed) {
+    if (m.temporary || m.network) continue;
+    names.add(m.name);
+    const state = linkOf(m.name, slots, links);
+    const before = seen[m.name];
+    if (state) {
+      const entry = seen[m.name] = { at: before?.state ? before.at : now, state, told: before?.told };
+      if (now - entry.at < SETTLE) continue;
+      entry.told = true;
+      out.push({ name: m.name, state, since: clock(m.since_ms ?? entry.at, now) });
+    } else if (before?.told) {
+      const at = before.state ? now : before.at;
+      if (now - at < BACK) {
+        seen[m.name] = { at, state: null, told: true };
+        out.push({ name: m.name, state: "connected", since: null });
+      } else delete seen[m.name];
+    } else delete seen[m.name];
+  }
+  for (const name of Object.keys(seen)) if (!names.has(name)) delete seen[name];
+  return out;
+}
+
+// The sentence and the line under it.
+export function words(notice) {
+  const { name, state, since } = notice;
+  if (state === "offline") return [`${name} is offline`, since ? `Since ${since}` : null];
+  if (state === "reconnecting") return ["Reconnecting", name];
+  if (state === "refused") return ["Key refused", name];
+  return [`${name} is connected`, null];
+}

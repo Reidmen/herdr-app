@@ -921,6 +921,12 @@ The main ones:
   each OK, Checking or Refused; a failed one shows the exact command with Copy
   command and Retry, and the step updates by itself once the machine is added
   from a terminal. Connected: what runs there, and Show its spaces. Update remote cores older than 0.1.13 from Settings → Your herd so children started there end with their parent by default.
+  When an added machine can't be reached, `mods/machine-notice` floats a notice
+  at the lower right of the default layout ("vps is offline / Since 09:12" with
+  Retry, Reconnecting, or Key refused with Log in), then "vps is connected" for
+  a moment. It also publishes shared `"machines.link"` (name to hc's state),
+  which the lists and headers read. A layout of your own adds it as a floating
+  block.
   If a Linux server reports that programs stop at logout, its
   added card warns that agents stop when you disconnect and offers the administrator's
   `sudo loginctl enable-linger -- <user>` command with Copy. A warning mark in
