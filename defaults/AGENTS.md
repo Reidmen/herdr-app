@@ -1007,12 +1007,17 @@ The main ones:
   in and herdr-core found, or the one that failed (Not found, No answer,
   Refused, Missing, Too old) with one sentence, the exact command to run with
   Copy command, and Retry. The page updates by itself once the machine is added
-  from a terminal. When all passed it counts what runs there and offers its
+  from a terminal. While hc works it says for how long, with Cancel (or Escape): hc can't be
+  stopped, so a machine it adds within the next 35 s is taken out again (shared
+  `"machines.unwanted"`, target to when it began). When all passed it counts what runs there and offers its
   spaces, else to open an agent that runs without one. Update remote cores older than 0.1.13 from Settings → Your herd so children started there end with their parent by default.
   When an added machine can't be reached, `mods/machine-notice` floats a notice
   at the lower right of the default layout ("vps is offline / Since 09:12" with
   Retry, Reconnecting, or Key refused with Log in), then "vps is connected" for
-  a moment. A layout of your own adds it as a floating block. It reads shared
+  a moment. Machines in the same trouble share one card ("3 machines are offline"), and its Retry
+  dials them all. Until it is back New offers only a new space on this computer, Changes keeps its
+  last list without Commit, a close question can end nothing there, and its agents' alerts wait
+  out of sight. A layout of your own adds it as a floating block. It reads shared
   `"machines.listed"` (`[{ name, state, since_ms, temporary, network }]`), and
   the lists and headers read `"machines.link"` (name to hc's state). The bar of
   each shipped layout keeps both, and the app's badge (`keeper.js` in
@@ -1317,6 +1322,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   that first tab; checkouts go to
   `<worktrees.directory>/<repo>/<branch>` on the space's machine (default
   `~/.herdr/worktrees`; see settings.json above); the
+  dialog says how long git takes; leaving it then leaves git at work, and a notice says so. Removing
+  starts on Cancel, so Enter never destroys; the
   default sidebar nests worktree spaces under their repo's and shows each
   space's repo, branch, ahead/behind and uncommitted changes). Shipped mods
   are Herdr's; duplicate with `mod.clone` before editing.
@@ -1599,7 +1606,7 @@ All of it is in `herdr.d.ts`. In short:
   Notices stack at the window's lower right: one card, the newest, and a pill that counts the
   others (click or Enter: all of them), above a layout's floating block at the bottom or right
   edge with `"align": "end"`. They leave after `timeout`. An agent's alert stays until it is
-  answered: after 8 s without the pointer or the keyboard on it, its card folds into the pill,
+  answered (out of sight while its machine is away): after 8 s without the pointer or the keyboard on it, its card folds into the pill,
   which then shows the state's glyph and the count; a new request shows its card again.
   Nothing there covers a pane's answer line or its Send Esc. For your own mod's foot, set shared
   `"notices.clear"` to `{ ...others, "<mod>": px }` (the Changes panel does, for Commit).
