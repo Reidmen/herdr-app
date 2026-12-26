@@ -191,6 +191,18 @@ through them, `layout.switch {name}` picks one; `shared("layout")` is the
 shown one's name. The default is `main` ("Herdr"). Its active tab joins
 the terminal surface, with Files and Changes beside the panes when open.
 `sheet-side` groups spaces by machine and shows agents and their helpers.
+Agent state is read from each terminal's report, in this order: machine
+away (Offline, Reconnecting, Key refused); blocked with `kind` permission,
+question or auth (Permission, Question, Sign in), or with none or another
+(Needs you); error (Error); working; finished and not looked at (Done);
+looked at, finished within a day (the row shows its age); else Idle. No
+report: a shell, no state. A startup question in a child record counts. Rows,
+tabs, pane headers and the peek use one glyph and word per state; the
+`reason.js` file those mods carry (identical copies) is the only place that
+maps it. A theme's `ask` and `error` colors are optional: `blocked` stands
+in. Right-click an agent row for Pin, Mark read and, while it works, Send
+Esc. The app's badge (macOS) counts the rows that ask or failed, set by
+`sheet-tabs`, also while the sidebar is hidden.
 `sheet-tabs` shows tabs, opens the new-tab menu and remembers the Files or
 Changes panel per space. The welcome sets which panels are available in
 shared `"workspace.panels"`. `sheet-pane` draws pane headers. There is no
@@ -203,15 +215,18 @@ on its own. The agent count sits in the Agents heading (with how many need
 you when agents are grouped by space), and pane headers
 show their folder's git branch.
 
-Under Settings > Look, Pane gaps sets the space between split panes
+Under Settings > Look, Style picks Card (the default) or Flat. Flat lists
+agents on two lines: those that ask or failed first with no title, then
+unreachable, finished and looked-at ones, with Working and Idle folded at
+the bottom (the agent on screen still shows). Pane gaps sets the space between split panes
 (off, 4, 8 or 12), and Sidebar button chooses whether the button folds
 the sidebar to a rail or hides it. Space marks shows each space as a
 color dot or as a colored square with its first letter or leading emoji,
 also on the rail. Helpers sets whether an agent's helpers start shown or
 folded; a person's own fold per agent is kept across restarts, and a
 helper that needs you always shows. These choices are saved under
-`settings.json`'s `layouts.main` as `pane_gaps`, `sidebar_button`,
-`space_marks` and `helpers`. The sidebar remembers its size, and machine
+`settings.json`'s `layouts.main` as `style`, `pane_gaps`,
+`sidebar_button`, `space_marks` and `helpers`. The sidebar remembers its size, and machine
 groups remember their folds. The Idle section remembers whether it is
 open. Other agent groups fold for the current session.
 
