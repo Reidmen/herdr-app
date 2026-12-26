@@ -143,17 +143,26 @@ impl AppWindow {
     }
 
     /// How far notices in the lower right corner stand above the edge, so that
-    /// none covers the line under a pane there: it says how to answer what the
-    /// notice is about.
+    /// none covers what must stay in sight there: the line under a pane (it says
+    /// how to answer what the notice is about), its Send Esc, and the foot a mod
+    /// asked for (`notices.clear`: the Changes panel's Commit).
     pub(super) fn lines_in_corner(&self, viewport: Size<Pixels>, cx: &App) -> Pixels {
         let (inset, gap) = (settings::z(ui::EDGE), settings::z(8.0));
         let from = viewport.width - inset - settings::z(TOAST_WIDTH);
         let bounds = self.bounds.borrow();
-        self.visible().0.iter()
-            .filter_map(|(slot, _)| Some((*bounds.get(slot)?, self.terms.get(slot)?.view.read(cx).under_height())))
-            // A pane at the window's foot whose words reach under the notices.
-            .filter(|(pane, line)| *line > px(0.0) && pane.bottom() > viewport.height - inset * 2.0
-                && pane.right() > from && pane.origin.x + settings::z(crate::pane_strip::ROOM) > from)
+        let (terms, copies) = self.visible();
+        let clear = mods::shared("notices.clear").unwrap_or_default();
+        // A pane's words start at its left; its note is centered, and a mod's foot is as wide as the mod.
+        let panes = terms.iter().filter_map(|(slot, _)| {
+            let (pane, view) = (*bounds.get(slot)?, self.terms.get(slot)?.view.read(cx));
+            let reach = pane.origin.x + settings::z(crate::pane_strip::ROOM);
+            let noted = view.note.is_some() && pane.center().x + settings::z(crate::pane_strip::ROOM / 2.0) > from;
+            Some(if noted { (pane, view.foot_height()) } else { (pane, if reach > from { view.under_height() } else { px(0.0) }) })
+        });
+        let feet = copies.iter().filter_map(|(slot, inst)| Some((*bounds.get(slot)?, settings::z(clear.get(&inst.name)?.as_f64()? as f32))));
+        panes.chain(feet)
+            // Only what is at the window's foot, under the notices.
+            .filter(|(at, foot)| *foot > px(0.0) && at.bottom() > viewport.height - inset * 2.0 && at.right() > from)
             .map(|(pane, line)| viewport.height - pane.bottom() + line + gap - inset)
             .fold(px(0.0), Pixels::max)
     }
@@ -344,7 +353,7 @@ impl AppWindow {
     }
 
     /// Gives the keyboard back to what the layout shows (a press on a mod takes it).
-    fn refocus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn refocus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.overlays.iter().any(|o| o.kind.modal_keys()) {
             return;
         }

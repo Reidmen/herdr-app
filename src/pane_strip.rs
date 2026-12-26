@@ -104,6 +104,17 @@ fn ask() -> &'static str {
     if settings::theme().contains_key("ask") { "ask" } else { "blocked" }
 }
 
+/// The glyph and color of what an agent asks, or of its failure, as `reason.js` has them.
+pub fn mark(kind: Kind) -> (&'static str, &'static str) {
+    match kind {
+        Kind::Permission => ("shield-filled", "blocked"),
+        Kind::Question => ("help-circle-filled", ask()),
+        Kind::SignIn => ("key-filled", ask()),
+        Kind::NeedsYou => ("user-exclamation-filled", ask()),
+        Kind::Error => ("alert-circle-filled", if settings::theme().contains_key("error") { "error" } else { "blocked" }),
+    }
+}
+
 fn lead(line: &Line, flat: bool) -> Option<Lead> {
     let asking = |icon, kind: Kind| Some(Lead { icon, tint: ask(), word: Some(kind.word()) });
     match line {

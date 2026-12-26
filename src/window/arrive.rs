@@ -38,6 +38,16 @@ pub fn arrive(card: Stateful<Div>, id: &str, way: Way) -> AnyElement {
         .into_any_element()
 }
 
+/// How long an alert's card takes to fold into the pill below it.
+pub const FOLD: Duration = Duration::from_millis(180);
+
+/// The way out of a card nobody is on: down into the pill, fading.
+pub fn fold(card: Stateful<Div>, id: &str) -> AnyElement {
+    card.relative()
+        .with_animation(SharedString::from(format!("fold-{id}")), Animation::new(FOLD), |card, t| card.top(settings::z(12.0 * t)).opacity(1.0 - t))
+        .into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

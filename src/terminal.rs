@@ -1046,6 +1046,12 @@ impl TerminalView {
         self.end_uploads(|u| !matches!(u.state, upload::State::Failed(_)), cx);
     }
 
+    /// How much of the pane's foot must stay in sight: the lines under the
+    /// output, and a note over them (Send Esc again).
+    pub fn foot_height(&self) -> Pixels {
+        self.under_height() + crate::settings::z(if self.note.is_some() { pane_note::ROOM } else { 0.0 })
+    }
+
     /// How tall what lies under the terminal's output is.
     pub fn under_height(&self) -> Pixels {
         let line = self.line.as_ref().map_or(px(0.0), |_| pane_strip::height());

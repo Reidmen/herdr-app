@@ -6,7 +6,7 @@ use crate::layout::PaneLine;
 use crate::settings::{self, color as c, z};
 use gpui::prelude::*;
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, BoxShadow, ClickEvent, Div, ElementId, FontWeight, Hsla, MouseButton, Pixels, SharedString, Svg, TimedTransformation, Transformation,
+    Animation, AnimationExt as _, AnyElement, App, BoxShadow, ClickEvent, Div, ElementId, FocusHandle, FontWeight, Hsla, MouseButton, Pixels, SharedString, Svg, TimedTransformation, Transformation,
     Window, black, div, point, px, svg, transparent_black,
 };
 use gpui_base::Button;
@@ -49,6 +49,9 @@ pub struct Pill {
     small: bool,
     off: bool,
     passive: bool,
+    tint: Option<&'static str>,
+    about: Option<SharedString>,
+    focus: Option<FocusHandle>,
     unit: fn(f32) -> Pixels,
     on_click: Option<Click>,
 }
@@ -62,6 +65,9 @@ pub fn pill(id: &'static str, icon: &str, label: impl Into<SharedString>) -> Pil
         small: false,
         off: false,
         passive: false,
+        tint: None,
+        about: None,
+        focus: None,
         unit: z,
         on_click: None,
     }
@@ -82,6 +88,24 @@ impl Pill {
     /// Shown, but it can't be pressed now.
     pub fn off(mut self, off: bool) -> Self {
         self.off = off;
+        self
+    }
+
+    /// The icon in a color of its own: a state's glyph.
+    pub fn tint(mut self, name: &'static str) -> Self {
+        self.tint = Some(name);
+        self
+    }
+
+    /// The handle it takes the keyboard with, for whoever asks where that is.
+    pub fn focus(mut self, focus: &FocusHandle) -> Self {
+        self.focus = Some(focus.clone());
+        self
+    }
+
+    /// What it is called where its label alone says too little.
+    pub fn about(mut self, words: impl Into<SharedString>) -> Self {
+        self.about = Some(words.into());
         self
     }
 
@@ -124,7 +148,8 @@ impl RenderOnce for Pill {
         let (ground, line, ink) = self.colors();
         let m = if self.small { SMALL } else { PILL };
         let key = ElementId::from(id);
-        let focus = window.use_keyed_state((key.clone(), "focus"), cx, |_, cx| cx.focus_handle()).read(cx).clone();
+        let own = window.use_keyed_state((key.clone(), "focus"), cx, |_, cx| cx.focus_handle()).read(cx).clone();
+        let focus = self.focus.clone().unwrap_or(own);
         let pointer = window.use_keyed_state((key, "pointer"), cx, |_, _| Pointer::default());
         let now = if self.off { Pointer::default() } else { *pointer.read(cx) };
         let ground = if now.hovered && !self.main { c("control_hover") } else { ground };
@@ -151,7 +176,7 @@ impl RenderOnce for Pill {
             .track_focus(&focus)
             .focusable(!self.passive)
             .disabled(self.off)
-            .accessibility_label(self.label.clone())
+            .accessibility_label(self.about.clone().unwrap_or_else(|| self.label.clone()))
             .flex_none()
             .h(unit(m.height))
             .pl(unit(m.left))
@@ -174,7 +199,7 @@ impl RenderOnce for Pill {
                     .on_mouse_up_out(MouseButton::Left, move |_, _, cx| away(cx))
             })
             .when_some(self.on_click, |b, click| b.on_click(move |event, window, cx| click(event, window, cx)))
-            .child(svg().path(self.icon).flex_none().size(unit(ICON)).text_color(ink))
+            .child(svg().path(self.icon).flex_none().size(unit(ICON)).text_color(self.tint.map_or(ink, c)))
             .child(self.label)
             .child(ring)
     }

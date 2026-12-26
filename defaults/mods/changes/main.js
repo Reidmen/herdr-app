@@ -3,7 +3,7 @@
 // written to: only Commit changes the repository.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props } from "herdr";
+import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, shared, setShared, window, props } from "herdr";
 import { alpha, pill } from "./button.js";
 import { field, nothing } from "./controls.js";
 import { inBar, panelHead, tellWidth } from "./panel-head.js";
@@ -101,6 +101,12 @@ function diffRows(lines) {
     if (kind === " ") { old++; return { kind, number: next++, text: untab(line.slice(1)) || " " }; }
     return { kind: "", text: line };
   });
+}
+
+// How much of this panel's foot (the Commit button) notices leave in sight.
+function tellFoot({ height }) {
+  const px = Math.round(height / settings().zoom), kept = shared("notices.clear") ?? {};
+  if (kept.changes !== px) setShared("notices.clear", { ...kept, changes: px });
 }
 
 export default class Changes extends View {
@@ -382,7 +388,8 @@ export default class Changes extends View {
             : { icon: "mods/changes/changes.svg", title: "No changes", text: "Files edited since the last commit show here." }))))
       .when(this.limited, el => el.child(div().flex_none().px(14).py(4).text_size(12.5).text_color(t.dim).child("Showing the first 1,000 changed files")))
       .when(Boolean(this.note), (e) => e.child(div().flex_none().px(14).pb(8).text_size(12.5).text_color(t.error ?? t.blocked).child(this.note)))
-      .when(this.files.length > 0, el => el.child(v_flex().flex_none().pt(10).px(14).pb(14).gap(12)
+      // Always there, so its height is told when it empties too: Herdr's notices keep off it.
+      .child(v_flex().id("changes-foot").flex_none().on_size_change(tellFoot).when(this.files.length > 0, el => el.pt(10).px(14).pb(14).gap(12)
         .child(div().id("commit-message").on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(field(t, this.input)))
         .child(pill(t, "commit", "git-branch", this.busy ? "Committing" : "Commit", (_e, cx) => this.commit(cx), { off: this.busy }).w_full())));
   }

@@ -314,6 +314,20 @@ test("Commit is a neutral pill over the whole row, and asks for its message firs
   expect([focused, Boolean(h.view.busy)]).toEqual([1, false]);
 });
 
+test("the panel says how tall its foot is, so notices stay off Commit, and that it is gone", async () => {
+  const store: Record<string, any> = { "notices.clear": { mine: 5 } };
+  const h = await panel({}, {}, false, 50, { ...drawing, settings: () => ({ zoom: 2, font_size: 13 }), shared: (k: string) => store[k], setShared: (k: string, v: unknown) => (store[k] = v) });
+  const foot = () => all(h.view.render(h.cx)).find((n) => said(n, "id")?.[0] === "changes-foot");
+  expect(all(foot()).some((n) => said(n, "id")?.[0] === "commit")).toBe(true);
+  said(foot(), "on_size_change")[0]({ width: 700, height: 220 }, h.cx);
+  expect(store["notices.clear"]).toEqual({ mine: 5, changes: 110 });
+  // Nothing left to commit: the foot is there, empty, and says so.
+  h.view.files = [];
+  expect(words(foot())).toBe("");
+  said(foot(), "on_size_change")[0]({ width: 700, height: 0 }, h.cx);
+  expect(store["notices.clear"]).toEqual({ mine: 5, changes: 0 });
+});
+
 test("only the first files open by themselves, the rest when asked", async () => {
   const files = Array.from({ length: 25 }, (_, i) => `f${String(i).padStart(2, "0")}.txt`);
   const h = await panel({ "/repo-a": [{ files }] });

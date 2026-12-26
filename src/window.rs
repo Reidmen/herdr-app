@@ -368,6 +368,16 @@ enum TerminalChange {
     Park,
 }
 
+/// A notice is a card, or one of those the pill counts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Toasted {
+    /// A card until then; None: until it expires.
+    Card(Option<Instant>),
+    /// On its way into the pill.
+    Folding,
+    Folded,
+}
+
 struct PendingTerminalChange {
     change: TerminalChange,
     reply: std::sync::mpsc::Receiver<Result<(), String>>,
@@ -434,6 +444,8 @@ struct Overlay {
     /// As designed; drawn at the current zoom. Up to 1: a share of the window.
     size: Size<f32>,
     expires: Option<Instant>,
+    /// A notice's place in the stack.
+    toast: Toasted,
     focus: FocusHandle,
     /// Blocks instead of one mod (terminals too), ids prefixed with the overlay's.
     layout: Option<Node>,
@@ -576,8 +588,10 @@ pub struct AppWindow {
     copies: HashMap<String, Copy>,
     overlays: Vec<Overlay>,
     toast_scroll: ScrollHandle,
-    /// Every notice shows, not only the newest few.
-    toasts_open: bool,
+    /// Every notice shows, until then: the person opened the pill.
+    toasts_open: Option<Instant>,
+    /// The pill has the keyboard.
+    toasts_focus: FocusHandle,
     /// How far this frame's notices stand above the lower edge (`lines_in_corner`).
     corner_lift: Pixels,
     folders: BTreeMap<String, Found>,
@@ -726,7 +740,8 @@ impl AppWindow {
             copies: HashMap::new(),
             overlays: Vec::new(),
             toast_scroll: ScrollHandle::new(),
-            toasts_open: false,
+            toasts_open: None,
+            toasts_focus: cx.focus_handle(),
             corner_lift: px(0.0),
             folders: mods::scan(&BTreeMap::new()),
             link_handlers: Rc::default(),
@@ -4850,6 +4865,7 @@ impl AppWindow {
             slot,
             at,
             size,
+            toast: Toasted::Card((kind == OverlayKind::Toast && !leaves).then(|| Instant::now() + CARD_STAYS)),
             expires: leaves.then(|| Instant::now() + Duration::from_millis(timeout as u64)),
             focus,
             layout,
@@ -4873,6 +4889,14 @@ impl AppWindow {
             }
         }
         if kind == OverlayKind::Toast {
+            // One card: the newest. The others wait in the pill.
+            let last = self.overlays.len() - 1;
+            for o in self.overlays[..last].iter_mut().filter(|o| o.kind == OverlayKind::Toast) {
+                o.toast = Toasted::Folded;
+            }
+            if self.toasts_open.is_some() {
+                self.toasts_open = Some(Instant::now() + CARD_STAYS);
+            }
             self.toast_scroll.set_offset(Point::default());
         }
         if has_layout {
@@ -4923,6 +4947,93 @@ impl AppWindow {
     fn take_notification_action(&mut self, id: &str) -> Option<Value> {
         let index = self.notification_actions.iter().position(|(key, _)| key == id)?;
         self.notification_actions.remove(index).map(|(_, action)| action)
+    }
+
+    /// Folds the card and the open list into the pill once nobody has pointed at
+    /// them or had the keyboard there for a while: an alert stays until it is
+    /// answered, but not over the work.
+    fn fold_toasts(&mut self, now: Instant, window: &mut Window, cx: &mut Context<Self>) {
+        let mut toasts = self.overlays.iter().filter(|o| o.kind == OverlayKind::Toast).peekable();
+        if toasts.peek().is_none() {
+            self.toasts_open = None;
+            return;
+        }
+        // A test window never says that the pointer is in it.
+        let pointed = (cfg!(test) || window.is_window_hovered()) && self.bounds.borrow().get(TOAST_STACK_ID).is_some_and(|b| b.contains(&window.mouse_position()));
+        let held = pointed || self.toasts_focus.is_focused(window) || toasts.any(|o| o.focus.contains_focused(window, cx));
+        if held {
+            let until = now + CARD_STAYS;
+            self.toasts_open = self.toasts_open.map(|_| until);
+            for o in &mut self.overlays {
+                if let Toasted::Card(Some(at)) = &mut o.toast { *at = until; }
+            }
+            return;
+        }
+        if self.toasts_open.is_some_and(|until| until <= now) {
+            self.close_toasts(cx);
+        }
+        let animated = !cx.reduce_motion();
+        for i in 0..self.overlays.len() {
+            let o = &mut self.overlays[i];
+            if !matches!(o.toast, Toasted::Card(Some(at)) if at <= now) { continue; }
+            cx.notify();
+            if !animated {
+                o.toast = Toasted::Folded;
+                continue;
+            }
+            o.toast = Toasted::Folding;
+            let id = o.id.clone();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(arrive::FOLD).await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(o) = this.overlays.iter_mut().find(|o| o.id == id && o.toast == Toasted::Folding) {
+                        o.toast = Toasted::Folded;
+                        cx.notify();
+                    }
+                });
+            }).detach();
+        }
+    }
+
+    /// Back to the pill alone; a notice that leaves by itself goes on doing so.
+    fn close_toasts(&mut self, cx: &mut Context<Self>) {
+        self.toasts_open = None;
+        for o in self.overlays.iter_mut().filter(|o| o.kind == OverlayKind::Toast) {
+            o.toast = Toasted::Folded;
+        }
+        cx.notify();
+    }
+
+    /// The pill for the notices that have no card: how many, and while no card
+    /// says what they are, the state of the newest.
+    fn render_toasts_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let toasts = || self.overlays.iter().filter(|o| o.kind == OverlayKind::Toast);
+        let open = self.toasts_open.is_some();
+        let folded = toasts().filter(|o| o.toast == Toasted::Folded).count();
+        if folded == 0 && !open { return None; }
+        let counted = || format!("{folded} {} waiting", if folded == 1 { "alert" } else { "alerts" });
+        let pill = if open {
+            ui::pill("toasts-more", "chevron-down", "Show less")
+        } else if folded < toasts().count() {
+            ui::pill("toasts-more", "layers", format!("{folded} more")).about(counted())
+        } else {
+            let state = toasts().next_back().and_then(|o| self.copies.get(&o.slot)).and_then(|c| c.inst.props["state"].as_str());
+            let kind = [model::Kind::Permission, model::Kind::Question, model::Kind::SignIn, model::Kind::NeedsYou, model::Kind::Error].into_iter().find(|k| Some(k.state()) == state);
+            let (icon, tint) = kind.map_or(("layers", "foreground"), pane_strip::mark);
+            ui::pill("toasts-more", icon, folded.to_string()).tint(tint).about(counted())
+        };
+        let pill = pill.small().focus(&self.toasts_focus).on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+            if this.toasts_open.is_some() {
+                this.close_toasts(cx);
+            } else {
+                this.toasts_open = Some(Instant::now() + CARD_STAYS);
+                this.toast_scroll.set_offset(Point::default());
+                cx.notify();
+            }
+            // A click is no reason to take the keyboard from the terminal.
+            if !ev.is_keyboard() { this.refocus(window, cx); }
+        }));
+        Some(div().occlude().child(pill).into_any_element())
     }
 
     /// Closes an overlay; a kept window stays closed on the next start too.
@@ -5171,6 +5282,7 @@ impl AppWindow {
         for id in expired {
             self.close_overlay(&id, window, cx);
         }
+        self.fold_toasts(now, window, cx);
         let active = window.is_window_active();
         if active != self.window_active {
             self.window_active = active;
@@ -5987,20 +6099,9 @@ impl AppWindow {
         let mut toasts = Vec::new();
         let inset = settings::z(ui::EDGE);
         let gap = settings::z(8.0);
-        let stacked = self.overlays.iter().filter(|o| o.kind == OverlayKind::Toast).count();
-        // The newest show; the older ones wait behind a count.
-        let mut waiting = if self.toasts_open { 0 } else { stacked.saturating_sub(TOASTS_SHOWN) };
-        let more = (stacked > TOASTS_SHOWN).then(|| {
-            let (icon, label) = if self.toasts_open { ("chevron-down", "Show less".to_owned()) } else { ("layers", format!("{waiting} more")) };
-            div().occlude().child(ui::pill("toasts-more", icon, label).small().passive().on_click(cx.listener(|this, _, _, cx| {
-                this.toasts_open = !this.toasts_open;
-                this.toast_scroll.set_offset(Point::default());
-                cx.notify();
-            })))
-        });
+        let more = self.render_toasts_pill(cx);
         for o in self.overlays.iter().filter(|o| o.kind != OverlayKind::Page) {
-            if o.kind == OverlayKind::Toast && waiting > 0 {
-                waiting -= 1;
+            if o.kind == OverlayKind::Toast && self.toasts_open.is_none() && o.toast == Toasted::Folded {
                 continue;
             }
             let id = o.id.clone();
@@ -6088,7 +6189,8 @@ impl AppWindow {
                     );
                 }
                 OverlayKind::Toast => {
-                    let (slot, card) = OverlaySlot::new(arrive::arrive(body, &o.id, arrive::NOTICE), Some(TOAST_STACK_ID));
+                    let body = if o.toast == Toasted::Folding { arrive::fold(body, &o.id) } else { arrive::arrive(body, &o.id, arrive::NOTICE) };
+                    let (slot, card) = OverlaySlot::new(body, Some(TOAST_STACK_ID));
                     toasts.push(slot);
                     overlays.push(card);
                 }
@@ -6124,6 +6226,10 @@ impl AppWindow {
             div().absolute().right(inset).bottom(bottom)
                 .max_h((viewport.height - inset - bottom).max(px(0.0)))
                 .flex().flex_col().items_end().gap(gap)
+                .child(canvas({
+                    let bounds = self.bounds.clone();
+                    move |b, _, _| { bounds.borrow_mut().insert(TOAST_STACK_ID.into(), b); }
+                }, |_, _, _, _| {}).absolute().size_full())
                 .children(update_error_slot)
                 .when(!toasts.is_empty(), |layer| layer.child(
                     div().id(TOAST_STACK_ID).p(shadow).m(-shadow)
@@ -6146,8 +6252,8 @@ impl AppWindow {
 
 const TOAST_STACK_ID: &str = "toast-stack";
 const TOAST_WIDTH: f32 = 320.0;
-/// How many notices show at once; the rest are behind "n more".
-const TOASTS_SHOWN: usize = 3;
+/// How long an alert's card, and the open list, stay with nobody on them.
+const CARD_STAYS: Duration = Duration::from_secs(8);
 /// The id of a terminal's alert starts with this, then its address.
 const ALERT: &str = "alert:";
 
@@ -7968,7 +8074,7 @@ export default class Card extends View {
             all.len()
         };
         assert!(corner(cx).size.height >= px(70.0));
-        assert_eq!(apart(cx), 5, "two alerts, a notice, the update and the layout's own");
+        assert_eq!(apart(cx), 4, "the newest card, the pill for two more, the update and the layout's own");
         // It goes, and the stack comes down to the edge.
         let low = |cx: &mut VisualTestContext| shown(cx).iter().map(|(_, b)| b.bottom()).fold(px(0.0), Pixels::max);
         let above = low(cx);
@@ -7976,19 +8082,76 @@ export default class Card extends View {
         settle(cx);
         assert!(low(cx) > above + px(70.0), "{above:?} {:?}", low(cx));
 
-        // Six alerts: three show, and the rest are a count away.
+        // Six alerts: the newest has the card, and the rest are a count away.
         view.update_in(cx, |this, window, cx| this.terminals_listed(listed(6), window, cx));
         settle(cx);
         let alerts = |cx: &mut VisualTestContext| shown(cx).iter().filter(|(id, _)| id.starts_with("overlay-alert:")).count();
-        assert_eq!(alerts(cx), 3);
+        assert_eq!(alerts(cx), 1);
         apart(cx);
-        let more = cx.debug_bounds("toasts-more").expect("the others are counted");
-        cx.simulate_click(more.center(), gpui::Modifiers::default());
+        // The clock without waiting for it: every card's time is over, `poll` sees it.
+        let later = |cx: &mut VisualTestContext| {
+            view.update_in(cx, |this, window, cx| {
+                let past = std::time::Instant::now();
+                this.toasts_open = this.toasts_open.map(|_| past);
+                for o in &mut this.overlays {
+                    if let super::Toasted::Card(Some(at)) = &mut o.toast { *at = past; }
+                }
+                this.poll(window, cx);
+            });
+            cx.executor().advance_clock(super::arrive::FOLD);
+            settle(cx);
+        };
+        let far = gpui::point(px(5.0), px(5.0));
+        // The pointer on it keeps it.
+        let card = shown(cx).into_iter().find(|(id, _)| id.starts_with("overlay-alert:")).unwrap().1;
+        cx.simulate_mouse_move(card.center(), None, gpui::Modifiers::default());
+        later(cx);
+        assert_eq!(alerts(cx), 1, "somebody is reading it");
+        cx.simulate_mouse_move(far, None, gpui::Modifiers::default());
+        later(cx);
+        assert_eq!(alerts(cx), 0, "folded");
+        view.update(cx, |this, _| assert_eq!(this.overlays.iter().filter(|o| o.id.starts_with("alert:")).count(), 6, "none is gone"));
+        // A click opens the list, and time closes it again.
+        let pill = |cx: &mut VisualTestContext| cx.debug_bounds("toasts-more").expect("the pill").center();
+        let at = pill(cx);
+        cx.simulate_click(at, gpui::Modifiers::default());
+        cx.simulate_mouse_move(far, None, gpui::Modifiers::default());
         settle(cx);
-        assert!(alerts(cx) >= 6, "all of them");
-        let less = cx.debug_bounds("toasts-more").unwrap();
-        cx.simulate_click(less.center(), gpui::Modifiers::default());
+        assert_eq!(alerts(cx), 6, "all of them");
+        later(cx);
+        assert_eq!(alerts(cx), 0);
+        // So does Enter; the keyboard on it keeps the list open.
+        view.update_in(cx, |this, window, cx| this.toasts_focus.focus(window, cx));
         settle(cx);
+        // A key press is its down and its up.
+        let enter = |cx: &mut VisualTestContext| {
+            let keystroke = gpui::Keystroke::parse("enter").unwrap();
+            cx.simulate_event(gpui::KeyDownEvent { keystroke: keystroke.clone(), is_held: false, prefer_character_input: false });
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+            settle(cx);
+        };
+        enter(cx);
+        assert_eq!(alerts(cx), 6);
+        later(cx);
+        assert_eq!(alerts(cx), 6, "the keyboard is on it");
+        enter(cx);
+        assert_eq!(alerts(cx), 0, "Show less");
+        cx.update(|window, cx| window.blur(cx));
+        // A new request shows its card again, alone.
+        let mut asks = listed(6);
+        asks["terminals"][2]["status"] = json!({ "state": "blocked", "kind": "question", "msg": "Which port?" });
+        view.update_in(cx, |this, window, cx| this.terminals_listed(asks, window, cx));
+        settle(cx);
+        assert_eq!(shown(cx).iter().filter(|(id, _)| id.starts_with("overlay-alert:")).map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["overlay-alert:t2"]);
+        // Without motion it folds at once, with nothing on its way.
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        view.update_in(cx, |this, window, cx| {
+            for o in &mut this.overlays {
+                if let super::Toasted::Card(Some(at)) = &mut o.toast { *at = std::time::Instant::now(); }
+            }
+            this.poll(window, cx);
+            assert!(this.overlays.iter().filter(|o| o.id.starts_with("alert:")).all(|o| o.toast == super::Toasted::Folded));
+        });
 
         // Time takes the notice and no alert; the answer takes the alert.
         view.update_in(cx, |this, window, cx| {
@@ -8003,6 +8166,21 @@ export default class Card extends View {
         });
         settle(cx);
         assert!(cx.debug_bounds("toasts-more").is_none());
+
+        // The foot a mod asked for stays in sight: the lone pane's own is as wide as the window.
+        view.update_in(cx, |this, window, cx| {
+            this.model.active = Some("s1".into());
+            this.model.tab_mut("c1").unwrap().root = crate::layout::Node::container("c1", super::Axis::Row, vec![
+                crate::layout::Node::block("m1", super::Content::Mod { name: "card".into(), props: serde_json::Value::Null })]);
+            this.sync(window, cx);
+            this.error_notice("Could not end zsh", "", window, cx);
+        });
+        crate::mods::set_shared("notices.clear".into(), json!({ "card": 110 }));
+        settle(cx);
+        let foot = cx.update(|window, _| window.viewport_size().height) - px(110.0);
+        assert!(shown(cx).iter().all(|(id, b)| b.bottom() < foot || panic!("{id} {b:?} covers {foot:?}")));
+        crate::mods::set_shared("notices.clear".into(), json!({}));
+        view.update_in(cx, |this, window, cx| { let ids: Vec<_> = this.overlays.iter().map(|o| o.id.clone()).collect(); for id in ids { this.close_overlay(&id, window, cx); } });
 
         // In a narrow window the notice would lie on the pane's own line: it stands over it.
         crate::mods::set_shared("card".into(), json!(70));
@@ -8022,6 +8200,17 @@ export default class Card extends View {
             assert_eq!(corner(cx).bottom() < line.origin.y, lifted, "{width}");
             apart(cx);
         }
+        // Nor on the Send Esc over that line.
+        cx.simulate_resize(gpui::size(px(600.0), px(700.0)));
+        let (note, _) = crate::pane_note::Note::parse(&json!({ "text": "Still working", "icon": "x.svg", "action": { "icon": "x.svg", "label": "Send Esc again" } })).unwrap();
+        let (pressed, _held) = async_channel::bounded(1);
+        view.update_in(cx, |this, _, cx| {
+            this.notes.leave("t0", note, this.live.get("t0"), pressed);
+            this.tell_note("t0", cx);
+        });
+        settle(cx);
+        let capsule = cx.debug_bounds("pane-note").expect("the pane says so");
+        assert!(!capsule.intersects(&corner(cx)) && shown(cx).iter().all(|(_, notice)| !capsule.intersects(notice)), "{capsule:?}");
     }
 
     #[test]
@@ -11247,7 +11436,7 @@ export default class Fixture extends View {
             for index in 0..16 {
                 this.open_overlay(format!("toast-{index}"), note.clone(), window, cx);
             }
-            this.toasts_open = true;
+            this.toasts_open = Some(std::time::Instant::now() + super::CARD_STAYS);
         });
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));

@@ -1596,9 +1596,13 @@ All of it is in `herdr.d.ts`. In short:
   `"gone"`; it goes when the terminal's state changes.
   `notify({ title, body, level, icon, timeout })` posts a notification using the
   delivery selected in Settings > Notifications. In-app delivery uses the layout's toast mod.
-  Notices stack at the window's lower right, the newest three with "n more" for the rest, above
-  a layout's floating block at the bottom or right edge with `"align": "end"`. They leave after
-  `timeout`; an agent's alert stays until it is answered.
+  Notices stack at the window's lower right: one card, the newest, and a pill that counts the
+  others (click or Enter: all of them), above a layout's floating block at the bottom or right
+  edge with `"align": "end"`. They leave after `timeout`. An agent's alert stays until it is
+  answered: after 8 s without the pointer or the keyboard on it, its card folds into the pill,
+  which then shows the state's glyph and the count; a new request shows its card again.
+  Nothing there covers a pane's answer line or its Send Esc. For your own mod's foot, set shared
+  `"notices.clear"` to `{ ...others, "<mod>": px }` (the Changes panel does, for Commit).
 - Pages (`kind: "page"`): a screen in the window, not a dialog on it: Settings, Keys and Connect a
   machine are pages. It takes the place of the whole window, or of the layout node named by
   `over` (`"work"`: all of Herdr's layout but the sidebar), and holds the keyboard. One shows at a
