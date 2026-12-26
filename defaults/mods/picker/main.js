@@ -6,7 +6,8 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { agents, spaces, terminals, run, hc, theme, settings, props, closeOverlay, openOverlay, shared, setShared } from "herdr";
+import { agents, spaces, terminals, machines, run, hc, theme, settings, props, closeOverlay, openOverlay, shared, setShared } from "herdr";
+import { STATES, hue, reader, stateMark, tabState } from "./reason.js";
 
 const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
 
@@ -125,14 +126,17 @@ export default class Picker extends View {
     else if (r.kind === "space") run("space.new", { machine: r.machine ?? "" });
   }
 
-  glyph(t, st) {
-    if (st === "working") return svg("mods/workspace-chrome/spinner.svg").size(16).flex_none().text_color(t.working).spin(900);
-    return div().w(12).flex_none().text_color(t[st] ?? t.dim).child(st === "idle" ? "○" : st ? "●" : "·");
+  // A tab's state glyph, else a dot.
+  glyph(t, state) {
+    const slot = h_flex().w(16).flex_none().justify_center();
+    return state ? slot.child(stateMark(t, state, { word: null })) : slot.text_color(t.dim).child("·");
   }
 
   render() {
     const t = theme();
     const rows = this.rows();
+    const all = terminals();
+    const look = reader(agents(), all, machines(), shared("machines.link"), Date.now());
     const pickable = rows.filter((r) => r.kind !== "head");
     // Opens on where you are.
     if (this.at === null) this.at = Math.max(0, pickable.findIndex((r) => r.kind === "ctx" && r.w.active && r.ctx.active));
@@ -213,6 +217,7 @@ export default class Picker extends View {
       }
       const who = r.mine.map((a) => a.program?.name ?? "agent").join(" · ");
       const here = r.w.active && r.ctx.active;
+      const state = tabState(look, all, r.mine.map((a) => a.address));
       return h_flex()
         .id(`pk-${r.ctx.id}`)
         .mx(4)
@@ -225,10 +230,10 @@ export default class Picker extends View {
         .when(on, (el) => el.bg(t.hover))
         .hover((s) => s.bg(t.hover))
         .on_click(() => this.go(r))
-        .child(this.glyph(t, r.ctx.status))
+        .child(this.glyph(t, state))
         .child(div().flex_1().truncate().text_color(t.foreground).when(here, (d) => d.font_semibold()).child(r.ctx.name))
-        .when(r.ctx.status === "blocked", (el) => el.child(div().text_size(11).text_color(t.blocked).child("needs you")))
-        .when(r.ctx.status === "done", (el) => el.child(div().text_size(11).text_color(t.done).child("finished")))
+        // Running work is told by its ring alone; the rest is named.
+        .when(Boolean(state) && state !== "working", (el) => el.child(div().text_size(11).text_color(hue(t, STATES[state].color)).child(STATES[state].word)))
         .child(div().text_size(11).text_color(t.dim).child(who + (r.team ? `  +${r.team}` : "")));
     };
 

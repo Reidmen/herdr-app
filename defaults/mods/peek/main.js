@@ -6,28 +6,29 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { agents, terminals, panes, spaces, run, theme, props, closeOverlay } from "herdr";
+import { agents, terminals, panes, spaces, machines, shared, run, theme, props, closeOverlay, window } from "herdr";
 import { pill } from "./button.js";
+import { elapsed, reader, stateMark } from "./reason.js";
 
-const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 // The icon from the app's program table: a one-color glyph or a picture.
 function icon(p, size, color) {
   if (!p?.icon) return null;
   return p.tint ? svg(p.icon).size(size).flex_none().text_color(color) : image(p.icon).w(size).h(size).flex_none();
 }
-const WORDS = { working: "working", blocked: "needs you", done: "finished", idle: "idle" };
 
 export default class Peek extends View {
   init(_props, cx) {
+    // A working agent's turn is counted to the second.
+    cx.timer.every(1000, (cx) => { if (this.counting && window()?.visible) cx.notify(); });
   }
 
   term() {
     return terminals().find((t) => t.address === props()?.terminal);
   }
 
-  status() {
-    const addr = props()?.terminal;
-    return agents().find((a) => a.address === addr)?.status ?? this.term()?.status ?? null;
+  // The same function as the sidebar's row.
+  seen() {
+    return reader(agents(), terminals(), machines(), shared("machines.link"), Date.now())(props()?.terminal);
   }
 
   // A pane stays on its terminal's machine (terminal.keep refuses another one's space).
@@ -55,12 +56,13 @@ export default class Peek extends View {
     const t = theme();
     const { terminal, overlay } = props() ?? {};
     const k = this.term();
-    const st = this.status();
+    const seen = this.seen();
+    this.counting = seen.state === "working";
+    const word = seen.state === "working" && seen.since ? elapsed(Date.now() - seen.since) : undefined;
     const pic = icon(k?.program, 16, t.foreground);
     const parent = k?.parent ? terminals().find((p) => p.address === k.parent) : null;
     const home = panes().some((p) => p.terminal === terminal);
     const space = home ? null : this.keepSpace(terminal, k?.parent);
-    const glyph = st === "working" ? SPIN[0] : st === "idle" ? "○" : st ? "●" : "·";
     return h_flex()
       .size_full()
       .px(12)
@@ -70,10 +72,9 @@ export default class Peek extends View {
       .border_b(1)
       .border_color(t.border)
       .text_size(12)
-      .child(div().w(12).flex_none().text_color(t[st] ?? t.dim).when(st === "working", (el) => el.frames(SPIN, 90)).child(glyph))
       .when(Boolean(pic), (el) => el.child(pic))
       .child(div().truncate().font_semibold().text_color(t.foreground).child(k?.name || k?.template || k?.program?.name || terminal || ""))
-      .when(Boolean(st), (el) => el.child(div().flex_none().text_color(t[st] ?? t.dim).child(WORDS[st] ?? st)))
+      .when(Boolean(seen.state) && seen.state !== "seen", (el) => el.child(stateMark(t, seen.state, word ? { word, size: 12 } : { size: 12 })))
       .when(Boolean(parent), (el) => el.child(div().truncate().text_color(t.dim).child(`from ${parent.name || parent.address}`)))
       .child(div().flex_1())
       .when(home || Boolean(space), (el) =>

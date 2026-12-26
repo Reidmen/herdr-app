@@ -1,6 +1,7 @@
 import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { Button, h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, checking, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, settings } from "herdr";
+import { spaces, panes, agents, terminals, machines, hc, checking, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, settings } from "herdr";
+import { STATES, linksOf, reader, stateMark, tabState } from "./reason.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
 
 
@@ -63,6 +64,40 @@ export default class Tabs extends View {
     this.shown = [];
     this.widths = new Map();
     this.edges = { left: [], right: [] };
+    // This bar is always there, so it asks why a machine is away, for every surface.
+    if (!checking()) cx.timer.every(3000, cx => this.askLinks(cx));
+  }
+
+  // `hc machine ls` names the reason (reconnecting, needs a login) that machines() doesn't.
+  askLinks(cx) {
+    const known = shared("machines.link");
+    if (!machines().some(m => m.name && m.layout === "unavailable")) {
+      if (known && Object.keys(known).length) setShared("machines.link", {});
+      return;
+    }
+    if (this.asking) return;
+    this.asking = true;
+    cx.spawn(async () => {
+      try {
+        const result = await hc(["machine", "ls", "--json"]);
+        const next = result.code === 0 ? linksOf(JSON.parse(result.stdout)) : null;
+        if (next && JSON.stringify(next) !== JSON.stringify(shared("machines.link"))) setShared("machines.link", next);
+      } catch {}
+      this.asking = false;
+    });
+  }
+
+  // What each surface of this bar reads a tab's state from.
+  states() {
+    const listed = agents(), all = terminals();
+    const look = reader(listed, all, machines(), shared("machines.link"), Date.now());
+    return (tabId, inTabs) => tabState(look, all, inTabs.filter(p => p.tab === tabId && p.terminal).map(p => p.terminal));
+  }
+
+  // A tab's state: the glyph alone, named for whoever can't see it.
+  tabMark(t, id, state, ink) {
+    return div().id(`tab-state-${id}`).flex_none().accessibility_label(STATES[state].word)
+      .child(stateMark(t, state, { word: null, ink }));
   }
 
   // The scroll position only settles after layout: look once things have moved.
@@ -190,6 +225,7 @@ export default class Tabs extends View {
     const allPanes = panes();
     const tabs = (spaces().find(s => s.active)?.tabs ?? []).filter(tab => this.menu.ids.includes(tab.id));
     const pick = tab => { close(); run("tab.select", { id: tab.id }); };
+    const stateOfTab = this.states();
     return v_flex().id("hidden-tabs").track_focus(this.menu.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
       .when(tabs.length > 9, el => el.h(300).overflow_y_scrollbar().mode("hover").track_scroll(this.menu.scroll))
       .on_key_down((e, cx) => {
@@ -204,6 +240,7 @@ export default class Tabs extends View {
         cx.notify();
       })
       .children(tabs.map((tab, i) => {
+        const state = stateOfTab(tab.id, allPanes);
         const lead = allPanes.find(p => p.tab === tab.id && p.program?.agent) ?? allPanes.find(p => p.tab === tab.id);
         const program = lead?.program;
         return h_flex().id(`hidden-tab-${tab.id}`).h(31).px(8).gap(9).rounded(7).items_center().flex_none()
@@ -211,8 +248,7 @@ export default class Tabs extends View {
           .on_click(() => pick(tab))
           .child(div().size(16).flex_none().when(Boolean(program?.icon), el => el.child(program.tint ? svg(program.icon).size(16).text_color(t.muted) : image(program.icon).size(16))))
           .child(div().flex_1().min_w(0).truncate().child(label(tab, lead)))
-          .when(tab.status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(16).flex_none().text_color(t.working).spin(900)))
-          .when(tab.status === "blocked" || tab.status === "done", el => el.child(div().size(6).rounded(3).flex_none().bg(t[tab.status])));
+          .when(Boolean(state), el => el.child(this.tabMark(t, tab.id, state)));
       }));
   }
 
@@ -224,6 +260,7 @@ export default class Tabs extends View {
     const active = shown.findIndex(tab => tab.active);
     const selected = shown[active]?.id;
     const allPanes = panes();
+    const stateOfTab = this.states();
     const root = layout(), sidebar = findNode(root, SIDEBAR.id), w = window();
     rememberWidth(root, sidebar);
     this.syncSidebar(sidebar);
@@ -276,6 +313,7 @@ export default class Tabs extends View {
       const programSheet = c.active && sheetColor;
       const ink = c.active ? sheetInk ?? t.foreground : t.muted;
       const squeeze = c.active && narrowTab;
+      const state = stateOfTab(c.id, allPanes);
       const tab = h_flex().id(`tab-${c.id}`).h(TAB_HEIGHT).px(squeeze ? 4 : 13).gap(squeeze ? 4 : 7).rounded_t(9).items_center().flex_none().text_size(12.5)
         .when(c.active, el => el.bg(sheetColor ?? t.background).font_medium()
           .when(Number.isFinite(tabWidth), tab => tab.max_w(Math.max(0, tabWidth - (compact ? 0 : 18))).tooltip(name)))
@@ -292,8 +330,8 @@ export default class Tabs extends View {
           .child(program.tint ? svg(program.icon).size(16).text_color(ink) : image(program.icon).size(16))))
         .child(div().min_w(0).max_w(170).truncate().child(name))
         .when(!squeeze && Boolean(c.zoomed), el => el.child(svg("mods/pane/zoom.svg").size(16).flex_none().text_color(t.accent)))
-        .when(!squeeze && c.status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(16).flex_none().text_color(t.working).spin(900)))
-        .when(!squeeze && (c.status === "blocked" || c.status === "done"), el => el.child(div().size(6).rounded(3).bg(t[c.status])))
+        // On a program's own background the glyph takes the tab's ink.
+        .when(!squeeze && Boolean(state), el => el.child(this.tabMark(t, c.id, state, programSheet ? ink : undefined)))
         .when(c.active && !squeeze, el => el.child(div().id(`close-${c.id}`).flex_none().text_color(closeInk ?? t.dim).hover(s => s.text_color(ink))
           .accessibility_label("Close tab").tooltip("Close tab")
           .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run("tab.close", { id: c.id }); }).child(svg("mods/workspace-chrome/x.svg").size(16))));

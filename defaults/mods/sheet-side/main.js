@@ -1,7 +1,7 @@
 import { View, div, image } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { agents, checking, hc, keys, layout, openOverlay, props, run, setShared, shared, spaces, theme, updates, window } from "herdr";
-import { AgentList, groupedBySpace } from "./agents.js";
+import { AgentList, callers, groupedBySpace } from "./agents.js";
 import { SidebarMenu, formatShortcut, icon } from "./menus.js";
 import { SpaceList } from "./spaces.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
@@ -79,13 +79,14 @@ export default class SheetSide extends View {
   }
 
   // "Agents 12": the window has no status row to count them. Grouped by space, no
-  // "Needs you" group says how many need you, so the heading does.
+  // group says how many need you or failed, so the heading does.
   agentsTitle(t) {
     const list = agents();
-    const needs = groupedBySpace() ? list.filter(a => a.status === "blocked").length : 0;
+    const { asks, errors } = groupedBySpace() ? callers(list) : { asks: 0, errors: 0 };
     return h_flex().gap(6).items_center().child("Agents")
       .when(list.length > 0, el => el.child(div().text_color(t.dim).opacity(0.8).child(String(list.length))))
-      .when(needs > 0, el => el.child(div().text_color(t.blocked).child(`${needs} ${needs === 1 ? "needs" : "need"} you`)));
+      .when(asks > 0, el => el.child(div().text_color(t.blocked).child(`${asks} ${asks === 1 ? "needs" : "need"} you`)))
+      .when(errors > 0, el => el.child(div().text_color(t.error ?? t.blocked).child(`${errors} ${errors === 1 ? "error" : "errors"}`)));
   }
 
   heading(t, title) {

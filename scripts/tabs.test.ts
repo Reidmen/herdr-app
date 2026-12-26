@@ -177,6 +177,8 @@ test("a shell's title never replaces its tab's name", () => {
 });
 
 const sheetSource = await readFile(new URL("../defaults/mods/sheet-tabs/main.js", import.meta.url), "utf8");
+const reasonSource = (await readFile(new URL("../defaults/mods/sheet-tabs/reason.js", import.meta.url), "utf8"))
+  .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
 
 function sheetTabs(tabIds: string[], hidden?: string[]) {
   let ids = tabIds;
@@ -200,14 +202,15 @@ function sheetTabs(tabIds: string[], hidden?: string[]) {
     PathBuilder: { fill: () => path }, Background: { linear_gradient() {} },
     globalThis: { window: { paint_path: element } },
     SIDEBAR: { id: "sidebar" }, findNode: () => null, rememberWidth() {}, sidebarMode: () => "rail",
+    checking: () => false, agents: () => [], terminals: () => [], machines: () => [], setBadge() {}, shared: () => null,
   };
-  const SheetTabs = new Function(...Object.keys(globals), sheetSource.replace(/^import .*;\n/gm, "").replace("export default class Tabs", "return class Tabs"))(...Object.values(globals));
+  const SheetTabs = new Function(...Object.keys(globals), reasonSource + sheetSource.replace(/^import .*;\n/gm, "").replace("export default class Tabs", "return class Tabs"))(...Object.values(globals));
   const view = new SheetTabs();
   const pending = new Set<() => void>();
   const cx = {
     focus_handle: () => ({ focus() {} }),
     notify() {}, stop_propagation() {},
-    timer: { after(_ms: number, callback: (context: unknown) => void) {
+    timer: { every() {}, after(_ms: number, callback: (context: unknown) => void) {
       const fire = () => { pending.delete(fire); callback(cx); };
       pending.add(fire);
       return { cancel: () => pending.delete(fire) };

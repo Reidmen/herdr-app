@@ -6,9 +6,10 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, props, run, theme, home, layout, openOverlay } from "herdr";
+import { panes, props, run, theme, home, layout, openOverlay, agents, terminals, machines, shared, window } from "herdr";
 import { pill } from "./button.js";
 import { NARROW, note, tick, watch } from "./esc.js";
+import { elapsed, reader, stateMark } from "./reason.js";
 
 // Match the first visible tab frame, including the active child of a stack.
 function paneFrame(node) {
@@ -38,7 +39,11 @@ function folder(cwd) {
 }
 
 export default class Pane extends View {
-  init(_props, cx) { tick(this, cx); }
+  init(_props, cx) {
+    // A working pane counts its turn to the second.
+    cx.timer.every(1000, (cx) => { if (this.counting && window()?.visible) cx.notify(); });
+    tick(this, cx);
+  }
 
   me() {
     return panes().find((p) => p.pane === props()?.pane);
@@ -70,6 +75,15 @@ export default class Pane extends View {
       .child(svg("mods/workspace-chrome/ellipsis.svg").size(20));
   }
 
+  // The pane's state: its glyph and word, or the ring with how long the turn has run.
+  statusMark(t, terminal) {
+    const seen = reader(agents(), terminals(), machines(), shared("machines.link"), Date.now())(terminal);
+    this.counting = seen.state === "working";
+    if (!seen.state || seen.state === "seen" || seen.state === "idle") return null;
+    const word = seen.state === "working" && seen.since ? elapsed(Date.now() - seen.since) : undefined;
+    return stateMark(t, seen.state, word ? { word } : {});
+  }
+
   render(cx) {
     const t = theme();
     const p = this.me();
@@ -78,6 +92,7 @@ export default class Pane extends View {
     const pic = icon(p.program, 16, t.dim);
     const st = p.status;
     const esc = watch(this, p.terminal, st);
+    const state = this.statusMark(t, p.terminal);
     const pane = p.pane;
     const bottom = paneFrame(layout())?.header?.position === "bottom";
     return h_flex()
@@ -101,10 +116,8 @@ export default class Pane extends View {
       .child(div().flex_none().truncate().max_w(260).font_medium().text_color(t.foreground).child(name))
       .child(div().flex_1().truncate().text_color(t.dim).child(folder(p.cwd)))
       .when(Boolean(esc), el => el.child(note(t, esc, `ph-esc-${pane}`, pill, p.terminal, this.narrow)))
-      // "Still working" already shows the ring: one icon for one fact.
-      .when(st === "working" && esc !== "still", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(16).flex_none().text_color(t.working).spin(900)))
-      .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
-      .when(st === "done", el => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
+      // What became of an Esc says it already: one icon for one fact.
+      .when(Boolean(state) && (!esc || esc === "sent"), el => el.child(state))
       .child(this.more(t, p, name));
   }
 }

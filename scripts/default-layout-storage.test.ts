@@ -3,7 +3,12 @@ import { readFile } from "node:fs/promises";
 
 async function load(mod: string, file: string, name: string, bindings = {}) {
   const url = new URL("../defaults/mods/" + mod + "/" + file, import.meta.url);
-  const source = (await readFile(url, "utf8")).replace(/^import .*;\n/gm, "").replace(/^export (default )?/gm, "");
+  const strip = (text: string) => text.replace(/^import .*;\n/gm, "").replace(/^export (default )?/gm, "");
+  let source = strip(await readFile(url, "utf8"));
+  // The mods that draw a state carry its table beside them.
+  if ((await readFile(url, "utf8")).includes('from "./reason.js"')) {
+    source = strip(await readFile(new URL("../defaults/mods/" + mod + "/reason.js", import.meta.url), "utf8")) + source;
+  }
   return new Function(...Object.keys(bindings), source + "\nreturn " + name)(...Object.values(bindings));
 }
 
@@ -21,6 +26,7 @@ async function harness() {
       setItem: (key: string, value: string) => data.set(key, value),
     },
     run: (...args: unknown[]) => actions.push(args),
+    agents: () => [], terminals: () => [], machines: () => [], setBadge() {},
     hc: async (args: string[]) => { labels.push(args); await delay.promise; return { code: 0 }; },
   };
   const cx = {
@@ -36,7 +42,7 @@ async function harness() {
   return {
     data, labels, actions, cx, release: delay.resolve,
     agents: () => new AgentList(cx, true),
-    tabs() { const view = new Tabs(); view.init(); return view; },
+    tabs() { const view = new Tabs(); view.init(undefined, cx); return view; },
     expire(ms: number) { const callbacks = after.get(ms) ?? []; after.delete(ms); for (const call of callbacks) call(cx); },
     async settled() { await Promise.all(tasks.splice(0)); },
   };

@@ -179,7 +179,10 @@ test("each pane header says what became of its terminal's Esc", () => {
     const esc = load("defaults/mods/sheet-pane/esc.js", { ...gpui, shared: (k: string) => store[k], setShared: () => {}, run: () => {} }, "{ watch, note, tick }");
     const redraws: number[] = [];
     let every: (cx: any) => void = () => {};
+    // The two pane headers read their state from reason.js; here no terminal reports one.
+    const reason = load("defaults/mods/sheet-pane/reason.js", { ...gpui }, "{ elapsed, reader, stateMark }");
     const View = load(`defaults/mods/${mod}/main.js`, {
+      ...reason, agents: () => [], terminals: () => [], machines: () => [], shared: () => null, window: () => ({ visible: true }),
       View: class {}, ...gpui, image: (p: string) => el("image", p), ...esc, NARROW: 420, pill: () => el("pill"), theme: () => ({ background: "#000000" }),
       layout: () => ({}), home: () => "/home/me", openOverlay: () => {}, run: () => {}, props: () => ({ pane: "p1" }),
       panes: () => [{ pane: "p1", tab: "c1", terminal: "t1", status, title: "codex", program: { name: "Codex" }, cwd: "/x" }],

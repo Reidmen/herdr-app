@@ -66,7 +66,7 @@ export function note(t, word, id, pill, terminal, narrow) {
   const still = word === "still";
   const glyph = svg(`mods/workspace-chrome/${icon}.svg`).size(16).flex_none();
   return h_flex().id(id).flex_none().gap(6).items_center().text_color(still ? t.working : t.muted)
-    .child(still ? glyph.text_color(t.working).spin(900) : glyph.text_color(t.muted))
+    .child(still ? glyph.text_color(t.working).spin(1600) : glyph.text_color(t.muted))
     .when(!(narrow && still), (el) => el.child(text))
     .when(still, (el) => el.child(pill(t, `${id}-again`, "square", narrow ? "Send Esc" : "Send Esc again", (_e, cx) => {
       cx.stop_propagation();
