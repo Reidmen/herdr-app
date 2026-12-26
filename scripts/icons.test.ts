@@ -608,6 +608,24 @@ test("the picker's chips are outlines, never a state glyph", () => {
   for (const f of files) expect(read(`defaults/${f}`), f).toContain('fill="none"');
 });
 
+// The guide (f18): the panel's title, each file and the commit button carry their icon.
+test("Changes draws the diff in its title, a file and a chevron on every row, the branch on Commit", () => {
+  const Changes = load("defaults/mods/changes/main.js", {
+    theme: () => ({}), settings: () => ({ font_size: 13 }), window: () => ({}), props: () => ({}), alpha: () => "", spaces: () => [], panes: () => [], focused: () => null,
+    Input: { new: () => el("input") }, Scrollbar: { vertical: () => el("scrollbar") }, v_virtual_list: () => el("list"),
+    pill: (_t: unknown, id: string, name: string) => el("pill", id, name),
+  }, "Changes");
+  const panel = Object.assign(new Changes(), {
+    context: { key: JSON.stringify({ on: null }), pollAt: Infinity }, files: ["a.py", "b.py"].map((path) => ({ path, status: "M", add: 1, del: 1 })),
+    rows: [], longest: 0, gutterChars: 4, message: "", open: "a.py", refreshIfDue() {},
+  });
+  const tree = panel.render({});
+  const drawn = (n: any) => all(n).filter((e) => e.tag === "svg").map((e) => e.args[0]);
+  expect(drawn(tree)[0]).toBe(icon("changes"));
+  expect(rows(tree, /^change-/).map(drawn)).toEqual([[icon("file"), icon("unfold")], [icon("file"), icon("open-row")]]);
+  expect(all(tree).find((e) => e.tag === "pill").args).toEqual(["commit", "git-branch"]);
+});
+
 test("each New menu row starts with an icon from the map", () => {
   const New = load("defaults/mods/new-menu/main.js", {
     theme: () => ({}), keys: () => [], window: () => ({}), shared: () => null, spaces: () => [{ id: "s1", active: true }], panes: () => [], props: () => ({}), home: () => "",
