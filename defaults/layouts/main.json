@@ -20,13 +20,14 @@
       "set": {
         "flat": {
           "root": {
+            "pane_line": "flat",
             "terminal_padding": [
               15,
               6
             ],
             "divider": {
               "width": 1,
-              "color": "border"
+              "color": "hairline"
             }
           },
           "sidebar": {
@@ -51,7 +52,7 @@
           "work": {
             "divider": {
               "width": 1,
-              "color": "border"
+              "color": "hairline"
             }
           },
           "tabs": {
@@ -65,7 +66,11 @@
             }
           },
           "sheet": {
-            "corners": null
+            "corners": null,
+            "divider": {
+              "width": 1,
+              "color": "hairline"
+            }
           },
           "sheet-right-margin": {
             "hidden": true
@@ -74,6 +79,7 @@
             "hidden": true
           },
           "main": {
+            "background": "hairline",
             "content": {
               "pane": {
                 "header": {

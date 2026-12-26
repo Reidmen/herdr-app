@@ -362,7 +362,33 @@ fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
     for (k, v) in overrides {
         t.insert(k.clone(), v.clone());
     }
+    fill_in(&mut t);
     t
+}
+
+/// The finer names of the onyx and chalk themes, for a theme that leaves them
+/// out: what each part was drawn with before it had a name of its own, so a
+/// preset or a person's theme looks the same.
+fn fill_in(t: &mut Theme) {
+    let danger = t.get("error").unwrap_or(&t["blocked"]).clone();
+    let (raised, ink) = (&t["raised"], &t["foreground"]);
+    let six = |v: &str| u32::from_str_radix(v.trim().trim_start_matches('#').get(..6)?, 16).ok();
+    let control_hover = match (six(raised), six(ink)) {
+        (Some(raised), Some(ink)) => hex(mix(raised, ink, 0.06)),
+        _ => raised.clone(),
+    };
+    let names = [
+        ("control", raised.clone()),
+        ("control_hover", control_hover),
+        ("disabled", t["dim"].clone()),
+        ("error_surface", format!("{}29", danger.get(..7).unwrap_or(&danger))),
+        ("hairline", t["border"].clone()),
+        ("float", t["popover"].clone()),
+        ("float_border", t["border"].clone()),
+    ];
+    for (name, value) in names {
+        t.entry(name.to_owned()).or_insert(value);
+    }
 }
 
 /// settings.json: preferences used where a layout leaves its look unset.
@@ -570,6 +596,8 @@ pub struct Settings {
     pub terminal_padding: [f32; 2],
     /// 0..1: below 1, what's behind a terminal shows through.
     pub terminal_opacity: f32,
+    /// How the shown layout has the line under a pane drawn.
+    pub pane_line: crate::layout::PaneLine,
     pub clipboard_write: bool,
     pub copy_on_select: bool,
     pub minimum_contrast: f32,
@@ -621,6 +649,7 @@ impl Default for Settings {
             pane_scrollbars: true,
             terminal_padding: [10.0, 6.0],
             terminal_opacity: 1.0,
+            pane_line: Default::default(),
             clipboard_write: true,
             copy_on_select: true,
             minimum_contrast: 1.0,
@@ -667,6 +696,7 @@ impl Settings {
             pane_scrollbars: person.pane_scrollbars,
             terminal_padding: look.terminal_padding.unwrap_or(d.terminal_padding),
             terminal_opacity: look.terminal_opacity.unwrap_or(1.0).clamp(0.0, 1.0),
+            pane_line: look.pane_line.unwrap_or_default(),
             sounds: person.sounds.clone(),
             clipboard_write: person.clipboard_write,
             copy_on_select: person.copy_on_select,
@@ -754,6 +784,11 @@ pub fn theme() -> Rc<Theme> {
 }
 
 const MISSING_COLOR: Hsla = gpui::hsla(0.83, 1.0, 0.5, 1.0);
+
+/// Whether the theme showing has a light ground.
+pub fn light_ground() -> bool {
+    theme().get("background").and_then(|v| u32::from_str_radix(v.trim_start_matches('#').get(..6)?, 16).ok()).is_some_and(is_light)
+}
 
 /// A theme color as GPUI paint (magenta if missing, so mistakes show).
 pub fn color(name: &str) -> Hsla {
@@ -1187,6 +1222,55 @@ mod tests {
             }
             check("solid_foreground", "solid", 4.5);
             check("accent_foreground", "accent", 4.5);
+            // Second lines, places and the Idle word are small text on every one of these.
+            for color in ["dim", "idle", "unknown"] {
+                for ground in ["background", "popover", "raised", "hover", "selected", "float"] {
+                    check(color, ground, 4.5);
+                }
+            }
+            for ground in ["control", "control_hover", "float"] {
+                check("foreground", ground, 4.5);
+            }
+            check("error", "error_surface", 4.5);
+            // The ring is a mark, not text.
+            for ground in ["background", "popover", "raised", "float"] {
+                check("ring", ground, 3.0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_theme_without_the_finer_names_draws_those_parts_as_before() {
+        for name in PRESETS {
+            let theme = resolve(preset(name).unwrap(), &BTreeMap::new());
+            for (part, before) in [("control", "raised"), ("hairline", "border"), ("float", "popover"), ("float_border", "border"), ("disabled", "dim")] {
+                assert_eq!(theme[part], theme[before], "{name}: {part}");
+            }
+            assert_eq!(theme["error_surface"], format!("{}29", theme["blocked"]), "{name}");
+            assert!(parse_hex(&theme["control_hover"]).is_some() && theme["control_hover"] != theme["control"], "{name}");
+        }
+        // They follow a person's own colors, and give way to a value of their own.
+        let own = |colors: &[(&str, &str)]| resolve(&GRAPHITE, &colors.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect());
+        assert_eq!(own(&[("raised", "#123456")])["control"], "#123456");
+        assert_eq!(own(&[("error", "#aa0000")])["error_surface"], "#aa000029");
+        assert_eq!(own(&[("raised", "#123456"), ("control", "#654321")])["control"], "#654321");
+    }
+
+    #[test]
+    fn onyx_and_chalk_carry_the_guide_s_values() {
+        let guide = [
+            ("onyx", [("control", "#292a2a"), ("control_hover", "#313232"), ("disabled", "#8a8a8a"), ("error_surface", "#301214"), ("ring", "#7ea2f8"),
+                ("hairline", "#191919"), ("float", "#262626"), ("float_border", "#454545"), ("dim", "#9da1aa"), ("idle", "#9da1aa"), ("unknown", "#9da1aa")]),
+            ("chalk", [("control", "#eeeef1"), ("control_hover", "#e6e6ea"), ("disabled", "#6f6f79"), ("error_surface", "#fcebec"), ("ring", "#1b4ed8"),
+                ("hairline", "#e4e4e7"), ("float", "#ffffff"), ("float_border", "#d4d4d8"), ("dim", "#62636c"), ("idle", "#62636c"), ("unknown", "#62636c")]),
+        ];
+        for (name, colors) in guide {
+            let text = THEMES.iter().find(|(n, _)| *n == name).unwrap().1;
+            let (palette, overrides) = parse_theme_file(name, text).unwrap();
+            let theme = resolve(&palette, &overrides);
+            for (color, value) in colors {
+                assert_eq!(theme[color], value, "{name}: {color}");
+            }
         }
     }
 

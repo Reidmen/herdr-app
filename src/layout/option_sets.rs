@@ -135,7 +135,8 @@ fn read_fields(raw: &Value, path: &mut Vec<String>, fields: &mut Vec<Field>) -> 
                 | "terminal_scroll_speed"
                 | "ui_font"
                 | "terminal_padding"
-                | "terminal_opacity",
+                | "terminal_opacity"
+                | "pane_line",
             ) => true,
             (
                 ["content", "pane"],
@@ -699,8 +700,14 @@ mod tests {
         }
         assert_eq!(node("sheet-left-margin").size, Some(crate::layout::Size::Px { px: 0.0 }));
         // One hairline between the sidebar and the panes, and one under the breadcrumb.
-        assert_eq!(flat.divider.as_ref().map(|d| (d.width, d.color.as_str())), Some((1.0, "border")));
-        assert_eq!(node("work").divider.map(|d| d.width), Some(1.0));
+        let hairline = Some((1.0, "hairline".to_owned()));
+        let line = |n: &crate::layout::Node| n.divider.as_ref().map(|d| (d.width, d.color.clone()));
+        assert_eq!(line(&flat), hairline);
+        assert_eq!(line(&node("work")), hairline);
+        // The same line between split panes and beside the panel.
+        assert_eq!(line(&node("sheet")), hairline);
+        assert!(matches!(node("main").background, Some(crate::layout::Background::Color(ref color)) if color == "hairline"));
+        assert_eq!((authored.look.pane_line, flat.look.pane_line), (None, Some(crate::layout::PaneLine::Flat)));
         // 290 with the hairline.
         assert_eq!(node("sidebar").size, Some(crate::layout::Size::Px { px: 289.0 }));
         let main = node("main");
