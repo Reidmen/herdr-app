@@ -168,9 +168,10 @@ export default class Menu extends View {
   choose(drawn, cx) {
     const it = items(props(), this.git).find((now) => nameOf(now) === drawn.key);
     if (!it) return cx.notify();
-    closeOverlay(props()?.overlay);
-    if (it[1] === "terminal.send_key") sendEsc(it[2].terminal);
-    else if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
+    const { overlay } = props() ?? {};
+    if (it[1] === "terminal.send_key") return sendEsc(it[2].terminal, () => closeOverlay(overlay));
+    closeOverlay(overlay);
+    if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
     else run(it[1], it[2]);
   }
 

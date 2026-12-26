@@ -121,7 +121,7 @@ export class SidebarMenu {
       { key: "Mark read", label: this.unmarked ? "Not marked. Try again" : "Mark read", icon: "mail-open", danger: this.unmarked,
         action: cx => this.markRead(address, turn, cx) },
       // Only a working row that can be reached, and it sends that one key. The row then says what became of it.
-      ...(look()(address).state === "working" ? [{ label: "Send Esc", icon: "square", separated: true, action: () => { close(); sendEsc(address); } }] : []),
+      ...(look()(address).state === "working" ? [{ label: "Send Esc", icon: "square", separated: true, action: () => { const { overlay } = props(); sendEsc(address, () => closeOverlay(overlay)); } }] : []),
     ];
   }
 

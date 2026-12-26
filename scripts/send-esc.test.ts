@@ -58,7 +58,7 @@ const at = (state: string | null, more = {}) => ({ state, ...more });
 test("one press sends one literal Esc to that terminal, and nothing repeats by itself", () => {
   const { esc, ran, store, turns } = harness();
   turns.t2 = 4;
-  esc.sendEsc("t2", 1000);
+  esc.sendEsc("t2", undefined, 1000);
   expect(ran).toEqual([["keys", "t2", "esc"]]);
   // The turn it was meant for goes with it.
   expect(store["esc.sent"]).toEqual({ t2: { at: 1000, turn: 4 } });
@@ -66,7 +66,7 @@ test("one press sends one literal Esc to that terminal, and nothing repeats by i
   for (let now = 1000; now < 1000 + esc.OFFERED * 2; now += 500) esc.watch(view, "t2", at("working"), now);
   expect(ran.length).toBe(1);
   // Old presses don't pile up.
-  esc.sendEsc("t3", 1000 + esc.OFFERED + 1);
+  esc.sendEsc("t3", undefined, 1000 + esc.OFFERED + 1);
   expect(Object.keys(store["esc.sent"])).toEqual(["t3"]);
 });
 
@@ -75,14 +75,33 @@ test("an Esc that did not go is never told as sent", () => {
   for (const refused of [{ code: 3 }, null]) {
     const { esc, store, told, answers } = harness();
     answers(refused);
-    esc.sendEsc("t2", 1000);
+    esc.sendEsc("t2", undefined, 1000);
     expect(store["esc.sent"]).toBeUndefined();
     expect(esc.watch({}, "t2", at("working"), 1200)).toBeNull();
     expect(told).toEqual(["Esc was not sent"]);
     answers({ code: 0 });
-    esc.sendEsc("t2", 2000);
+    esc.sendEsc("t2", undefined, 2000);
     expect(esc.watch({}, "t2", at("working"), 2200)).toBe("sent");
     expect(told.length).toBe(1);
+  }
+});
+
+test("a menu stays until the core has answered, or what became of the Esc is lost with it", async () => {
+  for (const code of [0, 3]) {
+    const order: string[] = [];
+    let answer!: (r: { code: number }) => void;
+    const esc = load(ESC, {
+      ...gpui, terminals: () => [], machines: () => [], shared: () => null, setShared: () => order.push("told"), notify: () => order.push("failed"),
+      hc: () => { order.push("asked"); return new Promise((done) => (answer = done)); },
+    }, "{ sendEsc }");
+    esc.sendEsc("t2", () => order.push("closed"));
+    // A second Enter while the menu is still up is not a second Esc.
+    esc.sendEsc("t2", () => order.push("closed"));
+    await Promise.resolve();
+    expect(order).toEqual(["asked"]);
+    answer({ code });
+    await new Promise((next) => setTimeout(next));
+    expect(order).toEqual(["asked", code ? "failed" : "told", "closed"]);
   }
 });
 
@@ -143,7 +162,7 @@ test("a machine that is away hides what became of an Esc, and nothing there read
 test("a surface first drawn after the press claims nothing about a later turn", () => {
   const { esc, turns } = harness();
   turns.t1 = 4;
-  esc.sendEsc("t1", 1000);
+  esc.sendEsc("t1", undefined, 1000);
   const first = (state: string, turn: number, now: number, since?: number) => {
     turns.t1 = turn;
     return esc.watch({}, "t1", at(state, { since }), now);

@@ -48,7 +48,7 @@ function paneMenu() {
     ...gpui, theme, keys: () => [], window: () => ({}), spaces: () => [], exec: async () => ({ code: 1 }),
     props: () => ({ tab: "pane", overlay: "o", target: { pane: "p1", terminal: "t1" } }),
     terminals: () => terminals, panes: () => [{ pane: "p1", tab: "c1", terminal: "t1" }], agents: () => [], machines: () => [], shared: () => null,
-    sendEsc: (t: string) => did.push(["esc", t]), closeOverlay: (o: string) => did.push(["shut", o]), openOverlay() {}, run: (n: string) => did.push([n]),
+    sendEsc: (t: string, done: () => void) => { did.push(["esc", t]); done(); }, closeOverlay: (o: string) => did.push(["shut", o]), openOverlay() {}, run: (n: string) => did.push([n]),
   }, "Menu");
   const menu = new Menu();
   menu.init({}, cx);
@@ -76,7 +76,7 @@ test("Enter on Send Esc never closes the pane when the agent finishes first", ()
   // Still working: it is sent, once.
   const { menu, did } = paneMenu();
   press(menu.render(cx), "up"); press(menu.render(cx), "up"); press(menu.render(cx), "enter");
-  expect(did).toEqual([["shut", "o"], ["esc", "t1"]]);
+  expect(did).toEqual([["esc", "t1"], ["shut", "o"]]);
 });
 
 test("a click runs the row it was drawn on, and rows keep their own ids", () => {
@@ -106,7 +106,7 @@ function sidebarMenu(options: any) {
     ...gpui, theme, keys: () => [], window: () => ({}), props: () => ({ overlay: "o" }), shared: () => null, setShared() {}, machines: () => [],
     terminals: () => terminals, spaces: () => [{ id: "s1", tabs: [] }], panes: () => [], exec() {}, hc: async () => ({ code: 0 }),
     agents: () => [{ address: "t1", status: terminals[0].status }], closeOverlay() {}, openOverlay: (o: any) => did.push([o.mod, o.props.action]),
-    run: (n: string) => did.push([n]), sendEsc: (t: string) => did.push(["esc", t]), place: () => null, coreMachines: async () => [],
+    run: (n: string) => did.push([n]), sendEsc: (t: string, done: () => void) => { did.push(["esc", t]); done(); }, place: () => null, coreMachines: async () => [],
     look: () => () => ({ state: terminals[0].status }), PALETTE: [], DEFAULT_COLOR: "", markFill() {}, sidebarMode: () => "", toggleSidebar() {},
   };
   const Menu = load(["defaults/mods/sheet-side/menus.js"], names, "SidebarMenu");

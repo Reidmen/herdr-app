@@ -18,14 +18,24 @@ const turnOf = (terminal) => terminals().find((t) => t.address === terminal)?.tu
 // The core presses the key, also in a terminal no pane shows, and answers. Only
 // an Esc that went is told of; one that didn't is said in a notice.
 // The turn goes with the press: a surface first drawn later can tell that turn from the next.
-export function sendEsc(terminal, now) {
+// `done` is called once the answer is in: a menu that closes earlier is gone with
+// all it still waited for, and nothing would say that the Esc went.
+const asked = new Set();
+export function sendEsc(terminal, done, now) {
+  if (asked.has(terminal)) return;
+  asked.add(terminal);
   const turn = turnOf(terminal);
-  const failed = () => notify({ title: "Esc was not sent", body: "The terminal did not answer.", level: "error" });
+  const over = () => { asked.delete(terminal); done?.(); };
+  const failed = () => {
+    notify({ title: "Esc was not sent", body: "The terminal did not answer.", level: "error" });
+    over();
+  };
   hc(["keys", terminal, "esc"]).then((answer) => {
     if (answer.code !== 0) return failed();
     const at = now ?? Date.now();
     const recent = Object.entries(shared(KEY) ?? {}).filter(([, sent]) => at - sent.at < OFFERED);
     setShared(KEY, { ...Object.fromEntries(recent), [terminal]: { at, turn } });
+    over();
   }, failed);
 }
 
