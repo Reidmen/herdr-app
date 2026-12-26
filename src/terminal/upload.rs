@@ -155,8 +155,8 @@ pub(super) fn file_name(path: &Path) -> String {
 /// A small picture of the first image among some files, square, for the card.
 /// Decodes it: not for the UI thread.
 pub(super) fn preview(paths: &[PathBuf]) -> Option<Arc<RenderImage>> {
-    // The most a core takes, so more is never sent.
-    const MOST: u64 = 8 * 1024 * 1024;
+    // More than a core takes: one that is too large shows its picture too.
+    const MOST: u64 = 32 * 1024 * 1024;
     // Sharp at twice the size and a zoom of 1.5.
     const SIDE: u32 = (THUMB as u32) * 3;
     paths.iter().find_map(|path| {

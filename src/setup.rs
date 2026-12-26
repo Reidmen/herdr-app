@@ -431,6 +431,16 @@ mod view_tests {
     use gpui::{Image, ImageFormat, TestAppContext};
     use std::sync::Arc;
 
+    #[test]
+    fn a_shipped_theme_shows_before_the_main_window_wrote_its_file() {
+        let before = crate::settings::get();
+        for (theme, ground) in [("onyx", "#0a0a0a"), ("chalk", "#fcfcfc")] {
+            crate::settings::set(crate::settings::Settings { theme: theme.into(), ..(*before).clone() });
+            assert_eq!(crate::settings::theme()["background"], ground, "{theme}");
+        }
+        crate::settings::set((*before).clone());
+    }
+
     #[gpui::test]
     fn the_first_run_pictures_its_three_steps_and_offers_both_ways_in(cx: &mut TestAppContext) {
         let icon = Arc::new(Image::from_bytes(ImageFormat::Png, ICON.to_vec()));

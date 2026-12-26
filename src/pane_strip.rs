@@ -352,6 +352,9 @@ mod tests {
         for theme in ["graphite", "paper", "onyx", "chalk", "win98", "atom-one-dark"] {
             settings::set(settings::Settings { theme: theme.into(), ..(*before).clone() });
             let ground = vt::theme().bg;
+            // The theme itself, not the one that stands in for a missing file.
+            assert_eq!(settings::get().theme, theme);
+            assert_eq!(theme == "win98", ground == vt::Rgb(0, 0, 0), "{theme}: {ground:?}");
             for name in ["muted", "ask", "blocked"] {
                 let shown = ink(name).to_rgb();
                 let part = |v: f32| (v * 255.0).round() as u8;

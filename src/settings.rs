@@ -184,7 +184,9 @@ fn palette(name: &str) -> Result<(Palette, BTreeMap<String, String>), String> {
         return Ok((p.clone(), BTreeMap::new()));
     }
     let path = theme_path(name);
-    let text = std::fs::read_to_string(&path)
+    // A shipped theme is known before its file is there: the main window writes
+    // it, and the screens before that window have the person's look too.
+    let text = std::fs::read_to_string(&path).or_else(|e| THEMES.iter().find(|(shipped, _)| *shipped == name && e.kind() == std::io::ErrorKind::NotFound).map(|(_, text)| text.to_string()).ok_or(e))
         .map_err(|_| format!("theme {name:?} is not one of {} and there is no themes/{name}.json", PRESETS.join(", ")))?;
     parse_theme_file(name, &text)
 }
