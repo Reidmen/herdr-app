@@ -78,6 +78,11 @@ function displayColumns(text) {
 // is 14; both follow the person's size.
 const HEAD = 44, TEXT = 11.5 / 14, LINE = 1.75;
 const charWidth = size => size * 0.6;
+// What came and what went. A theme that names the grounds of the two (`added`,
+// `removed`) has them in its done and error colors; in another, done may be any
+// color, so the terminal's own green and red say it.
+const sides = t => (t.added && t.removed ? { in: t.done, out: t.error ?? t.blocked, added: t.added, removed: t.removed }
+  : { in: t.ansi2, out: t.ansi1, added: alpha(t.ansi2, 0.16), removed: alpha(t.ansi1, 0.18) });
 // So many files open by themselves; the rest wait for a click.
 const OPEN = 20;
 
@@ -322,7 +327,8 @@ export default class Changes extends View {
 
   // A line: a bar of its color at the edge, its number, its sign, its text.
   diffRow({ kind, number, text }, t, size, height) {
-    const [ground, bar] = { "+": [t.added ?? alpha(t.done, 0.18), t.done], "-": [t.removed ?? alpha(t.error ?? t.blocked, 0.2), t.error ?? t.blocked] }[kind] ?? ["#00000000", "#00000000"];
+    const { in: came, out: went, added, removed } = sides(t);
+    const [ground, bar] = { "+": [added, came], "-": [removed, went] }[kind] ?? ["#00000000", "#00000000"];
     const quiet = kind === "@" || kind === "";
     return h_flex().w_full().h(height).flex_none().overflow_hidden().items_center().bg(ground)
       .child(div().w(3).h_full().flex_none().bg(bar))
@@ -338,8 +344,8 @@ export default class Changes extends View {
       .child(svg("mods/workspace-chrome/file-text.svg").size(20).flex_none().text_color(t.muted))
       .child(div().flex_1().min_w(0).truncate().text_size(size).text_color(t.foreground).child(file.path))
       .child(h_flex().flex_none().gap(8).text_size(13).font_medium()
-        .when(file.add > 0, (e) => e.child(div().text_color(t.done).child(`+${file.add}`)))
-        .when(file.del > 0, (e) => e.child(div().text_color(t.error ?? t.blocked).child(`-${file.del}`))))
+        .when(file.add > 0, (e) => e.child(div().text_color(sides(t).in).child(`+${file.add}`)))
+        .when(file.del > 0, (e) => e.child(div().text_color(sides(t).out).child(`-${file.del}`))))
       .child(svg(`mods/workspace-chrome/chevron-${this.isOpen(file.path) ? "down" : "right"}.svg`).size(16).flex_none().text_color(t.dim))
       .when(Boolean(on), (e) => e.child(div().absolute().left(3).right(3).top(3).bottom(3).rounded(12).border_2().border_color(t.ring)));
   }

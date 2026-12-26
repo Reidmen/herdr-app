@@ -69,7 +69,7 @@ export default class MachineNotice extends View {
           .when(Boolean(about), (el) => el.child(div().truncate().text_size(14).line_height("20.3px").text_color(t.muted).child(about)))))
       .when(Boolean(action), (el) => el.child(action))
       // In the card's corner, clear of the drawn parts: a notice that covers a terminal can be put away.
-      .when(notice.state !== "connected", (el) => el.child(div().id(`mn-hide-${notice.name}`).absolute().right(4).top(-8).size(20).rounded(10)
+      .when(notice.state !== "connected", (el) => el.child(div().id(`mn-hide-${notice.name}`).absolute().right(2).top(-10).size(20).rounded(10)
         .flex().items_center().justify_center().cursor_pointer().role("button")
         .accessibility_label("Hide this notice").tooltip("Hide this notice").active((s) => s.opacity(0.7))
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())

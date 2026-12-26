@@ -323,3 +323,9 @@ test("only the first files open by themselves, the rest when asked", async () =>
   await settled();
   expect(h.view.diffs.has(files[24])).toBe(true);
 });
+
+test("a theme without the diff's grounds shows what came in green and what went in red, whatever its done color", async () => {
+  const h = await panel({}, { "/repo-a/a.txt": [{ text: "one\n" }] }, false, 50, { ...drawing, theme: () => ({ done: "#0000ff", ansi2: "#00aa00", ansi1: "#aa0000" }) });
+  const added = all(h.view.render(h.cx)).find((n) => n.tag === "list").kids[2];
+  expect([said(added, "bg"), said(added.kids[0], "bg")]).toEqual([["#00aa0029"], ["#00aa00"]]);
+});

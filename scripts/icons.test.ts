@@ -616,7 +616,7 @@ test("the picker's chips are outlines, never a state glyph", () => {
 test("Changes draws the diff in its title, a file and a chevron on every file, the branch on Commit", () => {
   const offered = { panels: ["changes"] };
   const Changes = load("defaults/mods/changes/main.js", {
-    theme: () => ({}), settings: () => ({ font_size: 14 }), window: () => ({}), props: () => ({}), spaces: () => [], panes: () => [], focused: () => null,
+    theme: () => ({ added: "a", removed: "r" }), settings: () => ({ font_size: 14 }), window: () => ({}), props: () => ({}), spaces: () => [], panes: () => [], focused: () => null,
     shared: () => offered.panels, layoutOptions: () => ({}), Input: { new: () => el("input") }, Scrollbar: { vertical: () => el("scrollbar") },
     v_virtual_list: (_id: string, count: number, _sizes: number[], _key: unknown, draw: any) => el("list").children(draw({ start: 0, end: count })),
     pill: (_t: unknown, id: string, name: string) => el("pill", id, name), segmented: (_t: unknown, _id: string, views: string[][]) => el("segments", ...views.map((view) => view[2])),
