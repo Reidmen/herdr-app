@@ -141,6 +141,13 @@
       ]
     },
     {
+      "name": "Tabler Icons (filled state glyphs in shipped mods)",
+      "source": "https://github.com/tabler/tabler-icons",
+      "files": [
+        "defaults/icons/LICENSE-Tabler.txt"
+      ]
+    },
+    {
       "name": "LobeHub icons",
       "source": "https://github.com/lobehub/lobe-icons",
       "files": [
