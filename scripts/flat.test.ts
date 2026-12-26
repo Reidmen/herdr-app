@@ -121,6 +121,12 @@ test("a space's row says its most urgent state, its machine, branch and one coun
   expect(texts(rows[2])).toEqual(["tide", "2 Working", "This computer", "main"]);
 });
 
+test("a long machine name gives way to the branch, never the branch to it", () => {
+  const [, lumen] = shelf({ spaces: true }, SPACES);
+  const holding = (word: string) => all(lumen).find(n => n.kids.includes(word));
+  expect([Boolean(call(holding("main"), "flex_none")), call(holding("This computer"), "min_w")]).toEqual([true, [0]]);
+});
+
 test("spaces without an agent fold under Empty spaces, the one on screen never", () => {
   expect(texts(shelf({ spaces: true }, SPACES).at(-1))).toEqual(["Empty spaces", "1"]);
   const open = shelf({ spaces: true, empty: true }, SPACES);
