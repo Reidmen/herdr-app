@@ -103,7 +103,7 @@ mock.module("gpui-base", () => ({
   ScrollHandle: { new: () => ({ release() {} }) }, InputState: { new: makeElement }, Input: { new: makeElement },
 }));
 mock.module("herdr", () => ({
-  agents: () => listedAgents, keys: () => boundKeys,
+  agents: () => listedAgents, keys: () => boundKeys, spaces: () => [], terminals: () => [],
   theme: () => ({ background: "#17191d", foreground: "#eeeeef", border: "#ffffff18", blocked: "#f0705f" }), themes: () => [], fonts: () => [], settings: () => ({ zoom: 1 }),
   telemetry: () => ({}), playSound: () => {}, props: () => ({ overlay: "settings" }),
   closeOverlay: (id: string) => overlayChanges.push(["close", id]),
@@ -734,11 +734,10 @@ test("a machine's page offers the fix for a refused key, and remove only where i
 test("a machine that is away says when it was last seen", () => {
   const view = new Settings();
   const noon = new Date(2026, 0, 5, 9, 12).getTime();
-  view.machinesSeen = {};
-  expect(view.seenAt("laptop", false, noon)).toBeNull();
-  expect(view.seenAt("laptop", true, noon)).toBe("seen now");
-  expect(view.seenAt("laptop", false, noon + 3600000)).toBe("seen 09:12");
-  expect(view.seenAt("laptop", false, noon + 86400000)).toBe("seen 5.1. 09:12");
+  expect(view.seenAt({ since_ms: noon }, true, noon)).toBe("seen now");
+  expect(view.seenAt({ since_ms: noon }, false, noon + 3600000)).toBe("seen 09:12");
+  expect(view.seenAt({ since_ms: noon }, false, noon + 86400000)).toBe("seen 5.1. 09:12");
+  expect(view.seenAt({}, false, noon)).toBeNull();
 });
 
 test("keys are listed by name, with the key that is bound", () => {

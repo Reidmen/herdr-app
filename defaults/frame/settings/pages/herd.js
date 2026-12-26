@@ -24,14 +24,6 @@ function herdAddAction(status) {
   return null;
 }
 
-function savedSeen() {
-  try {
-    const seen = JSON.parse(localStorage.getItem("machines.seen") ?? "{}");
-    if (seen && typeof seen === "object") return seen;
-  } catch {}
-  return {};
-}
-
 export const herdEnabled = () => Boolean(shared("herd.enabled"));
 
 export const herdPage = {
@@ -212,19 +204,11 @@ export const herdPage = {
       .child(div().text_size(12).text_color(health.color).when(Boolean(health.key), el => el.font_semibold()).child(health.word));
   },
 
-  // When a machine was last seen connected, kept across restarts of Settings.
-  seenAt(name, connected, now = Date.now()) {
-    const seen = this.machinesSeen ??= savedSeen();
-    if (connected) {
-      // Minutes are all that is shown: no need to write on every look.
-      if (now - (seen[name] ?? 0) > 60000) {
-        seen[name] = now;
-        try { localStorage.setItem("machines.seen", JSON.stringify(seen)); } catch {}
-      }
-      return "seen now";
-    }
-    if (!seen[name]) return null;
-    const d = new Date(seen[name]), two = (n) => String(n).padStart(2, "0");
+  // "seen now" while it answers, else when the link broke (hc's since_ms).
+  seenAt(m, connected, now = Date.now()) {
+    if (connected) return "seen now";
+    if (!m.since_ms) return null;
+    const d = new Date(m.since_ms), two = (n) => String(n).padStart(2, "0");
     const day = new Date(now).toDateString() === d.toDateString() ? "" : `${d.getDate()}.${d.getMonth() + 1}. `;
     return `seen ${day}${two(d.getHours())}:${two(d.getMinutes())}`;
   },
@@ -264,7 +248,7 @@ export const herdPage = {
     const health = this.machineHealth(t, m.state);
     const members = herdEnabled() ? this.herd?.members ?? [] : [];
     const shadowed = m.shadows_network && members.some(member => member.name === m.shadows_network);
-    const about = ["SSH", this.agentCount(m.name), this.seenAt(m.name, !health.key),
+    const about = ["SSH", this.agentCount(m.name), this.seenAt(m, !health.key),
       m.keeps_running_after_logout === false ? "agents stop at logout" : null,
       shadowed ? "also in your herd" : null].filter(Boolean).join(", ");
     const move = this.herdSwitch(t, m, members);
@@ -294,8 +278,8 @@ export const herdPage = {
     const shadowed = m.shadows_network && members.some(member => member.name === m.shadows_network);
     const health = this.machineHealth(t, m.state);
     const rows = [
-      this.row(t, "State", [this.seenAt(m.name, !health.key), this.agentCount(m.name)].filter(Boolean).join(", ") || null, this.healthMark(t, health)),
-      this.row(t, "Address", null, div().text_size(12).font_family(MONO).text_color(t.muted).child(m.target ?? "")),
+      this.row(t, "State", [this.seenAt(m, !health.key), this.agentCount(m.name)].filter(Boolean).join(", ") || null, this.healthMark(t, health)),
+      this.row(t, "Address", health.key && m.why ? m.why : null, div().text_size(12).font_family(MONO).text_color(t.muted).child(m.target ?? "")),
       this.row(t, "herdr-core", m.version ? null : "The version is not known.",
         h_flex().gap(8).items_center()
           .when(Boolean(m.version), el => el.child(div().text_size(12).font_family(MONO).text_color(t.muted).child(`hc ${m.version}`)))

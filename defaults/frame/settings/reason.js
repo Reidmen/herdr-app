@@ -151,6 +151,14 @@ export function badgeCount(agents, terminals, look) {
     && calls(family(look, [a.address, ...descendants(found, a.address)]).state)).length;
 }
 
+// What a tab says for the terminals in it: its most urgent state that is news.
+export function tabState(look, terminals, addresses) {
+  const found = families(terminals);
+  const states = addresses.map(a => family(look, [a, ...descendants(found, a)]).state);
+  return states.filter(s => s && s !== "seen" && s !== "idle")
+    .reduce((top, s) => (placeOf(s) < placeOf(top) ? s : top), null);
+}
+
 // The glyph of a request, by the verb it starts with. Another first word gets
 // none: nothing is guessed about what is asked.
 export function requestIcon(text) {
