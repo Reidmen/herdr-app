@@ -163,6 +163,7 @@ test("a wildcard Include is listed under a home with a space", async () => {
   expect(await hostsUnder("herdr ssh ")).toEqual([["work", "10.0.0.1"], ["lab", null], ["direct", null]]);
 });
 
+const buttonSource = await readFile(new URL("../defaults/mods/machine-add/button.js", import.meta.url), "utf8");
 const herdSource = await readFile(new URL("../defaults/mods/machine-add/herd.js", import.meta.url), "utf8");
 
 function herdSetup(respond: (args: string[], options: { on?: string }) => unknown, status = { joined: true, admin: true }) {
@@ -211,6 +212,9 @@ function herdSetup(respond: (args: string[], options: { on?: string }) => unknow
       return { code: (data as any)?.error ? 1 : 0, stdout: JSON.stringify(data) };
     },
   };
+  // The real pill, drawn with the same fake elements.
+  const pillSource = buttonSource.replace(/^import .*;\n/gm, "").replace("export function pill", "function pill");
+  Object.assign(values, { pill: new Function("svg", "h_flex", "Button", `${pillSource}\nreturn pill;`)(element, element, { new: (id: string) => element().id(id) }) });
   const HerdAdd = new Function(...Object.keys(values), herdSource.replace(/^import .*;\n/gm, "").replace("export class HerdAdd", "return class HerdAdd"))(...Object.values(values));
   const MachineAdd = new Function("View", "props", "closeOverlay", "run", source.replace(/^import .*;\n/gm, "").replace("export default class MachineAdd", "return class MachineAdd"))(
     values.View, () => ({ overlay: "add" }), (id: string) => closed.push(id),

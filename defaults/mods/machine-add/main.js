@@ -3,6 +3,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextView } from "gpui-base";
 import { hc, exec, home, readTextFile, shared, theme, props, closeOverlay, run } from "herdr";
 import { HerdAdd } from "./herd.js";
+import { pill } from "./button.js";
 
 const I = (name) => `mods/workspace-chrome/${name}.svg`;
 const shellArg = (target) => /^[a-z0-9_@%+=:,./-]+$/i.test(target) ? target : "'" + target.replace(/'/g, "'\\''") + "'";
@@ -230,10 +231,13 @@ export default class MachineAdd extends View {
       .child(div().text_size(12.5).text_color(t.muted).child(`Run this on ${m.name} once:`))
       .child(h_flex().gap(8).items_center()
         .child(div().flex_1().min_w(0).text_size(12).text_color(t.foreground).child(command))
-        .child(div().id(`ma-logout-copy-${m.name}`).px(10).py(4).rounded(6).bg(t.control).text_color(t.foreground)
-          .text_size(12).cursor_pointer().hover(s => s.bg(t.controlHover))
-          .on_click((_e, cx) => { cx.write_to_clipboard(command); this.copiedCommand = command; cx.notify(); })
-          .child(this.copiedCommand === command ? "Copied" : "Copy")));
+        .child(this.copyPill(t, `ma-logout-copy-${m.name}`, command)));
+  }
+
+  copyPill(t, id, command) {
+    const copied = this.copiedCommand === command;
+    return pill(t, id, copied ? "check" : "copy", copied ? "Copied" : "Copy",
+      (_e, cx) => { cx.write_to_clipboard(command); this.copiedCommand = command; cx.notify(); }, { small: true });
   }
 
   macCard(t, target) {
@@ -260,27 +264,11 @@ export default class MachineAdd extends View {
         h_flex()
           .gap(8)
           .items_center()
-          .child(
-            div()
-              .id(`ma-mac-${target}`)
-              .h(28)
-              .px(12)
-              .flex()
-              .items_center()
-              .rounded(7)
-              .bg(t.accent)
-              .text_color(t.accent_foreground)
-              .text_size(12)
-              .font_medium()
-              .cursor_pointer()
-              .hover((s) => s.opacity(0.88))
-              .on_click((_e, cx) => {
-                exec("open", ["x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"], { on: mac.name }).catch(() => null);
-                this.opened[target] = true;
-                cx.notify();
-              })
-              .child(`Open the setting on ${mac.name}`),
-          )
+          .child(pill(t, `ma-mac-${target}`, "external-link", `Open the setting on ${mac.name}`, (_e, cx) => {
+            exec("open", ["x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"], { on: mac.name }).catch(() => null);
+            this.opened[target] = true;
+            cx.notify();
+          }, { kind: "main", small: true }))
           .when(Boolean(this.opened[target]), (el) => el.child(div().text_size(12).text_color(t.dim).child("It's open on the Mac's screen."))),
       );
   }
@@ -339,11 +327,7 @@ export default class MachineAdd extends View {
     const command = `hc machine add ${shellArg(target)}`;
     return v_flex().gap(5)
       .child(div().text_size(12).text_color(t.danger).child(TextView.html(`ma-message-${target}`, `<span>${text}</span>`).selectable(true)))
-      .when(this.pending.has(target), (el) => el.child(h_flex().child(div()
-        .id(`ma-copy-${target}`).px(10).py(4).rounded(6).bg(t.control).text_color(t.foreground)
-        .text_size(12).cursor_pointer().hover(s => s.bg(t.controlHover))
-        .on_click((_e, cx) => { cx.write_to_clipboard(command); this.copiedCommand = command; cx.notify(); })
-        .child(this.copiedCommand === command ? "Copied" : "Copy"))));
+      .when(this.pending.has(target), (el) => el.child(h_flex().child(this.copyPill(t, `ma-copy-${target}`, command))));
   }
 
   row(t, target, label, sub) {
@@ -354,22 +338,7 @@ export default class MachineAdd extends View {
       ? h_flex().gap(5).items_center().text_size(12).text_color(t.ansi2).child(svg(I("circle-check-filled")).size(16)).child("Added")
       : st === "adding"
         ? h_flex().gap(6).items_center().text_size(12).text_color(t.muted).child(svg(I("spinner")).size(16).text_color(t.working).spin(900)).child("Connecting")
-        : div()
-              .id(`ma-add-${target}`)
-              .px(10)
-              .h(26)
-              .flex()
-              .items_center()
-              .rounded(7)
-              .border_1()
-              .border_color(t.input)
-              .bg(t.control)
-              .text_size(12)
-              .font_medium()
-              .cursor_pointer()
-              .hover((s) => s.bg(t.controlHover))
-              .on_click((_e, cx) => this.add(target, cx))
-              .child("Add");
+        : pill(t, `ma-add-${target}`, "plus", "Add", (_e, cx) => this.add(target, cx), { small: true });
     const idle = !done && !st;
     return v_flex()
       .flex_none()
@@ -429,23 +398,7 @@ export default class MachineAdd extends View {
               .text_size(13)
               .text_color(t.foreground),
           )
-          .child(
-            div()
-              .id("ma-add-typed")
-              .h(34)
-              .px(14)
-              .flex()
-              .items_center()
-              .rounded(8)
-              .bg(t.accent)
-              .text_color(t.accent_foreground)
-              .text_size(12.5)
-              .font_medium()
-              .when(!this.typed.trim(), (el) => el.opacity(0.4))
-              .cursor_pointer().hover(s => s.opacity(0.9))
-              .on_click((_e, cx) => this.add(this.typed, cx))
-              .child("Add"),
-          ),
+          .child(pill(t, "ma-add-typed", "plus", "Add", (_e, cx) => this.add(this.typed, cx), { kind: "main", off: !this.typed.trim() })),
       )
       .when(Boolean(this.typed.trim() && this.state[this.typed.trim()]), (el) => el.child(div().pt(6).child(this.message(t, this.typed.trim()))));
   }
@@ -460,12 +413,11 @@ export default class MachineAdd extends View {
       .max_h(620)
       .overflow_y_scroll().p(16).gap(10).bg(t.canvas).text_color(t.foreground)
       .child(h_flex().gap(10).items_center()
-        .when(this.fromSettings, el => el.child(div().id("ma-settings-back").px(8).py(4).rounded(6)
-          .text_size(12.5).text_color(t.dim).cursor_pointer().hover(s => s.bg(t.controlHover).text_color(t.foreground))
-          .on_click((_e, cx) => this.dismiss(cx)).child(this.herdOn ? "‹ Your herd" : "‹ Machines")))
+        .when(this.fromSettings, el => el.child(pill(t, "ma-settings-back", "chevron-left", this.herdOn ? "Your herd" : "Machines",
+          (_e, cx) => this.dismiss(cx), { small: true })))
         .when(this.fromSettings, el => el.child(div().text_size(13).text_color(t.dim).child("/")))
         .child(div().flex_1().min_w(0).truncate().text_size(this.fromSettings ? 16 : 20).font_semibold().child(title))
-        .child(div().id("ma-esc").size(28).min_w(28).rounded(7).flex().items_center().justify_center().text_color(t.dim)
+        .child(div().id("ma-esc").size(32).min_w(32).rounded(16).flex().items_center().justify_center().text_color(t.dim)
           .cursor_pointer().role("button").accessibility_label("Close Add a machine").tooltip("Close Add a machine")
           .hover(s => s.bg(t.controlHover).text_color(t.foreground)).on_click((_e, cx) => this.dismiss(cx))
           .child(svg(I("x")).size(16))))
