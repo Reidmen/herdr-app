@@ -57,7 +57,7 @@ export default class Pane extends View {
       .items_center()
       .justify_center()
       .rounded(16)
-      .text_color(t.dim)
+      .text_color(layoutOptions().style === "flat" ? t.muted : t.dim)
       .cursor_pointer()
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
       .active((s) => s.opacity(0.7))

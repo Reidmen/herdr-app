@@ -358,7 +358,7 @@ test("a pane header has one More button that opens the pane menu", () => {
   for (const mod of ["sheet-pane", "pane", "terminals-pane"]) {
     let opened: any;
     const View = load(`defaults/mods/${mod}/main.js`, {
-      theme: () => ({}), layout: () => ({ terminal_menu: "my-menu" }), openOverlay: (spec: unknown) => (opened = spec),
+      theme: () => ({}), layoutOptions: () => ({}), layout: () => ({ terminal_menu: "my-menu" }), openOverlay: (spec: unknown) => (opened = spec),
       panes: () => [], props: () => ({}), run: () => {}, home: () => "", Button: {}, pill: () => null, note: () => null, tick: () => {}, watch: () => null,
     }, mod === "terminals-pane" ? "TerminalsPane" : "Pane");
     const more: any = new View().more({}, { pane: "p1", terminal: "t1" }, "Codex");

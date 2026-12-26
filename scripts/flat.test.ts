@@ -205,6 +205,8 @@ test("a header's mark is the text's colour in flat, and only greyer when another
     const nodes = all(new Pane().render());
     const at = nodes.findIndex(n => call(n, "text_color") && icons(n)[0] === "codex" && n.tag === "svg");
     const box = nodes.find(n => call(n, "opacity") && icons(n)[0] === "codex");
+    // More beside it is an icon like any other: the second grey.
+    if (style === "flat") expect(call(nodes.find(n => call(n, "id")?.[0] === "ph-more-p"), "text_color")![0]).toBe("fg-2");
     return [call(nodes[at], "text_color")![0], call(box, "opacity")![0]];
   };
   expect(mark("flat", true)).toEqual(["fg", 1]);
