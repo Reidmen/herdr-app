@@ -719,7 +719,8 @@ test("a machine's page offers the fix for a refused key, and remove only where i
     control(page, "st-m-login-copy-vps")!.click!(null, {});
     expect(copied).toEqual(["hc machine login vps"]);
     control(page, "st-m-login-vps")!.click!(null, {});
-    expect(commands).toEqual(["terminal.open"]);
+    // Not in the space on screen: that one may be on the machine that refuses.
+    expect(commands).toEqual(["space.new"]);
     expect(control(page, "st-m-rm-vps")?.click).toBeDefined();
     expect(control(page, "st-m-update-vps")).toBeUndefined();
 

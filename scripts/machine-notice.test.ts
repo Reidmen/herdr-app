@@ -71,19 +71,31 @@ const texts = (n: any): string[] => (typeof n === "string" ? [n] : n?.kids?.flat
 
 // The block itself, over what the layout's bar keeps in "machines.listed".
 function block() {
-  const store: Record<string, any> = {}, asked: string[][] = [];
+  const store: Record<string, any> = {}, asked: string[][] = [], ran: [string, unknown][] = [], pills: Record<string, () => void> = {};
   const world = { slots: up as any[] };
   const names = {
     View: class {}, div: () => el("div"), h_flex: () => el("h_flex"), v_flex: () => el("v_flex"), svg: (p: string) => el("svg", p),
     theme: () => ({}), checking: () => false, window: () => ({ visible: true }), machines: () => world.slots, shared: (k: string) => store[k],
-    setShared: () => { throw new Error("the notice only reads"); }, run() {}, hc: async (args: string[]) => { asked.push(args); return { code: 0 }; },
-    pill: (_t: unknown, _id: string, _icon: string, label: string) => el("pill").child(label),
+    setShared: () => { throw new Error("the notice only reads"); }, run: (name: string, args: unknown) => ran.push([name, args]), hc: async (args: string[]) => { asked.push(args); return { code: 0 }; },
+    pill: (_t: unknown, _id: string, _icon: string, label: string, press: () => void) => { pills[label] = press; return el("pill").child(label); },
   };
   const View = new Function(...Object.keys(names), `${["reason.js", "notices.js", "main.js"].map((f) => strip(read(`machine-notice/${f}`)).replace(/^default /m, "")).join("\n")}\nreturn MachineNotice;`)(...Object.values(names));
   const view = new View();
   view.init({}, { timer: { every() {} }, spawn() {}, notify() {} });
-  return { view, store, world, asked };
+  return { view, store, world, asked, ran, pills };
 }
+
+test("Log in runs on this computer, whatever space is open or with none", () => {
+  const { view, store, world, ran, pills } = block();
+  world.slots = gone;
+  store["machines.listed"] = machine("needs_login");
+  view.render();
+  view.seen.laptop.at -= N.SETTLE;
+  view.render();
+  pills["Log in"]();
+  // A space of its own on machine "": the space on screen can be on the machine that refuses.
+  expect(ran).toEqual([["space.new", { machine: "", name: "Log in to laptop", argv: ["hc", "machine", "login", "laptop"] }]]);
+});
 
 test("with nothing to say the block draws nothing at all: no box, no padding", () => {
   const { view, store } = block();

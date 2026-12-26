@@ -40,7 +40,8 @@ export default class MachineNotice extends View {
     if (state === "connected") return null;
     if (state === "refused") {
       return pill(t, `mn-login-${name}`, "key-round", "Log in", () => {
-        run("terminal.open", { argv: ["hc", "machine", "login", name], name: `Log in to ${name}` });
+        // On this computer (machine ""): the machine that refuses can't run it.
+        run("space.new", { machine: "", name: `Log in to ${name}`, argv: ["hc", "machine", "login", name] });
       }, { kind: "main", passive: true });
     }
     const busy = Boolean(this.retrying[name]);

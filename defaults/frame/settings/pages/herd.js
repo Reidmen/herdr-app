@@ -294,7 +294,8 @@ export const herdPage = {
         .child(h_flex().gap(8).flex_wrap()
           .child(this.button(t, `st-m-login-${m.name}`, "Log in", () => {
             this.closeWindow();
-            run("terminal.open", { argv: ["hc", "machine", "login", m.name], name: `Log in to ${m.name}` });
+            // On this computer (machine ""): the machine that refuses can't run it.
+            run("space.new", { machine: "", name: `Log in to ${m.name}`, argv: ["hc", "machine", "login", m.name] });
           }, "primary", "key-round"))
           .child(this.button(t, `st-m-login-copy-${m.name}`, this.copied === command ? "Copied" : "Copy command", (_e, cx) => {
             this.copyHerdText(command, cx);
