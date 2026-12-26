@@ -764,6 +764,27 @@ pub(crate) fn checking() -> bool {
     CHECKING.with(|c| c.get())
 }
 
+/// HERDR: `materialize` for a view inside a frame with round corners. GPUI
+/// clips to rectangles, so a root that paints its own background is given the
+/// frame's corner, unless it chose one.
+pub(crate) fn materialize_framed(
+    runtime: &Rc<ShellRuntime>,
+    snapshot: &RenderSnapshot,
+    corner: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    ROOT_CORNER.with(|c| c.set(Some(corner)));
+    let element = materialize(runtime, snapshot, window, cx);
+    ROOT_CORNER.with(|c| c.set(None));
+    element
+}
+
+thread_local! {
+    /// Taken by the first node materialized: the root.
+    static ROOT_CORNER: std::cell::Cell<Option<Pixels>> = const { std::cell::Cell::new(None) };
+}
+
 /// Materializes one described subtree from an arena that is not a snapshot's.
 ///
 /// The public entry above takes a [`RenderSnapshot`] because that is what a
@@ -812,6 +833,7 @@ fn materialize_node(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    let root_corner = ROOT_CORNER.with(|c| c.take());
     let Some(node) = arena.node(id) else {
         return div().into_any_element();
     };
@@ -821,6 +843,12 @@ fn materialize_node(
 
     let (mut refinement, mut behavior, mut states, motions, slot_specs) = resolve_ops(arena, node);
     let motion_identity = motion_element_id(id, behavior.key.clone(), &component);
+    if let Some(corner) = root_corner
+        && refinement.background.is_some()
+        && refinement.corner_radii.top_left.is_none()
+    {
+        refinement = refinement.rounded(corner);
+    }
     track_pointer(&component, &motion_identity, &motions, &mut refinement, &mut behavior, &mut states, window, cx);
     apply_motion(motion_identity, &motions, &mut refinement, &mut behavior, window, cx);
     let scene_animation = match component {

@@ -28,7 +28,7 @@ use gpui::{AnyElement, Context, EntityId, IntoElement, ParentElement as _, Rende
 
 use crate::{
     engine::{ShellRuntime, ViewObject},
-    materialize::materialize,
+    materialize::{materialize, materialize_framed},
     policy::Policy,
     runtime::{error_banner, error_overlay},
     snapshot::RenderSnapshot,
@@ -60,6 +60,8 @@ pub struct ScriptView {
     /// Set when the script-visible handle has been released. GPUI may retain
     /// the entity for an older frame, but it must never rebuild after release.
     retired: bool,
+    /// HERDR: the inner corner of the frame this view fills (see [`materialize_framed`]).
+    corner: gpui::Pixels,
     /// The tokens and appearance the current snapshot resolved against.
     theme: Option<crate::theme_tokens::ThemeSnapshotKey>,
     /// The failure of the most recent build, if it failed.
@@ -123,6 +125,7 @@ impl ScriptView {
             previous: None,
             dirty: true,
             retired: false,
+            corner: gpui::px(0.0),
             policy,
             theme: None,
             error: None,
@@ -302,8 +305,18 @@ impl Render for ScriptView {
 }
 
 impl ScriptView {
+    pub(crate) fn set_corner(&mut self, corner: gpui::Pixels, cx: &mut Context<Self>) {
+        if self.corner != corner {
+            self.corner = corner;
+            cx.notify();
+        }
+    }
+
     fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match (self.error.as_deref(), self.current.as_ref()) {
+            (None, Some(snapshot)) if self.corner > gpui::px(0.0) => {
+                materialize_framed(&self.runtime, snapshot, self.corner, window, cx)
+            }
             (None, Some(snapshot)) => materialize(&self.runtime, snapshot, window, cx),
             // A build that failed left the last good snapshot in place, so the
             // interface is still there to show. Reporting over it beats

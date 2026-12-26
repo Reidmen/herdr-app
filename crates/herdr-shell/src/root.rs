@@ -252,6 +252,14 @@ impl ShellRoot {
         }
     }
 
+    /// HERDR: the inner corner of the round frame the host draws around this
+    /// view: a view whose root paints a background keeps inside it.
+    pub fn set_corner(&self, corner: gpui::Pixels, cx: &mut Context<Self>) {
+        if let Ok(view) = self.content.clone().downcast::<ScriptView>() {
+            view.update(cx, |view, cx| view.set_corner(corner, cx));
+        }
+    }
+
     pub(crate) fn with_application(
         view: gpui::Entity<ScriptView>,
         root: PathBuf,

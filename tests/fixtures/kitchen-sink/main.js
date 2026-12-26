@@ -123,6 +123,7 @@ import {
   systemNotify,
   withdrawSystemNotification,
   nextSystemNotificationClick,
+  paneNote,
   placement,
   theme as herdrTheme,
   themes,
@@ -498,6 +499,8 @@ export default class KitchenSink extends View {
       await sendFeedback(preview.body, []);
       await nextCommand();
       await nextSystemNotificationClick();
+      await paneNote("t1", { since: 1, icon: "icon.svg", spin: true, action: { icon: "icon.svg", label: "Again" } });
+      await paneNote("t1", null);
       await localStorage.flush();
       this.events.push("async-done");
       acx.notify(this.childEntity);
@@ -853,6 +856,8 @@ export default class KitchenSink extends View {
           .h(32)
           .gap(4)
           .child(svg("icon.svg").size(16).spin(1200))
+          .child(svg("icon.svg").size(16).scale(0.6).rotate(90).transition("scale", { duration: 180, easing: "ease-out-strong" }).transition("rotate", 180))
+          .child(div().id("ringed").size(8).tab_index(0).focus_ring("#7ea2f8", -3).bg("#202020").hover((s) => s.bg("#404040")).transition("background", 100))
           .child(image("pixel.png").size(16).loop("opacity", { from: 0.5, to: 1, period: 1000 }))
           .child(div().frames(["-", "\\", "|", "/"], 100))
           .child(window.paint_path(fillPath, grad).size(24))

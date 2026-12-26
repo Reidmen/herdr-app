@@ -312,7 +312,9 @@ mod tests {
         cx.simulate_click(little.center(), Modifiers::default());
         assert_eq!(clicks.get(), 2);
         // The big one holds the keyboard since its click; the passive one never took it.
-        cx.simulate_keystrokes("enter");
+        let keystroke = gpui::Keystroke::parse("enter").unwrap();
+        cx.simulate_event(gpui::KeyDownEvent { keystroke: keystroke.clone(), is_held: false, prefer_character_input: false });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
         assert_eq!(clicks.get(), 3);
     }
 

@@ -396,6 +396,16 @@ enum OverlayKind {
 }
 
 impl OverlayKind {
+    /// The frame around it.
+    fn over(self) -> ui::Over {
+        match self {
+            OverlayKind::Popup => ui::Over::Menu,
+            OverlayKind::Dialog => ui::Over::Dialog,
+            OverlayKind::Toast => ui::Over::Toast,
+            OverlayKind::Window | OverlayKind::Page => ui::Over::Window,
+        }
+    }
+
     /// Dialogs, popups and pages hold the keyboard while open (Esc closes them).
     fn modal_keys(self) -> bool {
         matches!(self, OverlayKind::Dialog | OverlayKind::Popup | OverlayKind::Page)
@@ -2615,6 +2625,13 @@ impl AppWindow {
             v.link_handlers = self.link_handlers.clone();
             v.right_click_to_program = to_program;
         });
+    }
+
+    /// Keeps the mod in `slot` inside the round frame around it.
+    fn fit_corner(&self, slot: &str, corner: Pixels, cx: &mut Context<Self>) {
+        if let Some(root) = self.copies.get(slot).and_then(|copy| copy.root.as_ref()) {
+            root.update(cx, |root, cx| root.set_corner(corner, cx));
+        }
     }
 
     /// Shows a terminal's note, or that it is gone, wherever the terminal is on screen.
@@ -5889,7 +5906,11 @@ impl AppWindow {
             let sized = |v: f32| v > 0.0 || o.kind != OverlayKind::Window;
             let content = match &o.layout {
                 Some(l) => self.render_node(l, &HashSet::new(), None, corners::Scope::Disabled, rendered_dividers, cx),
-                None => self.render_slot(&o.slot, cx),
+                None => {
+                    let corner = if o.bare { px(0.0) } else { settings::z(o.radius.unwrap_or(o.kind.over().corner())) - px(1.0) };
+                    self.fit_corner(&o.slot, corner, cx);
+                    self.render_slot(&o.slot, cx)
+                }
             };
             let fit_toast = o.kind == OverlayKind::Toast && o.fit;
             let body = div()
@@ -5900,13 +5921,7 @@ impl AppWindow {
                 .when(sized(o.size.width), |d| d.w(w))
                 .when(sized(o.size.height), |d| if o.fit { d.max_h(h) } else { d.h(h) })
                 .when(!o.bare, |d| {
-                    let over = match o.kind {
-                        OverlayKind::Popup => ui::Over::Menu,
-                        OverlayKind::Dialog => ui::Over::Dialog,
-                        OverlayKind::Toast => ui::Over::Toast,
-                        OverlayKind::Window | OverlayKind::Page => ui::Over::Window,
-                    };
-                    ui::frame(d, over, None, o.radius, o.dim)
+                    ui::frame(d, o.kind.over(), None, o.radius, o.dim)
                 })
                 .overflow_hidden()
                 .when(o.kind == OverlayKind::Toast && !fit_toast, |d| d.flex_none())

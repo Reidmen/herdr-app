@@ -135,6 +135,7 @@ impl AppWindow {
                 div().w(settings::z(560.0)).h(settings::z(320.0)).rounded(settings::z(10.0)).overflow_hidden().child(super::shown_terminal(&t.view, cx)).into_any_element()
             }
             (_, Some(Copy { root: Some(root), inst, .. }), _) => {
+                self.fit_corner(&slot, settings::z(ui::Over::Float.corner() - FRAME_PAD), cx);
                 div().key_context(super::key_context("Mod", "mod", &inst.name)).child(root.clone()).into_any_element()
             }
             (_, Some(Copy { error: Some(e), inst, .. }), _) => div()
@@ -414,8 +415,8 @@ mod tests {
     fn home_respects_edges_and_thirds() {
         let owner = Bounds::new(point(px(0.0), px(0.0)), size(px(1000.0), px(600.0)));
         let s = size(px(40.0), px(200.0));
-        assert_eq!(home(owner, s, (Edge::Left, Align::Center)), point(px(12.0), px(200.0)));
-        assert_eq!(home(owner, s, (Edge::Right, Align::End)), point(px(948.0), px(388.0)));
-        assert_eq!(home(owner, s, (Edge::Top, Align::Start)), point(px(12.0), px(12.0)));
+        assert_eq!(home(owner, s, (Edge::Left, Align::Center)), point(px(16.0), px(200.0)));
+        assert_eq!(home(owner, s, (Edge::Right, Align::End)), point(px(944.0), px(384.0)));
+        assert_eq!(home(owner, s, (Edge::Top, Align::Start)), point(px(16.0), px(16.0)));
     }
 }

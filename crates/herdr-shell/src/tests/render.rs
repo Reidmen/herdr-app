@@ -5234,7 +5234,7 @@ export default class BadMotion extends View {
     assert!(
         error
             .to_string()
-            .contains("opacity, width, height, left or top"),
+            .contains("opacity, width, height, left, top, background, scale or rotate"),
         "the error must name the supported native motion properties: {error}"
     );
 }
@@ -11434,6 +11434,43 @@ fn drawn(name: &str, source: &str, cx: &mut TestAppContext) -> VisualTestContext
     context
 }
 
+/// GPUI clips to rectangles, so a root that paints a background inside a round
+/// frame takes its corner; one with a corner of its own keeps it, and so does
+/// everything under the root.
+#[gpui::test]
+fn a_framed_view_keeps_its_own_background_inside_the_corners(cx: &mut TestAppContext) {
+    let corners = |root: &str, cx: &mut TestAppContext| {
+        let source = format!(
+            r##"
+import {{ View, div }} from "gpui-kit";
+export default class Framed extends View {{
+  render() {{ return div().size(200){root}.child(div().size(50).bg("#222222")); }}
+}}
+"##
+        );
+        cx.update(|cx| crate::init(cx));
+        let runtime = ShellRuntime::new_isolated().expect("runtime");
+        cx.update(|cx| runtime.set_global(cx));
+        let view_type = runtime.load_source("framed.js", &source).expect("load");
+        let window = cx.add_window(move |window, cx| {
+            let view = runtime.instantiate_view(&view_type, window, cx).expect("instantiate");
+            view.update(cx, |view, cx| view.set_corner(px(23.), cx));
+            RootedScriptView(view)
+        });
+        let mut context = VisualTestContext::from_window(*window.deref(), cx);
+        context.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let scale = window.scale_factor();
+            // The window's own ground first; a quad may be painted in pieces.
+            let mut corners: Vec<_> = window.painted_quads().iter().skip(1).map(|quad| quad.corner_radii.top_left.0 / scale).collect();
+            corners.dedup();
+            corners
+        })
+    };
+    assert_eq!(corners(r##".bg("#111111")"##, cx), [23., 0.]);
+    assert_eq!(corners(r##".bg("#111111").rounded(5)"##, cx), [5., 0.]);
+}
+
 /// The outline is for the keyboard: 2 px, its distance outside the edge (or
 /// inside), round the element's own corners, and none after a click.
 #[gpui::test]
@@ -11459,7 +11496,7 @@ export default class Rings extends View {
         context.update(|window, cx| {
             window.draw(cx).clear(cx);
             let scale = window.scale_factor();
-            window
+            let mut rings: Vec<_> = window
                 .painted_quads()
                 .into_iter()
                 .filter(|quad| quad.border_color == gpui::rgb(0x7ea2f8).into())
@@ -11474,16 +11511,21 @@ export default class Rings extends View {
                         number(quad.border_widths.top),
                     ]
                 })
-                .collect::<Vec<_>>()
+                .collect();
+            // An outline is painted in pieces around what it leaves clear.
+            rings.dedup();
+            rings
         })
     };
     assert!(ring(&mut context).is_empty(), "nothing has the keyboard yet");
     context.simulate_click(point(px(60.), px(36.)), Modifiers::default());
     assert!(ring(&mut context).is_empty(), "a click is not the keyboard");
+    // A key makes the keyboard what was used last; the view is moved through by hand here.
     context.simulate_keystrokes("tab");
+    context.update(|window, cx| window.focus_next(cx));
     // 3 inside a row's edge, so the outline's own edge is 1 inside.
     assert_eq!(ring(&mut context), [[21., 101., 198., 56., 11., 2.]]);
-    context.simulate_keystrokes("shift-tab");
+    context.update(|window, cx| window.focus_prev(cx));
     // 2 outside the pill, then 2 wide; the corner grows with it.
     assert_eq!(ring(&mut context), [[16., 16., 108., 40., 20., 2.]]);
 }

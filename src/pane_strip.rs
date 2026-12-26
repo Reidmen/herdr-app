@@ -22,7 +22,7 @@ struct Measures {
 }
 
 const CARD: Measures = Measures { height: 32.0, pad: [0.0, 0.0], right: 12.0, gap: 6.0, text: 12.0, glyph: 14.0 };
-const FLAT: Measures = Measures { height: 40.0, pad: [8.0, 14.0], right: 16.0, gap: 4.0, text: 13.0, glyph: 16.0 };
+const FLAT: Measures = Measures { height: 39.0, pad: [8.0, 13.0], right: 16.0, gap: 4.0, text: 13.0, glyph: 16.0 };
 
 fn measures() -> Measures {
     if ui::flat() { FLAT } else { CARD }
@@ -191,10 +191,10 @@ pub fn bar() -> gpui::Div {
 mod tests {
     use super::*;
 
-    /// The guide's line (`.fx2-type`): 13 in 40, a key cap of 21, state glyphs 16. Card keeps its own.
+    /// The guide's line (`.fx2-type`): 13 in 39.5 with the pane's line under it, a key cap of 21, state glyphs 16. Card keeps its own.
     #[test]
     fn the_flat_line_has_the_guides_measures_and_a_refused_key_asks() {
-        assert_eq!(FLAT, Measures { height: 40.0, pad: [8.0, 14.0], right: 16.0, gap: 4.0, text: 13.0, glyph: 16.0 });
+        assert_eq!(FLAT, Measures { height: 39.0, pad: [8.0, 13.0], right: 16.0, gap: 4.0, text: 13.0, glyph: 16.0 });
         assert_eq!((CARD.height, CARD.text, CARD.glyph), (32.0, 12.0, 14.0));
         assert!(AwayState::KeyRefused.icon().ends_with("/key-filled.svg"));
         assert_eq!((AwayState::KeyRefused.tint(), AwayState::Offline.tint()), ("blocked", "muted"));

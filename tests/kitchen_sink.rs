@@ -373,6 +373,7 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("pickFiles", Value::Null),
         ("feedbackPickImages", json!([])),
         ("sendFeedback", Value::Null),
+        ("paneNote", json!("gone")),
         ("nextCommand", json!("focus")),
         ("nextSystemNotificationClick", json!({ "tag": "ks" })),
     ];
