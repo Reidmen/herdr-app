@@ -9007,6 +9007,17 @@ export default class extends View {
         }));
     }
 
+    /// Herdr's question is the only one: a layout's own "are you sure?" before
+    /// it would ask twice, and passing `confirmed` would name nothing.
+    #[test]
+    fn herdr_98_leaves_the_close_question_to_herdr() {
+        for source in [include_str!("../defaults/mods/win98/taskbar.js"), include_str!("../defaults/mods/win98/desktop.js"), include_str!("../defaults/mods/win98/window.js")] {
+            for gone in ["confirmed", "closeTabAsk", "closeSpaceAsk"] {
+                assert!(!source.contains(gone), "{gone}");
+            }
+        }
+    }
+
     #[test]
     fn close_keys_dismiss_the_top_dialog_without_closing_the_tab() {
         in_own_process("close_keys_dismiss_dialog");

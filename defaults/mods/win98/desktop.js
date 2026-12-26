@@ -8,7 +8,6 @@ import { div } from "gpui-kit";
 import { v_flex } from "gpui-base";
 import { spaces, run } from "herdr";
 import { C, unit, root, icon, openMenu, openDialog, perform, sfx } from "./kit.js";
-import { closeSpaceAsk } from "./taskbar.js";
 
 export default class Desktop {
   init() {
@@ -87,7 +86,7 @@ export default class Desktop {
             { label: "New &Tab...", act: { dialog: { kind: "prompt", title: "New Tab", text: `Type a name for the new tab in '${s.name}':`, icon: "dos", command: { name: "tab.new", args: { space: s.id } } } } },
             { sep: true },
             { label: "Re&name", act: { dialog: { kind: "prompt", title: "Rename", text: "Type a new name for this space:", icon: "folder", value: s.name, command: { name: "space.rename", args: { id: s.id } } } } },
-            { label: "&Delete", act: { dialog: { kind: "confirm", ...closeSpaceAsk(s) } } },
+            { label: "&Delete", act: { run: ["space.close", { id: s.id }] } },
             { sep: true },
             {
               label: "P&roperties",

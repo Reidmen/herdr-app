@@ -140,10 +140,12 @@ export default class Taskbar {
         if (s) openDialog("prompt", { title: "Rename", text: "Type a new name for this space:", icon: "folder", value: s.name, command: { name: "space.rename", args: { id: s.id } } });
         return;
       case "close_tab":
-        if (tab) openDialog("confirm", closeTabAsk(s, tab));
+        // Herdr asks, once, when the tab has an agent to name.
+        if (tab) run("tab.close", { id: tab.id });
         return;
       case "close_space":
-        if (s) openDialog("confirm", closeSpaceAsk(s));
+        // Herdr always asks before a space goes, and names its agents.
+        if (s) run("space.close", { id: s.id });
         return;
       case "taskman":
         return openDialog("taskman", {});
@@ -514,28 +516,4 @@ export default class Taskbar {
           .child(this.tray(u)),
       );
   }
-}
-
-export function closeTabAsk(s, tab) {
-  return {
-    title: "Close Tab",
-    icon: "warning",
-    text: `Are you sure you want to close '${tab.name}'?\nIts programs will be ended.`,
-    buttons: [
-      { label: "&Yes", default: true, act: { run: ["tab.close", { id: tab.id }] } },
-      { label: "&No" },
-    ],
-  };
-}
-
-export function closeSpaceAsk(s) {
-  return {
-    title: "Confirm Folder Delete",
-    icon: "warning",
-    text: `Are you sure you want to close the space '${s.name}' and all its tabs?\nEvery program in it will be ended.`,
-    buttons: [
-      { label: "&Yes", default: true, act: { run: ["space.close", { id: s.id, confirmed: true }] } },
-      { label: "&No" },
-    ],
-  };
 }
