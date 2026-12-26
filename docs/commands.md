@@ -290,7 +290,7 @@ Swap a pane (default: the focused one) with its neighbor in a direction, or with
 
 ## `terminal.peek`
 
-Peek at a running terminal over the tab, with keep-as-tab and close controls.
+Peek at a running terminal: its last lines in a card at the lower right, with Show (go to its pane, or give it a tab) and close.
 
 | Argument | Required |
 |---|---|

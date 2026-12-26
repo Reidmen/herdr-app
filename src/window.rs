@@ -37,6 +37,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 const HEADER_HEIGHT: f32 = 30.0;
 const HANDLE: f32 = 6.0;
+/// The card that shows a helper without a pane: its width, height and header.
+const PEEK: (f32, f32, f32) = (380.0, 111.0, 36.0);
 
 // The three native buttons plus their trailing breathing room (also used by the tabs mod).
 const TRAFFIC_LIGHT_WIDTH: f32 = 64.0;
@@ -445,6 +447,8 @@ struct Overlay {
     bare: bool,
     /// Another corner than its kind's, px at zoom 1.
     radius: Option<f32>,
+    /// `at: "corner"`: a window that opens at the lower right, where notices do.
+    corner: bool,
     /// The window behind it is dimmed: a dialog's always, unless it says otherwise.
     dim: bool,
     /// A window: where its top left is (None: centered) and its name (`key`).
@@ -2249,7 +2253,7 @@ impl AppWindow {
     /// How a terminal shows (`program` for mods): its agent, else what it runs.
     fn program(&self, addr: &str) -> Value {
         let rec = self.live.get(addr).and_then(Value::as_object);
-        program_of(rec.and_then(|r| r.get("report")).unwrap_or(&Value::Null), rec.and_then(running_argv))
+        program_of(rec.and_then(|r| r.get("report")).unwrap_or(&Value::Null), rec.and_then(|r| r.get("records")), rec.and_then(running_argv))
     }
 
     fn publish_layout_options(&self) -> bool {
@@ -2707,7 +2711,7 @@ impl AppWindow {
                 word = "blocked".into();
             }
             obj.insert("status".into(), word);
-            obj.insert("program".into(), program_of(&report, running_argv(obj)));
+            obj.insert("program".into(), program_of(&report, obj.get("records"), running_argv(obj)));
             obj.insert("report".into(), report);
             // As the panes show it: a spinning title would change every listing.
             if let Some(title) = obj.get("title").and_then(Value::as_str).map(|t| crate::terminal::shown_title(t).into_owned()) {
@@ -4850,6 +4854,7 @@ impl AppWindow {
             focus,
             layout,
             top,
+            corner: kind == OverlayKind::Window && spec.get("at").and_then(Value::as_str) == Some("corner"),
             fit,
             modal: spec.get("modal").and_then(Value::as_bool).unwrap_or(false),
             bare: spec.get("frame").and_then(Value::as_str) == Some("none"),
@@ -4885,18 +4890,28 @@ impl AppWindow {
 
     fn peek_terminal(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.close_overlay("terminal-peek", window, cx);
+        let (width, height, header) = PEEK;
         self.open_overlay("terminal-peek".into(), json!({
-            "kind": "dialog",
-            "width": 0.8,
-            "height": 0.8,
+            "kind": "window",
+            "at": "corner",
+            "radius": 16,
+            "width": width,
+            "height": height,
             "layout": {
                 "type": "column",
                 "children": [
-                    { "type": "block", "size": { "px": 34 }, "content": { "mod": "peek", "props": { "terminal": address } } },
-                    { "type": "block", "content": { "terminal": address } }
+                    { "type": "block", "size": { "px": header }, "content": { "mod": "peek", "props": { "terminal": address } } },
+                    { "type": "block", "id": "screen", "content": { "terminal": address } }
                 ]
             }
         }), window, cx);
+        // The card shows the last lines of a full screen: a program given one of
+        // three rows would draw itself again for them, and stay that way.
+        let viewport = window.viewport_size();
+        if let Some(term) = self.terms.get("ovterminal-peek/screen") {
+            let screen = size(viewport.width * 0.8, viewport.height * 0.8);
+            term.view.update(cx, |view, cx| view.show_glimpse(screen, settings::z(height - header - 2.0), cx));
+        }
     }
 
     /// Which copies are on screen, for `<mod>.<command>` (`mods::send_command`).
@@ -5992,7 +6007,8 @@ impl AppWindow {
             // Up to 1: a share of the window (terminals in overlays want room, not px).
             let span = |v: f32, full: Pixels| if v <= 1.0 { full * v } else { settings::z(v) };
             let (w, h) = (span(o.size.width, viewport.width), span(o.size.height, viewport.height));
-            let sized = |v: f32| v > 0.0 || o.kind != OverlayKind::Window;
+            // 0: as wide or tall as its content, for a window and a menu.
+            let sized = |v: f32| v > 0.0 || !matches!(o.kind, OverlayKind::Window | OverlayKind::Popup);
             let content = match &o.layout {
                 Some(l) => self.render_node(l, &HashSet::new(), None, corners::Scope::Disabled, rendered_dividers, cx),
                 None => {
@@ -6012,7 +6028,7 @@ impl AppWindow {
                 .when(sized(o.size.width), |d| d.w(w))
                 .when(sized(o.size.height), |d| if o.fit { d.max_h(h) } else { d.h(h) })
                 .when(!o.bare, |d| {
-                    ui::frame(d, o.kind.over(), None, o.radius, o.dim)
+                    ui::frame(d, o.kind.over(), o.corner.then_some("float_border"), o.radius, o.dim)
                 })
                 .overflow_hidden()
                 .when(o.kind == OverlayKind::Toast && !fit_toast, |d| d.flex_none())
@@ -6101,6 +6117,9 @@ impl AppWindow {
         // One stack for all that is told in this corner: a layout's own notice
         // (which machine is away) lies under it, and none covers another.
         let bottom = inset + self.floats_in_corner(viewport, inset, gap).max(self.corner_lift);
+        // A peek still in its corner stays readable: notices lie over it, not on it.
+        let peek = self.overlays.iter().find(|o| o.corner && o.place.is_none());
+        let bottom = bottom + peek.map_or(px(0.0), |o| settings::z(o.size.height) + gap);
         windows.push(
             div().absolute().right(inset).bottom(bottom)
                 .max_h((viewport.height - inset - bottom).max(px(0.0)))
@@ -6775,8 +6794,10 @@ fn adoptable(record: &Value, space: &str, tab: Option<&str>, machine: Option<&st
         && labeled_tab == tab.map(|t| crate::mirror::local(t, machine))
 }
 
-fn program_of(report: &Value, argv: Option<&Value>) -> Value {
-    let app = report.get("app").and_then(Value::as_str);
+fn program_of(report: &Value, records: Option<&Value>, argv: Option<&Value>) -> Value {
+    // Before an agent reports itself, its startup question says which one it is.
+    let app = report.get("app").and_then(Value::as_str)
+        .or_else(|| records.and_then(Value::as_object)?.values().find_map(|r| r.pointer("/status/app").or_else(|| r.get("app"))?.as_str()));
     let argv: Vec<String> = argv.and_then(Value::as_array).into_iter().flatten().filter_map(|a| a.as_str().map(str::to_owned)).collect();
     crate::programs::of(app, &argv)
 }
@@ -7800,6 +7821,54 @@ mod tests {
         assert_eq!(crate::mods::shared("frame.welcomed"), Some(json!("not_shown")));
         view.update_in(cx, |this, window, cx| this.run("app.welcome", json!({}), window, cx));
         view.update(cx, |this, _| assert_eq!(this.overlays.len(), 1));
+    }
+
+    #[test]
+    fn a_menu_is_as_wide_as_its_rows_and_a_peek_lies_in_the_corner_under_the_notices() {
+        in_own_process("menu_and_peek");
+    }
+
+    #[gpui::test]
+    fn menu_and_peek(cx: &mut gpui::TestAppContext) {
+        use gpui::{VisualTestContext, px};
+        use serde_json::json;
+        if !running_alone("menu_and_peek") { return; }
+        let main = r#"import { View, div } from "gpui-kit"; import { props } from "herdr";
+            export default class Rows extends View { render() { return div().h(40).child(div().w(props().wide ?? 100).h(20)); } }"#;
+        let (view, cx) = open_window(cx, "rows", main, json!({"id":"test","type":"block","content":{"tab":"active"}}));
+        cx.run_until_parked();
+        let open = |cx: &mut VisualTestContext, id: &str, spec: serde_json::Value| {
+            view.update_in(cx, |this, window, cx| this.open_overlay(id.into(), spec, window, cx));
+            for _ in 0..3 { cx.run_until_parked(); cx.update(|window, _| window.refresh()); }
+            cx.run_until_parked();
+        };
+        // Its frame has a line of 1 on each side.
+        for wide in [230.0_f32, 301.0] {
+            open(cx, "menu", json!({"kind":"popup", "mod":"rows", "width":0, "at":{"x":20,"y":20}, "props":{"wide":wide}}));
+            assert_eq!(cx.debug_bounds("overlay-menu").unwrap().size.width, px(wide + 2.0));
+            view.update_in(cx, |this, window, cx| this.close_overlay("menu", window, cx));
+        }
+        view.update_in(cx, |this, window, cx| this.peek_terminal("t1", window, cx));
+        view.update_in(cx, |this, window, cx| this.error_notice("Could not end zsh", "", window, cx));
+        for _ in 0..3 { cx.run_until_parked(); cx.update(|window, _| window.refresh()); }
+        cx.run_until_parked();
+        let viewport = cx.update(|window, _| window.viewport_size());
+        let card = cx.debug_bounds("overlay-terminal-peek").unwrap();
+        assert_eq!((card.size.width, card.size.height), (px(380.0), px(111.0)));
+        assert_eq!((viewport.width - card.right(), viewport.height - card.bottom()), (px(16.0), px(16.0)));
+        let notice = view.update(cx, |this, _| this.overlays.iter().find(|o| o.id != "terminal-peek").unwrap().id.clone());
+        let notice = cx.debug_bounds(Box::leak(format!("overlay-{notice}").into_boxed_str())).unwrap();
+        assert!(!notice.intersects(&card), "{notice:?} lies on {card:?}");
+    }
+
+    #[test]
+    fn a_startup_question_shows_the_agent_that_asks_it() {
+        let asks = serde_json::json!({ "startup": { "state": "blocked", "app": "claude-code" } });
+        // A program named like another agent's command (Cursor's is `agent`) says nothing against it.
+        let argv = serde_json::json!(["agent"]);
+        assert_eq!(super::program_of(&serde_json::Value::Null, Some(&asks), Some(&argv))["key"], "claude");
+        assert_eq!(super::program_of(&serde_json::Value::Null, None, Some(&argv))["key"], "cursor");
+        assert_eq!(super::program_of(&serde_json::json!({ "app": "codex" }), Some(&asks), None)["key"], "codex");
     }
 
     #[test]

@@ -53,11 +53,12 @@ impl AppWindow {
         let dragging = self.pane_drag.as_ref().is_some_and(|d| d.pane == pane);
         if self.pane_grip_hover.as_deref() != Some(pane) && !dragging { return None; }
         let pane = pane.to_owned();
+        // Flat draws nothing over a header: the same spot drags, and the pointer says so.
+        let drawn = !(ui::flat() && header.is_some());
         Some(div().id(SharedString::from(format!("grip-{pane}")))
             .absolute().top(settings::z((row - 18.) / 2.)).left(relative(0.5)).ml(-settings::z(14.))
             .w(settings::z(28.)).h(settings::z(18.)).rounded(settings::z(4.))
-            .bg(c("background").opacity(0.85))
-            .hover(|s| s.bg(c("hover")))
+            .when(drawn, |d| d.bg(c("background").opacity(0.85)).hover(|s| s.bg(c("hover"))))
             .flex().flex_col().items_center().justify_center().gap(settings::z(3.)).occlude()
             .group("pane-grip")
             .cursor(if dragging { CursorStyle::ClosedHand } else { CursorStyle::OpenHand })
@@ -65,7 +66,7 @@ impl AppWindow {
                 this.pane_press(&pane, ev.position, cx);
                 cx.stop_propagation();
             }))
-            .children((0..2).map(|_| div().flex().gap(settings::z(3.)).children((0..3).map(|_| div().size(settings::z(2.)).rounded_full()
+            .children((0..if drawn { 2 } else { 0 }).map(|_| div().flex().gap(settings::z(3.)).children((0..3).map(|_| div().size(settings::z(2.)).rounded_full()
                 .bg(if dragging { c("foreground") } else { c("dim") })
                 .group_hover("pane-grip", |s| s.bg(c("foreground")))))))
             .into_any_element())

@@ -502,11 +502,12 @@ export interface OverlaySpec {
   /** With `key`: the window also reopens on the next start (and when its layout shows again),
    *  until it's closed. Only the window comes back: a mod keeps its own state (`shared`). */
   keep?: boolean;
-  /** px, or up to 1: a share of the window. */
+  /** px, or up to 1: a share of the window. A popup's width 0: as wide as its content. */
   width?: number;
   height?: number;
-  /** Window-relative pixels, such as a TextView selection's `position`. */
-  at?: "pointer" | { x: number; y: number };
+  /** Window-relative pixels, such as a TextView selection's `position`. "corner": a window opens
+   *  at the lower right, where notices do; they stay clear of it. */
+  at?: "pointer" | "corner" | { x: number; y: number };
 }
 
 /** Shows a mod (or a layout) above everything. Returns its id. The mod gets `props().overlay` = that id. */

@@ -172,9 +172,12 @@ the highlighted line shows where it will land.
   mapped; otherwise they stay as the core reported them. They belong to their
   parent's tab without a pane; the default sidebar shows them,
   `terminal.peek` opens one, `terminal.keep` gives one a pane.
-  When the shown space is on another machine, the peek's Keep button uses the
+  The peek is a card at the window's lower right with the last lines of the
+  helper's screen; it stays while you work, takes the keyboard when clicked, and
+  the program behind it keeps a full-size screen. Show goes to its pane, or gives it one as a tab.
+  When the shown space is on another machine, that tab goes to the
   nearest ancestor's space on the terminal's machine, or the first space there
-  if no ancestor has a pane there. Keep is hidden if that machine has no space.
+  if no ancestor has a pane there. Show is hidden if that machine has no space.
   Ctrl-click (Cmd-click on macOS) a live terminal address in terminal text to
   peek at it. Bare addresses refer to the machine of the terminal showing them;
   use `machine/address` for another machine. Names and non-live addresses aren't links.
@@ -928,7 +931,7 @@ The main ones:
   `terminal.kill {terminal}` (ends the sub-agent tree, stopping at children with a
   pane or `herdr.space` label; core still applies parent-lifetime rules),
   `terminal.keep {terminal, place?}`, `terminal.park {terminal}`,
-  `terminal.peek {terminal}` (peek over the tab, with keep-as-tab and close),
+  `terminal.peek {terminal}` (its last lines in a card at the lower right),
   `terminal.show {terminal?, pane?}`, `terminal.search` (screen and scrollback;
   find bar state stays with that terminal), `terminal.select_all {terminal?}` (selects the whole
   screen and scrollback for copying; only the alternate screen in vim and similar apps;
@@ -1606,7 +1609,7 @@ All of it is in `herdr.d.ts`. In short:
   `paneNote(terminal, { text, icon, action: { icon, label } })` leaves a small
   note over the bottom of a terminal's pane and resolves `"pressed"` or
   `"gone"`; it goes when the terminal's state changes.
-  or centered. `key: "name"` remembers its spot (opening that key again
+  (`"corner"`: the lower right) or centered. `key: "name"` remembers its spot (opening that key again
   replaces it); `keep: true` with a key reopens it on the next start. A
   layout switch closes windows; kept ones come back with their layout.
   A window can hold a layout, terminals too: a terminal keeps its presses

@@ -211,6 +211,9 @@ pub struct TerminalView {
     /// That drag began with Shift+click on a selection: it moves the selection's end.
     extending: bool,
     published_selection: Option<vt::SelectionPositions>,
+    /// Shown through a small window (a peek): how large the screen is behind it,
+    /// and how much of its height shows.
+    glimpse: Option<(Size<Pixels>, Pixels)>,
     /// A scroll thumb drag is: the px into the thumb it was grabbed at.
     scrollbar_grab: Option<f32>,
     selection_pointer: Point<Pixels>,
@@ -424,6 +427,7 @@ impl TerminalView {
             selecting: false,
             extending: false,
             published_selection: None,
+            glimpse: None,
             scrollbar_grab: None,
             selection_pointer: Point::default(),
             selection_scroll: None,
@@ -1083,6 +1087,13 @@ impl TerminalView {
             }))
             .children(parts);
         Some(under.into_any_element())
+    }
+
+    /// Shows only the last lines of a screen of `size`, `shown` tall, from its
+    /// left edge: the program keeps a screen it can work with.
+    pub fn show_glimpse(&mut self, size: Size<Pixels>, shown: Pixels, cx: &mut Context<Self>) {
+        self.glimpse = Some((size, shown));
+        cx.notify();
     }
 
     /// How far the screen moves up so a line `need` tall under it covers no
@@ -3500,7 +3511,8 @@ impl Render for TerminalView {
         let address = self.address.clone();
         let (strips, under) = (self.under(cx), self.under_height());
         let note = self.note.as_ref().map(|note| pane_note::render(note, under, cx.listener(|_, _, _, cx| cx.emit(TerminalEvent::NotePressed))));
-        let need = under + crate::settings::z(if note.is_some() { pane_note::ROOM } else { 0.0 });
+        let hidden = self.glimpse.map_or(px(0.0), |(size, shown)| (size.height - shown).max(px(0.0)));
+        let need = under + crate::settings::z(if note.is_some() { pane_note::ROOM } else { 0.0 }) + hidden;
         let shift = if need == px(0.0) { px(0.0) } else { self.covered(need, cell) };
 
         div()
@@ -3511,7 +3523,11 @@ impl Render for TerminalView {
             .relative()
             .overflow_hidden()
             // Below 1, the layout's background shows through (cells a program colors stay solid).
-            .bg(hsla(vt::theme().bg).opacity(crate::settings::get().terminal_opacity))
+            .bg(match self.glimpse {
+                // Part of the card it is shown on.
+                Some(_) => crate::settings::color("popover"),
+                None => hsla(vt::theme().bg).opacity(crate::settings::get().terminal_opacity),
+            })
             .on_action(cx.listener(|this, a: &herdr_shell::action::ShellAction, window, cx| {
                 if this.find_field_focused(window, cx) {
                     let action: Option<Box<dyn gpui::Action>> = match a.id() {
@@ -3609,7 +3625,10 @@ impl Render for TerminalView {
                     this.mouse(GHOSTTY_MOUSE_ACTION_MOTION, None, ev.position, ev.modifiers);
                 }
             }))
-            .child(div().absolute().left_0().top(-shift).size_full().child(
+            .child(div().absolute().left_0().top(-shift).map(|d| match self.glimpse {
+                Some((size, _)) => d.w(size.width).h(size.height),
+                None => d.size_full(),
+            }).child(
                 canvas(
                     move |bounds, window, _cx| {
                         let (cols, rows) = grid_size(bounds.size, cell);
