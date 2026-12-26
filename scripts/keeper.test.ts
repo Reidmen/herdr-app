@@ -17,8 +17,7 @@ function app() {
   const host = {
     checking: () => world.checking, window: () => ({ visible: world.visible }), machines: () => world.slots, agents: () => world.agents, terminals: () => world.terminals,
     shared: (k: string) => store[k] ?? null, setShared: (k: string, v: unknown) => { store[k] = v; writes.push(k); }, setBadge: (text: string | null) => badges.push(text),
-    exec: async (command: string, args: string[]) => { world.named.push([command, ...args].join(" ")); return world.name; },
-    hc: async (args: string[]) => { if (args[0] === "label") { world.labels.push(args); return { code: world.code }; } expect(args).toEqual(["machine", "ls", "--json"]); world.asked++; return { code: world.code, stdout: JSON.stringify({ machines: world.listed }) }; },
+    hc: async (args: string[]) => { if (args[1] === "server") { world.named.push(args.join(" ")); return world.name; } if (args[0] === "label") { world.labels.push(args); return { code: world.code }; } expect(args).toEqual(["machine", "ls", "--json"]); world.asked++; return { code: world.code, stdout: JSON.stringify({ machines: world.listed }) }; },
   };
   const { Keeper, AWAY, WELL } = loadMod("defaults/mods/sheet-tabs/keeper.js", "{ Keeper, AWAY, WELL }", host);
   return { store, writes, badges, world, cx, AWAY, WELL, keeper: () => new Keeper(cx), settle: () => Promise.all(tasks.splice(0)) };
@@ -127,10 +126,10 @@ test("the badge is the rows that need you, set once per change and by each new l
 
 test("this computer's own name is asked once, without its network's part", async () => {
   const { store, writes, world, keeper, settle } = app();
-  world.name = { code: 0, stdout: "studio.local\n" };
+  world.name = { code: 0, stdout: JSON.stringify({ core: { name: "studio.local" } }) };
   keeper();
   await settle();
-  expect([world.named, store["machine.here"]]).toEqual([["uname -n"], "studio"]);
+  expect([world.named, store["machine.here"]]).toEqual([["--json server status"], "studio"]);
   keeper();
   await settle();
   expect(writes.filter((k) => k === "machine.here")).toEqual(["machine.here"]);

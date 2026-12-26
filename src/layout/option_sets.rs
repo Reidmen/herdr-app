@@ -714,7 +714,8 @@ mod tests {
         let Some(crate::layout::Content::Context { pane: Some(pane), .. }) = main.content() else {
             panic!("main shows the tab's panes")
         };
-        assert_eq!(pane.header.as_ref().and_then(|h| h.height), Some(44.0));
+        // The guide's 40, with the pane's own line of 1 over it.
+        assert_eq!(pane.header.as_ref().and_then(|h| h.height).zip(pane.border.as_ref().map(|b| b.width)), Some((39.0, 1.0)));
         assert!(pane.focus.is_some(), "the focused pane keeps its line");
     }
 
