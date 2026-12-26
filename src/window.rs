@@ -3716,8 +3716,18 @@ impl AppWindow {
     }
 
     fn command_error(&mut self, name: &str, error: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let spec = json!({"kind":"toast", "notification":{"title":format!("{name} failed"),"body":error,"level":"error"}});
+        let spec = json!({"kind":"toast", "notification":{"title":failed_words(name),"body":self.why_away(error),"level":"error"}});
         self.open_overlay(mods::new_overlay_id(), spec, window, cx);
+    }
+
+    /// A command's error in the words the rows use, when it is that the space's
+    /// machine can't be reached; the core's own name how it was dialed.
+    fn why_away(&self, error: &str) -> String {
+        let machine = self.model.active_space().and_then(|s| s.machine.as_deref());
+        match machine.and_then(|machine| self.away.get_key_value(machine)) {
+            Some((machine, _)) if error.starts_with("cannot reach") => format!("{machine} is offline."),
+            _ => error.to_owned(),
+        }
     }
 
     /// Runs a command and says what it made or why not. Scripts and agents
@@ -5004,11 +5014,19 @@ impl AppWindow {
         cx.notify();
     }
 
+    /// An alert whose agent can't be reached: what it asked may be old, so it
+    /// waits out of sight, as its row says Offline, and is back with its machine
+    /// if it still asks.
+    fn out_of_reach(&self, overlay: &Overlay) -> bool {
+        let machine = overlay.id.strip_prefix(ALERT).and_then(|addr| addr.split_once('/')).map(|(machine, _)| machine);
+        machine.is_some_and(|machine| self.away.contains_key(machine))
+    }
+
     /// The pill for the notices that have no card: how many, and while no card
     /// says what they are, the state of the newest.
     fn render_toasts_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let toasts = || self.overlays.iter().filter(|o| o.kind == OverlayKind::Toast);
-        let open = self.toasts_open.is_some();
+        let toasts = || self.overlays.iter().filter(|o| o.kind == OverlayKind::Toast && !self.out_of_reach(o));
+        let open = self.toasts_open.is_some() && toasts().next().is_some();
         let folded = toasts().filter(|o| o.toast == Toasted::Folded).count();
         if folded == 0 && !open { return None; }
         let counted = || format!("{folded} {} waiting", if folded == 1 { "alert" } else { "alerts" });
@@ -6101,7 +6119,7 @@ impl AppWindow {
         let gap = settings::z(8.0);
         let more = self.render_toasts_pill(cx);
         for o in self.overlays.iter().filter(|o| o.kind != OverlayKind::Page) {
-            if o.kind == OverlayKind::Toast && self.toasts_open.is_none() && o.toast == Toasted::Folded {
+            if o.kind == OverlayKind::Toast && (self.out_of_reach(o) || (self.toasts_open.is_none() && o.toast == Toasted::Folded)) {
                 continue;
             }
             let id = o.id.clone();
@@ -6816,6 +6834,21 @@ fn ending_name(address: &str, record: &Value, pane_name: Option<&str>) -> String
         (Some(program), Some(name)) => format!("{program} ({name})"),
         (Some(program), None) => program.to_owned(),
         (None, name) => name.unwrap_or(address).to_owned(),
+    }
+}
+
+/// What a person's command that failed didn't do: "Could not close the tab". One
+/// of a mod or of the app keeps its name, which is all that is known of it.
+fn failed_words(command: &str) -> String {
+    let (what, verb) = command.split_once('.').unwrap_or_default();
+    match (what, verb) {
+        ("space" | "tab", "new") | ("terminal", "open") => format!("Could not open a new {what}"),
+        ("terminal", "send_key") => "Could not send the key".into(),
+        ("terminal", "paste" | "paste_image") => "Could not paste".into(),
+        ("terminal", "kill") => "Could not end the terminal".into(),
+        ("terminal", "peek" | "show") => "Could not show the terminal".into(),
+        ("space" | "tab" | "pane" | "terminal", "close" | "rename" | "move" | "select" | "focus" | "split" | "zoom" | "resize" | "swap" | "pin" | "keep") => format!("Could not {verb} the {what}"),
+        _ => format!("{command} failed"),
     }
 }
 
@@ -8152,6 +8185,29 @@ export default class Card extends View {
             this.poll(window, cx);
             assert!(this.overlays.iter().filter(|o| o.id.starts_with("alert:")).all(|o| o.toast == super::Toasted::Folded));
         });
+
+        // Out of reach they are out of sight, card and count; back, the ones that still ask are too.
+        view.update_in(cx, |this, _, cx| {
+            for (i, o) in this.overlays.iter_mut().filter(|o| o.id.starts_with("alert:")).enumerate() {
+                o.id = format!("alert:vps/t{i}");
+            }
+            this.note_away(&[json!({ "name": "vps", "state": "unreachable" })]);
+            // The whole list, so none is only folded.
+            this.toasts_open = Some(std::time::Instant::now() + super::CARD_STAYS);
+            cx.notify();
+        });
+        settle(cx);
+        assert_eq!(alerts(cx), 0, "six wait for their machine");
+        view.update_in(cx, |this, _, cx| {
+            this.note_away(&[json!({ "name": "vps", "state": "connected" })]);
+            for (i, o) in this.overlays.iter_mut().filter(|o| o.id.starts_with("alert:")).enumerate() {
+                o.id = format!("alert:t{i}");
+            }
+            cx.notify();
+        });
+        settle(cx);
+        assert_eq!(alerts(cx), 6, "nobody answered them");
+        view.update_in(cx, |this, _, cx| this.close_toasts(cx));
 
         // Time takes the notice and no alert; the answer takes the alert.
         view.update_in(cx, |this, window, cx| {
@@ -9896,6 +9952,12 @@ export default class extends View {
                 assert!(!source.contains(gone), "{gone}");
             }
         }
+    }
+
+    #[test]
+    fn a_command_that_failed_says_what_it_did_not_do() {
+        let said = ["tab.close", "tab.new", "pane.split", "terminal.send_key", "clock.start"].map(super::failed_words);
+        assert_eq!(said, ["Could not close the tab", "Could not open a new tab", "Could not split the pane", "Could not send the key", "clock.start failed"]);
     }
 
     #[test]
