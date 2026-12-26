@@ -206,3 +206,25 @@ test("picker preserves small pixel touchpad deltas", () => {
     expect(view.scroll).toBe(-delta);
   }
 });
+
+test("the highlight and Enter stay on the agent that was drawn when the list sorts itself again", () => {
+  const view = scene();
+  const down = () => view.render().calls.on_key_down[0]({ key: "down", modifiers: {} }, cx);
+  down(); // Speed up compaction
+  view.render();
+  // "Add retry jitter" now asks too, and moves above it.
+  testTerminals[0] = { ...testTerminals[0], report: { state: "blocked", kind: "permission" } };
+  testAgents[0] = { ...testAgents[0], status: "blocked", since: Date.now() };
+  commands.length = 0;
+  view.input.handlers.submit({}, cx);
+  expect(commands).toEqual([["agent.focus", { terminal: "d" }]]);
+  const tree = view.render();
+  expect(ids(tree).indexOf("pk-t-done")).toBe(2);
+  expect(find(tree, "pk-t-done").calls.bg).toEqual(["hover"]);
+  // Its tab is gone before the list is drawn again: Enter goes nowhere.
+  testSpaces[1].tabs = testSpaces[1].tabs.filter((tab: any) => tab.id !== "t-done");
+  testPanes = testPanes.filter((pane) => pane.tab !== "t-done");
+  commands.length = 0;
+  view.input.handlers.submit({}, cx);
+  expect(commands).toEqual([]);
+});

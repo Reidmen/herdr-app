@@ -258,3 +258,21 @@ test("the palette deduplicates equivalent arguments and shows the binding for th
     { section: "global", keys: "f7", action: '{"args":{"px":250,"id":"left"},"command":"layout.resize"}' },
   ])).toBe("f7");
 });
+
+test("the highlight stays on its command when a mod's own commands arrive above it", () => {
+  const view = new Palette();
+  const cx = { notify() {}, stop_propagation() {} };
+  const command = (id: string) => ({ head: "Tabs", e: { id, name: id, title: id, args: {} } });
+  let rows = [command("a"), command("b"), command("c")];
+  const went: string[] = [];
+  Object.assign(view, { query: "", at: 0, key: null, scroll: 0, input: {}, handle: {}, rows: () => rows, go: (e: any) => went.push(e?.id) });
+  view.render().calls.on_key_down[0]({ key: "down" }, cx);
+  rows = [command("a"), command("mod"), command("b"), command("c")];
+  view.go(view.chosen());
+  const tree = view.render();
+  expect(find(tree, "pl-b")!.calls.on_click).toBeDefined();
+  expect(view.at).toBe(2);
+  rows = [command("a"), command("mod"), command("c")];
+  view.go(view.chosen());
+  expect(went).toEqual(["b", undefined as any]);
+});

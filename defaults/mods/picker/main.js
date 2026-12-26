@@ -15,6 +15,9 @@ import { pill } from "./button.js";
 const icons = "mods/workspace-chrome/";
 const HEIGHTS = { term: 52, helper: 32, empty: 148, new: 32, space: 32 };
 const heightOf = (r) => HEIGHTS[r.kind];
+// A row's own name: the list sorts itself again as agents change, so a place
+// can hold another row a moment later.
+const keyOf = (r) => [r.kind, r.ctx?.id, r.address, r.machine].map((part) => part ?? "").join("/");
 const pickableOf = (rows) => rows.filter((r) => r.kind !== "empty");
 
 export default class Picker extends View {
@@ -24,13 +27,13 @@ export default class Picker extends View {
     this.input = InputState.new({ placeholder: "Go to a tab, space or agent…" });
     this.input.on("change", (_e, cx) => {
       this.filter = this.input.value();
-      this.at = 0;
+      this.to(null);
       cx.notify();
     });
-    this.input.on("submit", (_e, cx) => this.go(pickableOf(this.rows())[this.at], cx));
+    this.input.on("submit", (_e, cx) => this.go(this.chosen(), cx));
     this.input.focus();
     cx.timer.after(600, () => this.input.focus());
-    this.at = 0;
+    this.to(null);
     this.scroll = 0;
     this.machines = [];
     this.handle = cx.focus_handle();
@@ -43,6 +46,18 @@ export default class Picker extends View {
       } catch {}
       cx.notify();
     });
+  }
+
+  // Selects a row; null: the first of what is drawn next.
+  to(row) {
+    this.at = 0;
+    this.key = row ? keyOf(row) : null;
+  }
+
+  // The row Enter goes to: the one that was highlighted, or nothing once it is gone.
+  chosen() {
+    const rows = pickableOf(this.rows());
+    return this.key === null ? rows[0] : rows.find((r) => keyOf(r) === this.key);
   }
 
   close() {
@@ -79,7 +94,7 @@ export default class Picker extends View {
 
   show(chip, cx) {
     this.chip = chip;
-    this.at = 0;
+    this.to(null);
     this.scroll = 0;
     this.input.focus();
     cx.notify();
@@ -130,8 +145,12 @@ export default class Picker extends View {
     this.counting = false;
     const rows = this.rows();
     const pickable = pickableOf(rows);
-    this.at = Math.max(0, Math.min(this.at, pickable.length - 1));
+    // The highlight stays on its row wherever that moved; once it is gone, its place has it.
+    const kept = this.key === null ? -1 : pickable.findIndex((r) => keyOf(r) === this.key);
+    this.at = kept >= 0 ? kept : Math.max(0, Math.min(this.at, pickable.length - 1));
     const sel = pickable[this.at];
+    this.key = sel ? keyOf(sel) : null;
+    const select = (i) => { this.at = i; this.key = pickable[i] ? keyOf(pickable[i]) : null; };
     // One continuous strip: each row at a fixed y. Scrolling moves the strip
     // only as far as it takes to keep the selected row in view, so the arrows
     // can't run the selection off the list.
@@ -207,8 +226,8 @@ export default class Picker extends View {
         const k = e.key;
         const step = pickable.length || 1;
         if (k === "escape") return this.close();
-        if (k === "down") this.at = (this.at + 1) % step;
-        else if (k === "up") this.at = (this.at + step - 1) % step;
+        if (k === "down") select((this.at + 1) % step);
+        else if (k === "up") select((this.at + step - 1) % step);
         else if (k === "d" && e.modifiers.control) {
           if (sel?.kind === "term") {
             this.close();
@@ -239,6 +258,7 @@ export default class Picker extends View {
               // The selection follows the wheel, so the next frame doesn't scroll back to it.
               while (this.at < pickable.length - 1 && tops[rows.indexOf(pickable[this.at])] < this.scroll) this.at++;
               while (this.at > 0 && tops[rows.indexOf(pickable[this.at])] + heightOf(pickable[this.at]) > this.scroll + height) this.at--;
+              select(this.at);
               cx.notify();
             }))
           .children(rows.map((r, i) => (visible(i) ? place(row(r, i), i) : null)).filter(Boolean)),

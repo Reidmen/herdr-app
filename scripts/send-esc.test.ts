@@ -181,7 +181,7 @@ test("Send Esc is in the pane menu only while the agent works, and choosing it s
   const working = menu([codex]);
   const drawn = working.draw("pane", { pane: "p1", terminal: "t1" });
   expect(drawn.labels.slice(-2)).toEqual(["Send Esc", "Close pane, ends Codex"]);
-  drawn.view.choose(drawn.labels.indexOf("Send Esc"), {});
+  arg(drawn.rows[drawn.labels.indexOf("Send Esc")], "on_click")({}, { notify() {} });
   expect([working.sent, working.ran]).toEqual([["t1"], []]);
   for (const status of ["blocked", "idle", "done", "error", null]) {
     expect(menu([{ ...codex, status, report: status && { state: status } }]).draw("pane", { pane: "p1", terminal: "t1" }).labels, String(status)).not.toContain("Send Esc");

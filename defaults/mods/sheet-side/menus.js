@@ -57,12 +57,16 @@ export function icon(name, size) {
   return svg(`mods/workspace-chrome/${name}.svg`).size(size).flex_none();
 }
 
+// An item's own name, never its place: the list is built again as agents,
+// machines and git answer, and a place can hold another item a moment later.
+const keyOf = item => item.key ?? item.label;
+
 const herdEnabled = () => Boolean(shared("herd.enabled"));
 
 export class SidebarMenu {
   constructor(options, cx) {
     this.options = options;
-    this.at = 0;
+    this.at = null; // the highlighted item's key; null until the first draw
     this.colors = false;
     this.focus = cx.focus_handle();
     this.focus.focus();
@@ -103,7 +107,7 @@ export class SidebarMenu {
     }
     return [
       ...[...next].map(([name, space]) => ({
-        label: name ?? "This computer", icon: "monitor", checked: name === active,
+        key: `machine:${name ?? ""}`, label: name ?? "This computer", icon: "monitor", checked: name === active,
         action: () => {
           close();
           if (space) run("space.select", { id: space.id });
@@ -162,7 +166,7 @@ export class SidebarMenu {
       { label: agent.pinned ? "Unpin" : "Pin", icon: agent.pinned ? "pin-off" : "pin",
         action: () => { close(); run("terminal.pin", { terminal: address, pinned: !agent.pinned }); } },
       // The label every Herdr client reads (docs/labels.md).
-      { label: this.unmarked ? "Not marked. Try again" : "Mark read", icon: "mail-open", danger: this.unmarked,
+      { key: "Mark read", label: this.unmarked ? "Not marked. Try again" : "Mark read", icon: "mail-open", danger: this.unmarked,
         action: cx => this.markRead(address, turn, cx) },
       // Only a working row that can be reached, and it sends that one key. The row then says what became of it.
       ...(look()(address).state === "working" ? [{ label: "Send Esc", icon: "square", action: () => { close(); sendEsc(address); } }] : []),
@@ -197,10 +201,22 @@ export class SidebarMenu {
     closeOverlay(props().overlay);
   }
 
-  render(t) {
-    const menu = this.options.menu === "space" ? this.spaceItems()
+  items() {
+    return this.options.menu === "space" ? this.spaceItems()
       : this.options.menu === "agent" ? this.agentItems()
       : this.options.menu === "more" ? this.moreItems() : this.machines();
+  }
+
+  // Runs the item that was drawn; one that is gone does nothing.
+  choose(drawn, cx) {
+    if (drawn) this.items().find(item => keyOf(item) === keyOf(drawn))?.action(cx);
+  }
+
+  render(t) {
+    const menu = this.items();
+    this.at ??= menu.length ? keyOf(menu[0]) : null;
+    // -1: the highlighted item is gone, so nothing is highlighted until a key moves.
+    const at = () => menu.findIndex(item => keyOf(item) === this.at);
     const selected = shared("space.colors")?.[this.options.space] ?? DEFAULT_COLOR;
     return v_flex().id("sheet-side-menu").track_focus(this.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
       .when(Boolean(this.scroll) && menu.length > 9, el => el.h(300).overflow_y_scrollbar().mode("hover").track_scroll(this.scroll))
@@ -208,28 +224,29 @@ export class SidebarMenu {
         if (e.key === "escape") {
           if (this.colors) { this.colors = false; this.colorAt = -1; }
           else closeOverlay(props().overlay);
-        } else if (e.key === "up" || e.key === "down") {
+        } else if ((e.key === "up" || e.key === "down") && menu.length) {
           this.colorAt = -1;
-          this.at = (this.at + (e.key === "down" ? 1 : menu.length - 1)) % menu.length;
-          this.scroll?.scroll_to_item(this.at);
+          const to = e.key === "down" ? (at() + 1) % menu.length : (Math.max(at(), 0) + menu.length - 1) % menu.length;
+          this.at = keyOf(menu[to]);
+          this.scroll?.scroll_to_item(to);
         } else if (this.colors && (e.key === "left" || e.key === "right")) {
           const count = PALETTE.length;
           this.colorAt = this.colorAt < 0 ? (e.key === "right" ? 0 : count - 1)
             : (this.colorAt + (e.key === "right" ? 1 : count - 1)) % count;
         } else if (e.key === "enter") {
           if (this.colors && this.colorAt >= 0) this.chooseColor(PALETTE[this.colorAt][0]);
-          else menu[this.at]?.action(cx);
+          else this.choose(menu[at()], cx);
         } else return;
         cx.stop_propagation();
         cx.notify();
       })
-      .children(menu.flatMap((item, i) => {
+      .children(menu.flatMap(item => {
         const color = item.label === "Color";
-        const row = h_flex().id(`menu-item-${i}`).h(31).px(8).gap(9).rounded(7).items_center().flex_none()
-          .text_color(item.danger ? t.error ?? t.blocked : t.foreground).when(i === this.at, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
+        const row = h_flex().id(`menu-item-${keyOf(item)}`).h(31).px(8).gap(9).rounded(7).items_center().flex_none()
+          .text_color(item.danger ? t.error ?? t.blocked : t.foreground).when(keyOf(item) === this.at, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
           .on_click((_e, cx) => {
-            this.at = i;
-            item.action(cx);
+            this.at = keyOf(item);
+            this.choose(item, cx);
             cx.notify();
           })
           .child(icon(item.icon, 16).text_color(item.danger ? t.error ?? t.blocked : t.muted))

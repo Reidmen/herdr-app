@@ -102,6 +102,12 @@ function items(p, git) {
   }
 }
 
+// An item's own name: what it runs, never its place. The list is built again as
+// agents start and finish, so a place can hold another item a moment later.
+function keyOf([, command, args]) {
+  return [command, args?.direction ?? args?.to ?? args?.action ?? args?.name].filter(Boolean).join(":");
+}
+
 const ends = ([, command, args]) => command.endsWith(".close") || (command === "worktree" && args.action === "remove");
 
 // One drawing per action. A row without an entry here is a bug: add its icon.
@@ -183,7 +189,7 @@ function shortcut(name, args) {
 
 export default class Menu extends View {
   init(_props, cx) {
-    this.at = 0;
+    this.at = null; // the highlighted item's key; null until the first draw
     this.git = null;
     this.handle = cx.focus_handle();
     this.handle.focus();
@@ -197,9 +203,11 @@ export default class Menu extends View {
       });
   }
 
-  choose(i, cx) {
-    const it = items(props(), this.git)[i];
-    if (!it) return;
+  // Runs the item that was drawn. One that is gone does nothing: what took its
+  // place is not what was chosen.
+  choose(drawn, cx) {
+    const it = drawn && items(props(), this.git).find((now) => keyOf(now) === keyOf(drawn));
+    if (!it) return cx.notify();
     closeOverlay(props()?.overlay);
     if (it[1] === "terminal.send_key") sendEsc(it[2].terminal);
     else if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
@@ -209,6 +217,10 @@ export default class Menu extends View {
   render(cx) {
     const t = theme();
     const list = items(props(), this.git);
+    this.at ??= list.length ? keyOf(list[0]) : null;
+    // -1: the highlighted item is gone, so nothing is highlighted until a key moves.
+    const at = () => list.findIndex((it) => keyOf(it) === this.at);
+    const move = (to) => { this.at = list.length ? keyOf(list[to]) : null; };
     return v_flex()
       .id("menu")
       .track_focus(this.handle)
@@ -218,9 +230,9 @@ export default class Menu extends View {
       .bg(t.popover)
       .text_size(12.8)
       .on_key_down((e, cx) => {
-        if (e.key === "down") this.at = (this.at + 1) % list.length;
-        else if (e.key === "up") this.at = (this.at + list.length - 1) % list.length;
-        else if (e.key === "enter") this.choose(this.at, cx);
+        if (e.key === "down") move((at() + 1) % list.length);
+        else if (e.key === "up") move((Math.max(at(), 0) + list.length - 1) % list.length);
+        else if (e.key === "enter") this.choose(list[at()], cx);
         else if (e.key === "escape") closeOverlay(props().overlay);
         else return;
         cx.notify();
@@ -231,7 +243,7 @@ export default class Menu extends View {
             // Send Esc and Close stand apart from the rest; with both, one line over the pair.
             .when(i > 0 && (it[1] === "terminal.send_key" || (it[1].endsWith(".close") && list[i - 1][1] !== "terminal.send_key") || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
             .child(h_flex()
-            .id(`mi-${i}`)
+            .id(`mi-${keyOf(it)}`)
             .h(31)
             .px(8)
             .gap(9)
@@ -240,9 +252,9 @@ export default class Menu extends View {
             .justify_between()
             // Red for what ends something.
             .text_color(ends(it) ? t.error ?? t.blocked : t.foreground)
-            .when(i === this.at, (el) => el.bg(t.selected))
+            .when(keyOf(it) === this.at, (el) => el.bg(t.selected))
             .hover((s) => s.bg(t.hover))
-            .on_click((_e, cx) => this.choose(i, cx))
+            .on_click((_e, cx) => this.choose(it, cx))
             .child(svg(menuIcon(it[1], it[2])).size(16).flex_none().text_color(ends(it) ? t.error ?? t.blocked : t.muted))
             .child(div().flex_1().min_w(0).truncate().child(it[0]))
             .child(div().text_size(11).text_color(t.dim).child(shortcut(it[1], it[2])))),

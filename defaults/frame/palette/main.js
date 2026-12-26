@@ -308,11 +308,14 @@ export default class Palette extends View {
   init(_props, cx) {
     this.query = "";
     this.input = InputState.new({ placeholder: "Type a command…" });
-    this.input.on("change", (_e, cx) => { this.query = this.input.value(); this.at = 0; cx.notify(); });
-    this.input.on("submit", () => this.go(this.rows()[this.at]?.e));
+    this.input.on("change", (_e, cx) => { this.query = this.input.value(); this.at = 0; this.key = null; cx.notify(); });
+    this.input.on("submit", () => this.go(this.chosen()));
     this.input.focus();
     cx.timer.after(600, () => this.input.focus());
     this.at = 0;
+    // The highlighted command's id (null: the first drawn next): commands that
+    // mods add arrive later and move the rest.
+    this.key = null;
     // How far the list is scrolled, px.
     this.scroll = 0;
     this.recent = JSON.parse(localStorage.getItem("recent") ?? "[]");
@@ -324,6 +327,11 @@ export default class Palette extends View {
       this.mods = mods;
       cx.notify();
     });
+  }
+
+  chosen() {
+    const rows = this.rows();
+    return (this.key === null ? rows[0] : rows.find((r) => r.e.id === this.key))?.e;
   }
 
   close() {
@@ -389,7 +397,10 @@ export default class Palette extends View {
     const t = theme();
     const rows = this.rows();
     const bound = keys();
-    this.at = Math.min(this.at, Math.max(0, rows.length - 1));
+    const kept = this.key === null ? -1 : rows.findIndex((r) => r.e.id === this.key);
+    this.at = kept >= 0 ? kept : Math.min(this.at, Math.max(0, rows.length - 1));
+    this.key = rows[this.at]?.e.id ?? null;
+    const select = (i) => { this.at = i; this.key = rows[i]?.e.id ?? null; };
     // One continuous strip: each row (and the group title before it) at a
     // fixed y. Scrolling moves the strip in pixels, only as far as it takes to
     // keep the selected row (and its group's title, if it opens one) in view.
@@ -429,7 +440,7 @@ export default class Palette extends View {
       const k = keyOf(r.e, bound);
       list.push(
         place(h_flex(), row, row + ROW_H)
-          .id(`pl-${i}`)
+          .id(`pl-${r.e.id}`)
           .mx(6)
           .px(10)
           .gap(10)
@@ -458,10 +469,10 @@ export default class Palette extends View {
         const k = e.key;
         if (k === "escape") return this.close();
         // Stops at the ends: wrapping jumps out of sight.
-        if (k === "down") this.at = Math.min(this.at + 1, rows.length - 1);
-        else if (k === "up") this.at = Math.max(this.at - 1, 0);
-        else if (k === "pagedown") this.at = Math.min(this.at + SHOWN, rows.length - 1);
-        else if (k === "pageup") this.at = Math.max(this.at - SHOWN, 0);
+        if (k === "down") select(Math.min(this.at + 1, rows.length - 1));
+        else if (k === "up") select(Math.max(this.at - 1, 0));
+        else if (k === "pagedown") select(Math.min(this.at + SHOWN, rows.length - 1));
+        else if (k === "pageup") select(Math.max(this.at - SHOWN, 0));
         else return;
         cx.stop_propagation();
         cx.notify();
@@ -495,6 +506,7 @@ export default class Palette extends View {
                 // A row that opens a group is shown with its title, so the title counts.
                 while (this.at < rows.length - 1 && (tops[this.at].head ? tops[this.at].title : tops[this.at].row) < this.scroll) this.at++;
                 while (this.at > 0 && tops[this.at].row + ROW_H > this.scroll + LIST_H) this.at--;
+                select(this.at);
                 cx.notify();
               })
               .children(fixed ? list : [v_flex().children(list)])

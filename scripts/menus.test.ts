@@ -1,0 +1,156 @@
+// A menu's list is built again while it is open: agents finish, git answers,
+// machines connect. Its highlight and its rows belong to the items that were
+// drawn, so nothing else runs in their place.
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+const read = (path: string) => readFileSync(join(import.meta.dir, "..", path), "utf8")
+  .replace(/^import [\s\S]*?;\n/gm, "").replace(/^export default /gm, "").replace(/^export /gm, "");
+function load(paths: string[], names: Record<string, unknown>, result: string): any {
+  return new Function(...Object.keys(names), `${paths.map(read).join("\n")}\nreturn ${result};`)(...Object.values(names));
+}
+function el(): any {
+  const node: any = { calls: {}, kids: [] };
+  const proxy: any = new Proxy(node, {
+    get(target, key: string) {
+      if (key in target) return target[key];
+      return (...a: any[]) => {
+        if (key === "when") { if (a[0]) a[1](proxy); }
+        else if (key === "map") a[0](proxy);
+        else if (key === "child") target.kids.push(a[0]);
+        else if (key === "children") target.kids.push(...a[0]);
+        else target.calls[key] = a;
+        return proxy;
+      };
+    },
+  });
+  return proxy;
+}
+const all = (n: any): any[] => (n && typeof n === "object" ? [n, ...(n.kids ?? []).flatMap(all)] : [n]);
+const words = (n: any) => all(n).filter((x) => typeof x === "string");
+const row = (tree: any, word: string) => all(tree).findLast((n) => n?.calls?.on_click && words(n).includes(word));
+const cx = { notify() {}, stop_propagation() {}, spawn() {}, focus_handle: () => ({ focus() {} }), timer: { after() {}, every() {} } };
+const SELECTED = "selected";
+const highlighted = (tree: any) => all(tree).filter((n) => n?.calls?.on_click && n.calls.bg?.[0] === SELECTED).map((n) => words(n)[0]);
+const press = (tree: any, key: string) => all(tree).find((n) => n?.calls?.on_key_down).calls.on_key_down[0]({ key, modifiers: {} }, cx);
+const theme = () => ({ selected: SELECTED });
+const gpui = { View: class {}, div: el, svg: el, image: el, h_flex: el, v_flex: el, ScrollHandle: { new: () => ({ scroll_to_item() {} }) } };
+
+const codex = { address: "t1", state: "live", status: "working", turn: 1, report: { state: "working" }, program: { name: "Codex" }, labels: {} };
+
+function paneMenu() {
+  const did: any[] = [];
+  let terminals: any[] = [codex];
+  const Menu = load(["defaults/mods/menu/reason.js", "defaults/mods/menu/main.js"], {
+    ...gpui, theme, keys: () => [], window: () => ({}), spaces: () => [], exec: async () => ({ code: 1 }),
+    props: () => ({ tab: "pane", overlay: "o", target: { pane: "p1", terminal: "t1" } }),
+    terminals: () => terminals, panes: () => [{ pane: "p1", tab: "c1", terminal: "t1" }], agents: () => [], machines: () => [], shared: () => null,
+    sendEsc: (t: string) => did.push(["esc", t]), closeOverlay: (o: string) => did.push(["shut", o]), openOverlay() {}, run: (n: string) => did.push([n]),
+  }, "Menu");
+  const menu = new Menu();
+  menu.init({}, cx);
+  return { menu, did, finish: () => { terminals = [{ ...codex, status: "idle", report: { state: "idle" } }]; } };
+}
+
+test("Enter on Send Esc never closes the pane when the agent finishes first", () => {
+  // Before the menu is drawn again, and after.
+  for (const redrawn of [false, true]) {
+    const { menu, did, finish } = paneMenu();
+    let tree = menu.render(cx);
+    expect(highlighted(tree)).toEqual(["Rename"]);
+    press(tree, "up"); press(menu.render(cx), "up");
+    tree = menu.render(cx);
+    expect(highlighted(tree)).toEqual(["Send Esc"]);
+    finish();
+    if (redrawn) {
+      tree = menu.render(cx);
+      expect(highlighted(tree)).toEqual([]);
+    }
+    press(tree, "enter");
+    expect(did, String(redrawn)).toEqual([]);
+  }
+  // Still working: it is sent, once.
+  const { menu, did } = paneMenu();
+  press(menu.render(cx), "up"); press(menu.render(cx), "up"); press(menu.render(cx), "enter");
+  expect(did).toEqual([["shut", "o"], ["esc", "t1"]]);
+});
+
+test("a click runs the row it was drawn on, and rows keep their own ids", () => {
+  const { menu, did, finish } = paneMenu();
+  const before = menu.render(cx), esc = row(before, "Send Esc");
+  finish();
+  // A press on one row and a release on what took its place is not a click there.
+  expect(row(menu.render(cx), "Close pane").calls.id[0]).not.toBe(esc.calls.id[0]);
+  esc.calls.on_click[0]({}, cx);
+  expect(did).toEqual([]);
+  row(menu.render(cx), "Close pane").calls.on_click[0]({}, cx);
+  expect(did).toEqual([["shut", "o"], ["pane.close"]]);
+});
+
+function sidebarMenu(options: any) {
+  const did: any[] = [];
+  let terminals: any[] = [codex];
+  const names = {
+    ...gpui, theme, keys: () => [], window: () => ({}), props: () => ({ overlay: "o" }), shared: () => null, setShared() {}, machines: () => [],
+    terminals: () => terminals, spaces: () => [{ id: "s1", tabs: [] }], panes: () => [], exec() {}, hc: async () => ({ code: 0 }),
+    agents: () => [{ address: "t1", status: terminals[0].status }], closeOverlay() {}, openOverlay: (o: any) => did.push([o.mod, o.props.action]),
+    run: (n: string) => did.push([n]), sendEsc: (t: string) => did.push(["esc", t]), place: () => null, coreMachines: async () => [],
+    look: () => () => ({ state: terminals[0].status }), PALETTE: [], DEFAULT_COLOR: "", markFill() {}, sidebarMode: () => "", toggleSidebar() {},
+  };
+  const Menu = load(["defaults/mods/sheet-side/menus.js"], names, "SidebarMenu");
+  return { menu: new Menu(options, cx), did, finish: () => { terminals = [{ ...codex, status: "idle" }]; } };
+}
+
+test("an agent row's Send Esc sends nothing once the agent has finished", () => {
+  const { menu, did, finish } = sidebarMenu({ menu: "agent", agent: "t1" });
+  press(menu.render(theme()), "up");
+  const tree = menu.render(theme());
+  expect(highlighted(tree)).toEqual(["Send Esc"]);
+  finish();
+  press(tree, "enter");
+  row(tree, "Send Esc").calls.on_click[0]({}, cx);
+  expect(did).toEqual([]);
+  expect(highlighted(menu.render(theme()))).toEqual([]);
+});
+
+test("the highlight stays on Close when git adds the worktree rows above it", () => {
+  const { menu, did } = sidebarMenu({ menu: "space", space: "s1" });
+  press(menu.render(theme()), "up");
+  expect(highlighted(menu.render(theme()))).toEqual(["Close"]);
+  menu.git = "linked";
+  const tree = menu.render(theme());
+  expect(highlighted(tree)).toEqual(["Close"]);
+  press(tree, "enter");
+  expect(did).toEqual([["space.close"]]);
+});
+
+test("the hidden tabs list goes to the tab that was highlighted", () => {
+  const picked: any[] = [];
+  let tabs = [{ id: "c1", name: "one" }, { id: "c2", name: "two" }, { id: "c3", name: "three" }];
+  const Tabs = load(["defaults/mods/sheet-tabs/reason.js", "defaults/mods/sheet-tabs/main.js"], {
+    ...gpui, theme, props: () => ({ hidden: ["c1", "c2", "c3"] }), panes: () => [], spaces: () => [{ active: true, tabs }],
+    closeOverlay() {}, run: (n: string, a: any) => picked.push([n, a.id]), layoutOptions: () => ({}), agents: () => [], terminals: () => [], machines: () => [], shared: () => null,
+  }, "Tabs");
+  const view = new Tabs();
+  view.init({}, cx);
+  view.states = () => () => null;
+  press(view.renderMenu(theme()), "down");
+  tabs = tabs.slice(1);
+  press(view.renderMenu(theme()), "enter");
+  expect(picked).toEqual([["tab.select", "c2"]]);
+});
+
+test("Herdr 98's Close Program ends the program that was selected, or none", () => {
+  const killed: string[] = [];
+  let terminals = ["t1", "t2", "t3"].map((address) => ({ address, state: "live", name: address }));
+  const Dialog = load(["defaults/mods/win98/dialog.js"], { terminals: () => terminals, lookAgents: () => () => ({}), wordOf: () => null, sfx() {}, run: (_n: string, a: any) => killed.push(a.terminal) }, "Dialog");
+  const dialog = Object.assign(Object.create(Dialog.prototype), { kind: "taskman", task: "t2" });
+  terminals = terminals.slice(1);
+  dialog.endTask();
+  expect(killed).toEqual(["t2"]);
+  dialog.task = "t2";
+  terminals = terminals.filter((t) => t.address !== "t2");
+  dialog.endTask();
+  expect(killed).toEqual(["t2"]);
+});

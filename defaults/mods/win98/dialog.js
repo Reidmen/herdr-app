@@ -173,9 +173,10 @@ export default class Dialog {
       else return;
       if (!(m.control && e.key === "a")) this.fresh = false;
     } else if (this.kind === "shutdown" || this.kind === "taskman") {
-      const n = this.kind === "shutdown" ? 4 : this.tasks().length;
-      if (e.key === "down") (this.kind === "shutdown" ? (this.choice = (this.choice + 1) % n) : (this.sel = Math.min(n - 1, this.sel + 1)));
-      else if (e.key === "up") (this.kind === "shutdown" ? (this.choice = (this.choice + n - 1) % n) : (this.sel = Math.max(0, this.sel - 1)));
+      const n = 4, tasks = this.kind === "taskman" ? this.tasks() : [];
+      const step = (d) => { this.task = tasks[Math.max(0, Math.min(tasks.length - 1, this.taskAt(tasks) + d))]?.address ?? null; };
+      if (e.key === "down") (this.kind === "shutdown" ? (this.choice = (this.choice + 1) % n) : step(1));
+      else if (e.key === "up") (this.kind === "shutdown" ? (this.choice = (this.choice + n - 1) % n) : step(-1));
       else return;
     } else return;
     cx.stop_propagation();
@@ -251,12 +252,18 @@ export default class Dialog {
       .map((t) => ({ address: t.address, name: t.program?.name ?? t.name ?? t.address, program: t.program, status: wordOf(look(t.address).state) }));
   }
 
+  // The selection is a terminal, not a place: the list changes as programs come and go.
+  taskAt(tasks) {
+    return tasks.findIndex((t) => t.address === this.task);
+  }
+
+  // Ends the program that was selected; once it is gone, nothing.
   endTask() {
-    const t = this.tasks()[this.sel];
+    const tasks = this.tasks(), at = this.taskAt(tasks), t = tasks[at];
     if (!t) return;
     run("terminal.kill", { terminal: t.address });
     sfx("chord");
-    this.sel = Math.max(0, this.sel - 1);
+    this.task = (tasks[at - 1] ?? tasks[at + 1])?.address ?? null;
   }
 
   // ---- pieces
@@ -495,7 +502,8 @@ export default class Dialog {
 
   renderTaskman(u) {
     const tasks = this.tasks();
-    if (this.sel >= tasks.length) this.sel = Math.max(0, tasks.length - 1);
+    this.task ??= tasks[0]?.address ?? null;
+    const at = this.taskAt(tasks);
     const list = v_flex()
       .id("tasks")
       .h(u(150))
@@ -508,9 +516,9 @@ export default class Dialog {
             .px(u(2))
             .gap(u(4))
             .items_center()
-            .when(i === this.sel, (el) => el.bg(C.select).text_color(C.selectText))
+            .when(i === at, (el) => el.bg(C.select).text_color(C.selectText))
             .on_click((e, cx) => {
-              this.sel = i;
+              this.task = t.address;
               if (e.click_count >= 2) {
                 this.close();
                 run("agent.focus", { terminal: t.address });
@@ -519,7 +527,7 @@ export default class Dialog {
             })
             .child(programIcon(u, t.program, 16))
             .child(div().flex_1().truncate().child(`${t.name}${t.status ? ` (${t.status})` : ""}`))
-            .child(div().text_color(i === this.sel ? C.selectText : C.gray).child(t.address)),
+            .child(div().text_color(i === at ? C.selectText : C.gray).child(t.address)),
         ),
       );
     return v_flex()
@@ -718,7 +726,7 @@ export default class Dialog {
       .children(
         items.map((it, i) =>
           v_flex()
-            .id(`ex-${i}`)
+            .id(`ex-${it.act?.run?.[1]?.id ?? it.label}`)
             .w(u(76))
             .items_center()
             .gap(u(2))

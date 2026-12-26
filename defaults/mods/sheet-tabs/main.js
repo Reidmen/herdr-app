@@ -68,7 +68,7 @@ export default class Tabs extends View {
   init(_props, cx) {
     // Opened as the popup listing tabs scrolled out of view.
     if (props()?.hidden) {
-      this.menu = { ids: props().hidden, at: 0, focus: cx.focus_handle(), scroll: ScrollHandle.new() };
+      this.menu = { ids: props().hidden, at: null, focus: cx.focus_handle(), scroll: ScrollHandle.new() };
       this.menu.focus.focus();
       return;
     }
@@ -250,25 +250,29 @@ export default class Tabs extends View {
     const tabs = (spaces().find(s => s.active)?.tabs ?? []).filter(tab => this.menu.ids.includes(tab.id));
     const pick = tab => { close(); run("tab.select", { id: tab.id }); };
     const stateOfTab = this.states();
+    // The highlight belongs to a tab, not to a place: tabs come and go.
+    this.menu.at ??= tabs[0]?.id ?? null;
+    const at = () => tabs.findIndex(tab => tab.id === this.menu.at);
     return v_flex().id("hidden-tabs").track_focus(this.menu.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
       .when(tabs.length > 9, el => el.h(300).overflow_y_scrollbar().mode("hover").track_scroll(this.menu.scroll))
       .on_key_down((e, cx) => {
         if (e.key === "escape") close();
         else if ((e.key === "up" || e.key === "down") && tabs.length) {
-          this.menu.at = (this.menu.at + (e.key === "down" ? 1 : tabs.length - 1)) % tabs.length;
-          if (tabs.length > 9) this.menu.scroll.scroll_to_item(this.menu.at);
+          const to = e.key === "down" ? (at() + 1) % tabs.length : (Math.max(at(), 0) + tabs.length - 1) % tabs.length;
+          this.menu.at = tabs[to].id;
+          if (tabs.length > 9) this.menu.scroll.scroll_to_item(to);
         }
-        else if (e.key === "enter") { if (tabs[this.menu.at]) pick(tabs[this.menu.at]); }
+        else if (e.key === "enter") { if (at() >= 0) pick(tabs[at()]); }
         else return;
         cx.stop_propagation();
         cx.notify();
       })
-      .children(tabs.map((tab, i) => {
+      .children(tabs.map(tab => {
         const state = stateOfTab(tab.id, allPanes);
         const lead = allPanes.find(p => p.tab === tab.id && p.program?.agent) ?? allPanes.find(p => p.tab === tab.id);
         const program = lead?.program;
         return h_flex().id(`hidden-tab-${tab.id}`).h(31).px(8).gap(9).rounded(7).items_center().flex_none()
-          .text_color(t.foreground).when(i === this.menu.at, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
+          .text_color(t.foreground).when(tab.id === this.menu.at, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
           .on_click(() => pick(tab))
           .child(div().size(16).flex_none().when(Boolean(program?.icon), el => el.child(program.tint ? svg(program.icon).size(16).text_color(t.muted) : image(program.icon).size(16))))
           .child(div().flex_1().min_w(0).truncate().child(label(tab, lead)))
