@@ -13,13 +13,12 @@ export const alertsPage = {
         this.row(
           t,
           "Play sounds",
-          "When an agent needs you, and when one finishes while you're not looking.",
+          "When an agent you aren't looking at needs you or fails. A finished one is quiet.",
           this.toggle(t, "st-sounds", on, (_e, cx) => this.change((p) => (p.sounds = { ...(p.sounds ?? {}), enabled: !on }), cx, "sounds")),
           "sounds",
         ),
         this.row(t, "An agent needs you", file(sounds.blocked), this.button(t, "st-play-blocked", "Play", () => playSound("blocked"), "secondary", "play")),
-        this.row(t, "An agent finished", file(sounds.done), this.button(t, "st-play-done", "Play", () => playSound("done"), "secondary", "play")),
-      ], "Want your own sounds? Ask your agent to set sounds.done and sounds.blocked in settings.json to an MP3."))
+      ], "Want your own sound? Ask your agent to set sounds.blocked in settings.json to an MP3."))
       .child(this.group(t, "Notifications", [
         this.row(
           t,

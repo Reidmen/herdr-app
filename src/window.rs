@@ -2594,7 +2594,12 @@ impl AppWindow {
         for t in list.as_array_mut().into_iter().flatten() {
             let Some(obj) = t.as_object_mut() else { continue };
             let report = obj.remove("status").unwrap_or(Value::Null);
-            let word = crate::hc::status_word(&report).clone();
+            let mut word = crate::hc::status_word(&report).clone();
+            // A startup question is a blocked child record with no root status:
+            // the terminal is asking, as herdr-core already counts it.
+            if word.is_null() && obj.get("records").and_then(Value::as_object).is_some_and(|r| r.values().any(|r| r["state"] == "blocked")) {
+                word = "blocked".into();
+            }
             obj.insert("status".into(), word);
             obj.insert("program".into(), program_of(&report, running_argv(obj)));
             obj.insert("report".into(), report);
@@ -2629,14 +2634,18 @@ impl AppWindow {
         let mut alerts = Vec::new();
         for (addr, rec) in &self.live {
             let word = rec.get("status").and_then(Value::as_str).map(str::to_owned);
-            let app = rec.get("report").and_then(|r| r.get("app")).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
+            let app = model::Request::report(rec).and_then(|r| r["app"].as_str()).filter(|s| !s.is_empty()).map(str::to_owned);
             let looking = visible.contains(addr) && self.window_active;
-            let prev = self.model.agents.get(addr).and_then(|a| a.word.clone());
+            let request = model::Request::of(rec);
+            let prev = self.model.agents.get(addr).and_then(|a| a.request.as_ref());
             let child = rec.get("parent").and_then(Value::as_str).is_some_and(|p| !p.is_empty());
-            if let Some(alert) = self.model.alert_for(addr, child, prev.as_deref(), word.as_deref(), looking) {
-                alerts.push((addr.clone(), alert, looking));
+            if let Some(alert) = self.model.alert_for(addr, child, prev, request.as_ref()) {
+                alerts.push((addr.clone(), alert, request.clone(), looking));
             }
             changed |= self.model.set_word(addr, word, app, looking);
+            if let Some(agent) = self.model.agents.get_mut(addr) {
+                agent.request = request;
+            }
             let turn = rec.get("turn").and_then(Value::as_u64).unwrap_or(0);
             let label = rec.pointer("/labels/herdr.seen").and_then(Value::as_str).and_then(|s| s.parse::<u64>().ok());
             changed |= self.model.set_turn(addr, turn, label.max(self.written_seen.get(addr).copied()));
@@ -2645,9 +2654,18 @@ impl AppWindow {
         changed |= self.share_seen(cx);
         // Changes already made before Herdr started aren't news.
         if self.listed_once {
-            for (addr, alert, looking) in alerts {
-                self.alert(&addr, alert, looking, window, cx);
+            for (addr, alert, request, looking) in alerts {
+                match (alert, request) {
+                    (model::Alert::Raise, Some(request)) => self.alert(&addr, request, looking, window, cx),
+                    _ => self.withdraw_alert(&addr, window, cx),
+                }
             }
+        }
+        // No alert outlives its terminal.
+        let gone: Vec<String> = self.overlays.iter().map(|o| &o.id).chain(self.notification_actions.iter().map(|(id, _)| id))
+            .filter_map(|id| id.strip_prefix(ALERT)).filter(|addr| !self.live.contains_key(*addr)).map(str::to_owned).collect();
+        for addr in gone {
+            self.withdraw_alert(&addr, window, cx);
         }
         self.track_folders(cx);
         for t in self.terms.values() {
@@ -2664,12 +2682,16 @@ impl AppWindow {
         }
     }
 
-    /// Plays the attention sound and, unless the person is looking at that agent,
-    /// posts a notification they can click to go there.
-    fn alert(&mut self, addr: &str, alert: model::Alert, looking: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if settings::get().sounds.enabled {
-            crate::sound::play(if alert == model::Alert::Blocked { "blocked" } else { "done" });
-        }
+    /// Takes down a terminal's alert, in the window or in the system.
+    fn withdraw_alert(&mut self, addr: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_overlay(&format!("{ALERT}{addr}"), window, cx);
+    }
+
+    /// Unless the person is looking at that agent, plays the attention sound and
+    /// posts an alert with the state its row shows, to click to go there.
+    fn alert(&mut self, addr: &str, request: model::Request, looking: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // One alert per terminal: the earlier one is out of date.
+        self.withdraw_alert(addr, window, cx);
         // Needing the person brings a settled tab back.
         if let Some(ctx) = self.model.pane_of(&self.root_agent(addr)).and_then(|p| self.model.tab_of(&p)).map(|c| c.id.clone())
             && self.model.unsettle(&ctx)
@@ -2680,10 +2702,14 @@ impl AppWindow {
         if looking {
             return;
         }
+        if settings::get().sounds.enabled {
+            crate::sound::play("blocked");
+        }
         let rec = self.live.get(addr);
+        let text = |key: &str| rec.and_then(|r| r.get(key)).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
         let app = self.model.agents.get(addr).and_then(|a| a.app.clone());
-        let name = rec
-            .and_then(|r| r.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned))
+        // As its row calls it: the name it was started with, else what it shows.
+        let name = text("name").or_else(|| text("title"))
             .or_else(|| app.as_deref().map(crate::programs::name))
             .unwrap_or_else(|| "An agent".into());
         // A sub-agent lives where its top agent does.
@@ -2691,16 +2717,16 @@ impl AppWindow {
         let place = self.model.pane_of(&home).and_then(|pane| {
             let (p, c) = (self.model.space_of(&pane)?, self.model.tab_of(&pane)?);
             Some(format!("{} / {}", self.model.space_name(p, &self::home()), Model::tab_name(p, c)))
-        });
-        let (title, level) = match alert {
-            model::Alert::Blocked => (format!("{name} needs you"), "error"),
-            model::Alert::Done => (format!("{name} finished"), "info"),
-        };
+        }).unwrap_or_default();
+        let body = [request.msg.as_str(), place.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
         let notification = json!({
-            "title": title, "body": place, "level": level,
+            // Where only text fits (a system notification), the word leads.
+            "title": format!("{}, {name}", request.kind.word()), "body": body, "level": "error",
+            "state": request.kind.state(), "name": name, "request": request.msg, "place": place,
+            "program": rec.map(|r| r["program"].clone()),
             "action": { "name": "agent.focus", "args": { "terminal": addr } },
         });
-        self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
+        self.open_overlay(format!("{ALERT}{addr}"), json!({ "kind": "toast", "notification": notification }), window, cx);
     }
 
     /// Keeps the model true to core, on every listing: drops panes whose terminal
@@ -5873,6 +5899,8 @@ impl AppWindow {
 }
 
 const TOAST_STACK_ID: &str = "toast-stack";
+/// The id of a terminal's alert starts with this, then its address.
+const ALERT: &str = "alert:";
 
 // Measure cards in the scrollable stack, then draw and hit-test each card in
 // opening order with the other overlays.
@@ -8886,6 +8914,97 @@ export default class extends View {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         panic!("timed out");
+    }
+
+    #[test]
+    fn an_alert_follows_its_request() {
+        in_own_process("alerts_follow_requests");
+    }
+
+    #[gpui::test]
+    fn alerts_follow_requests(cx: &mut gpui::TestAppContext) {
+        use serde_json::{Value, json};
+        if !running_alone("alerts_follow_requests") { return; }
+        let (view, cx) = open_window(cx, "unused", "", json!({ "id": "root", "type": "block", "content": { "tab": "active" } }));
+        // What the core lists for t1 (in a space) and reports for it.
+        let listed = |status: Value, records: Value| json!({ "terminals": [{
+            "address": "t1", "state": "live", "name": "Flaky test", "status": status, "records": records
+        }] });
+        let say = |state: &str, kind: &str, msg: &str| listed(json!({ "state": state, "kind": kind, "msg": msg, "app": "claude-code" }), Value::Null);
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "", "p1", "t1"));
+            this.model.add_tab("s1", crate::model::Tab::new("b", "", "p2", "t2"));
+            this.window_active = false;
+            let alerts = |this: &super::AppWindow| this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast && o.id.starts_with("alert:"))
+                .map(|o| this.copies[&o.slot].inst.props.clone()).collect::<Vec<_>>();
+            let title = |this: &super::AppWindow| {
+                let shown = alerts(this);
+                assert!(shown.len() <= 1, "one alert per terminal: {shown:?}");
+                shown.first().map(|p| p["title"].as_str().unwrap().to_owned())
+            };
+            // What was asked before Herdr started isn't news.
+            this.terminals_listed(say("working", "", ""), window, cx);
+            assert_eq!(title(this), None);
+
+            this.model.settle("a", 1);
+            this.terminals_listed(say("blocked", "permission", "Edit retry.py"), window, cx);
+            assert_eq!(title(this).as_deref(), Some("Permission, Flaky test"));
+            let props = alerts(this).remove(0);
+            assert_eq!((&props["state"], &props["name"], &props["request"]), (&json!("permission"), &json!("Flaky test"), &json!("Edit retry.py")));
+            assert_eq!(props["action"], json!({ "name": "agent.focus", "args": { "terminal": "t1" } }));
+            assert!(this.model.tab("a").unwrap().settled.is_none(), "a request brings its tab back");
+
+            this.terminals_listed(say("working", "", ""), window, cx);
+            assert_eq!(title(this), None, "answered: the alert goes");
+            this.terminals_listed(say("blocked", "question", "Which database?"), window, cx);
+            assert_eq!(title(this).as_deref(), Some("Question, Flaky test"));
+            this.terminals_listed(say("blocked", "question", "Which port?"), window, cx);
+            assert_eq!(alerts(this)[0]["request"], "Which port?", "a different question replaces it");
+            this.terminals_listed(say("blocked", "auth", ""), window, cx);
+            assert_eq!(title(this).as_deref(), Some("Sign in, Flaky test"));
+
+            this.model.settle("a", 2);
+            this.terminals_listed(say("error", "", "relation exists"), window, cx);
+            assert_eq!(title(this).as_deref(), Some("Error, Flaky test"), "an error never reads needs you");
+            assert!(this.model.tab("a").unwrap().settled.is_none(), "an error still brings a settled tab back");
+
+            for quiet in ["done", "working", "idle"] {
+                this.terminals_listed(say(quiet, "", ""), window, cx);
+                assert_eq!(title(this), None, "{quiet} never alerts");
+            }
+
+            // A startup question: a blocked child record and no root status.
+            this.terminals_listed(listed(Value::Null, json!({ "trust": { "state": "blocked", "kind": "question", "msg": "Trust this folder?" } })), window, cx);
+            assert_eq!(title(this).as_deref(), Some("Question, Flaky test"));
+            assert_eq!(this.live["t1"]["status"], "blocked", "it counts as asking everywhere");
+            assert_eq!(this.model.status("t1"), Some("blocked"));
+            this.terminals_listed(say("working", "", ""), window, cx);
+            assert_eq!(title(this), None);
+
+            // A terminal that is gone takes its alert with it.
+            this.terminals_listed(say("blocked", "", ""), window, cx);
+            assert_eq!(title(this).as_deref(), Some("Needs you, Flaky test"));
+            this.terminals_listed(json!({ "terminals": [] }), window, cx);
+            assert_eq!(title(this), None);
+
+            // Looking at it: no alert to answer.
+            this.model.select_tab("a");
+            this.window_active = true;
+            this.sync(window, cx);
+            assert!(this.visible_addresses().iter().any(|a| a == "t1"));
+            this.terminals_listed(say("working", "", ""), window, cx);
+            this.terminals_listed(say("blocked", "permission", ""), window, cx);
+            assert_eq!(title(this), None);
+
+            // In the system, the same request is sent, and withdrawn when answered.
+            this.window_active = false;
+            this.person.notifications = crate::settings::NotificationDelivery::System;
+            this.terminals_listed(say("working", "", ""), window, cx);
+            this.terminals_listed(say("blocked", "permission", "Edit retry.py"), window, cx);
+            assert_eq!(this.notification_actions.len(), 1);
+            this.terminals_listed(say("working", "", ""), window, cx);
+            assert!(this.notification_actions.is_empty(), "no alert outlives its request");
+        }));
     }
 
     #[test]

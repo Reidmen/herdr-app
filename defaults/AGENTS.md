@@ -972,11 +972,14 @@ What's about the user, never a look:
 - `zoom` scales the whole app: terminals, mods, the layout's px sizes
   (0.5 to 3; the zoom keys change it). Write sizes as designed at zoom 1.
 - `sounds`: `{ "enabled": true, "done": "<file>", "blocked": "<file>" }`.
-  When an agent needs the person, or finishes while they aren't looking at
-  it, Herdr plays a sound and (unless they're looking) posts a notification
-  that goes there when clicked. `done` / `blocked` replace the bundled MP3s
-  (path absolute or relative to `~/.config/herdr-app`). Changes apply live,
-  including the Play buttons in Settings > Notifications.
+  Only an agent that asks (Permission, Question, Sign in, Needs you) or fails
+  (Error) alerts: unless the person is looking at it, Herdr plays a sound and
+  posts an alert with that word, to click to go there. The alert goes when the
+  request is answered or the terminal ends, and a different request takes its
+  place. Done, working and idle are quiet. `blocked` replaces the bundled
+  alert MP3 and `done` the one `playSound("done")` plays (path absolute or
+  relative to `~/.config/herdr-app`). Changes apply live, including the Play
+  button in Settings > Notifications.
 - `notifications`: `"in_app"` (default) shows app and agent notifications as
   toasts. `"system"` sends them to the OS. Change this live in Settings > Notifications.
 - `core`: the herdr-core binary to use, when it isn't where Herdr looks

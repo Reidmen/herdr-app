@@ -54,10 +54,78 @@ pub struct Recent {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Alert {
-    /// Needs the person (blocked or error).
-    Blocked,
-    /// Finished while the person wasn't looking.
-    Done,
+    /// A new request, or a new error: it takes the place of any earlier alert.
+    Raise,
+    /// Answered, or over: its alert goes.
+    Withdraw,
+}
+
+/// The five states that call the person. Done waits in the lists, and Working
+/// and Idle never notify.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Permission,
+    Question,
+    SignIn,
+    NeedsYou,
+    Error,
+}
+
+impl Kind {
+    /// The state's name in mods (`reason.js`), which draws its glyph.
+    pub fn state(self) -> &'static str {
+        match self {
+            Kind::Permission => "permission",
+            Kind::Question => "question",
+            Kind::SignIn => "signin",
+            Kind::NeedsYou => "needs",
+            Kind::Error => "error",
+        }
+    }
+
+    /// The word every surface uses; where only text fits, it leads the title.
+    pub fn word(self) -> &'static str {
+        match self {
+            Kind::Permission => "Permission",
+            Kind::Question => "Question",
+            Kind::SignIn => "Sign in",
+            Kind::NeedsYou => "Needs you",
+            Kind::Error => "Error",
+        }
+    }
+}
+
+/// What a terminal asks of the person right now, or how it failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Request {
+    pub kind: Kind,
+    /// The first line of the agent's message; empty when it sent none.
+    pub msg: String,
+}
+
+impl Request {
+    /// The 7501 report that speaks for a core record: the root's, else (before
+    /// the agent reports itself, as at a startup question) a blocked child's.
+    pub fn report(record: &Value) -> Option<&Value> {
+        let said = |r: &&Value| r["state"].as_str().is_some_and(|s| !s.is_empty());
+        Some(&record["report"]).filter(said).or_else(|| record["records"].as_object()?.values().find(|r| r["state"] == "blocked"))
+    }
+
+    pub fn of(record: &Value) -> Option<Request> {
+        let report = Self::report(record)?;
+        let kind = match report["state"].as_str()? {
+            "blocked" => match report["kind"].as_str() {
+                Some("permission") => Kind::Permission,
+                Some("question") => Kind::Question,
+                Some("auth") => Kind::SignIn,
+                _ => Kind::NeedsYou,
+            },
+            "error" => Kind::Error,
+            _ => return None,
+        };
+        let msg = report["msg"].as_str().unwrap_or_default().lines().next().unwrap_or_default().to_owned();
+        Some(Request { kind, msg })
+    }
 }
 
 /// What core and the user's attention say about one terminal.
@@ -67,6 +135,8 @@ pub struct Agent {
     pub word: Option<String>,
     /// The agent's name from its 7501 report (`app`), e.g. "claude-code".
     pub app: Option<String>,
+    /// What it asks of the person now, so an alert follows it.
+    pub request: Option<Request>,
     /// Whether the person has seen it since it last stopped working.
     pub seen: bool,
     /// Core's turn counter: goes up each time it stops working.
@@ -558,28 +628,24 @@ impl Model {
         true
     }
 
-    /// Herdr's attention rule for a change of 7501 word: needing you always
-    /// alerts; finishing alerts only if the person wasn't looking.
-    pub fn alert(prev: Option<&str>, new: Option<&str>, looking: bool) -> Option<Alert> {
-        let blocked = |w: Option<&str>| matches!(w, Some("blocked" | "error"));
-        let busy = |w: Option<&str>| matches!(w, Some("working" | "blocked" | "error"));
-        if blocked(new) && !blocked(prev) {
-            Some(Alert::Blocked)
-        } else if busy(prev) && new.is_some() && !busy(new) && !looking {
-            Some(Alert::Done)
-        } else {
-            None
+    /// Herdr's attention rule, on what a terminal asks: a new or different
+    /// request alerts, and the alert goes once it is no longer asked.
+    pub fn alert(prev: Option<&Request>, new: Option<&Request>) -> Option<Alert> {
+        match new {
+            _ if prev == new => None,
+            Some(_) => Some(Alert::Raise),
+            None => Some(Alert::Withdraw),
         }
     }
 
     /// `alert` for one terminal: only ours ring. A sub-agent reports to its
     /// parent; a terminal in none of the spaces (another machine's, another
     /// app's) isn't the person's business here.
-    pub fn alert_for(&self, addr: &str, sub_agent: bool, prev: Option<&str>, new: Option<&str>, looking: bool) -> Option<Alert> {
+    pub fn alert_for(&self, addr: &str, sub_agent: bool, prev: Option<&Request>, new: Option<&Request>) -> Option<Alert> {
         if sub_agent || self.pane_of(addr).is_none() {
             return None;
         }
-        Self::alert(prev, new, looking)
+        Self::alert(prev, new)
     }
 
     /// Marks what the person is looking at as seen.
@@ -749,26 +815,60 @@ mod tests {
 
     #[test]
     fn alerts_follow_herdr() {
-        let alert = Model::alert;
-        assert_eq!(alert(Some("working"), Some("blocked"), true), Some(Alert::Blocked));
-        assert_eq!(alert(Some("blocked"), Some("error"), false), None);
-        assert_eq!(alert(Some("working"), Some("idle"), false), Some(Alert::Done));
-        assert_eq!(alert(Some("blocked"), Some("done"), false), Some(Alert::Done));
-        assert_eq!(alert(Some("working"), Some("idle"), true), None);
-        assert_eq!(alert(None, Some("idle"), false), None);
-        assert_eq!(alert(Some("working"), None, false), None);
+        use serde_json::json;
+        let of = |state: &str, kind: &str, msg: &str| Request::of(&json!({ "report": { "state": state, "kind": kind, "msg": msg } }));
+        let permission = of("blocked", "permission", "Edit retry.py");
+        let question = of("blocked", "question", "Which database?");
+        let error = of("error", "", "relation exists");
+        let working = of("working", "", "");
+
+        // Permission, then working, then question: one alert, gone, the next.
+        assert_eq!(Model::alert(None, permission.as_ref()), Some(Alert::Raise));
+        assert_eq!(Model::alert(permission.as_ref(), permission.as_ref()), None, "one request alerts once");
+        assert_eq!(Model::alert(permission.as_ref(), working.as_ref()), Some(Alert::Withdraw), "answered");
+        assert_eq!(Model::alert(working.as_ref(), question.as_ref()), Some(Alert::Raise));
+        // Another kind, or another question, replaces the old one.
+        assert_eq!(Model::alert(permission.as_ref(), question.as_ref()), Some(Alert::Raise));
+        assert_eq!(Model::alert(question.as_ref(), of("blocked", "question", "Which port?").as_ref()), Some(Alert::Raise));
+        assert_eq!(Model::alert(question.as_ref(), error.as_ref()), Some(Alert::Raise));
+        // Done is quiet; Working and Idle never notify.
+        for state in ["working", "idle", "done", ""] {
+            assert_eq!(Model::alert(None, of(state, "", "").as_ref()), None, "{state}");
+        }
+        assert_eq!(Model::alert(working.as_ref(), of("done", "", "").as_ref()), None);
+
+        // Each state has its word; an error is never "Needs you".
+        let word = |state: &str, kind: &str| of(state, kind, "").map(|r| r.kind.word());
+        assert_eq!(word("blocked", "permission"), Some("Permission"));
+        assert_eq!(word("blocked", "question"), Some("Question"));
+        assert_eq!(word("blocked", "auth"), Some("Sign in"));
+        assert_eq!(word("blocked", ""), Some("Needs you"));
+        assert_eq!(word("blocked", "something-new"), Some("Needs you"));
+        assert_eq!(word("error", "permission"), Some("Error"));
+    }
+
+    #[test]
+    fn a_startup_question_in_a_child_record_is_a_request() {
+        use serde_json::json;
+        let startup = json!({ "report": null, "records": { "trust": { "state": "blocked", "kind": "question", "msg": "Trust this folder?\nmore" } } });
+        assert_eq!(Request::of(&startup), Some(Request { kind: Kind::Question, msg: "Trust this folder?".into() }));
+        // Once the agent reports itself, its own word counts.
+        let working = json!({ "report": { "state": "working" }, "records": { "trust": { "state": "blocked" } } });
+        assert_eq!(Request::of(&working), None);
+        assert_eq!(Request::of(&json!({ "report": null, "records": { "job": { "state": "working" } } })), None);
     }
 
     #[test]
     fn only_our_own_agents_alert() {
         let m = model_with_one();
+        let asks = Some(Request { kind: Kind::NeedsYou, msg: String::new() });
         // In a space: it rings.
-        assert_eq!(m.alert_for("t1", false, Some("working"), Some("done"), false), Some(Alert::Done));
+        assert_eq!(m.alert_for("t1", false, None, asks.as_ref()), Some(Alert::Raise));
         // Another machine's, or another app's, in none of the spaces: quiet.
-        assert_eq!(m.alert_for("vps/t7", false, Some("working"), Some("done"), false), None);
-        assert_eq!(m.alert_for("t9", false, Some("working"), Some("blocked"), false), None);
+        assert_eq!(m.alert_for("vps/t7", false, None, asks.as_ref()), None);
+        assert_eq!(m.alert_for("t9", false, None, asks.as_ref()), None);
         // A sub-agent reports to its parent, not to the person.
-        assert_eq!(m.alert_for("t1", true, Some("working"), Some("blocked"), false), None);
+        assert_eq!(m.alert_for("t1", true, None, asks.as_ref()), None);
     }
 
     #[test]
