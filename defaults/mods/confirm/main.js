@@ -10,6 +10,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { run, props, closeOverlay, terminals, theme } from "herdr";
+import { pill } from "./button.js";
 
 const ICONS = "mods/workspace-chrome/";
 
@@ -102,42 +103,19 @@ export default class Confirm extends View {
     return box.child(text("Closing ends all of these.")).children(ends.map((end) => this.row(t, end)));
   }
 
-  // A pill: icon, then word. The one with the keyboard wears a ring.
-  pill(t, id, icon, label, bg, fg, onClick) {
-    return h_flex()
-      .id(id)
-      .h(32)
-      .pl(14)
-      .pr(18)
-      .gap(8)
-      .items_center()
-      .rounded(16)
-      .border_2()
-      .border_color(this.at === id ? t.ring : "#00000000")
-      .bg(bg)
-      .text_color(fg)
-      .font_semibold()
-      .cursor_pointer()
-      .hover((s) => s.opacity(0.88))
-      .on_click(onClick)
-      .child(svg(`${ICONS}${icon}.svg`).size(16).text_color(fg))
-      .child(label);
-  }
-
+  // The dialog keeps the keyboard and rings the pill it is on, so the pills
+  // never take it themselves: Enter must not end anything by accident.
   buttons(t, p) {
-    const row = h_flex().flex_none().justify_end().gap(8).text_size(13);
+    const row = h_flex().flex_none().justify_end().gap(8);
+    const passive = { passive: true };
     if (p.ends) {
-      const danger = t.error ?? t.blocked;
       return row
-        .child(this.pill(t, "keep", "play", "Keep running", t.raised, t.foreground, () => this.keep()))
-        .child(this.pill(t, "end", "trash", "End and close", `${danger.slice(0, 7)}29`, danger, () => this.yes()));
+        .child(pill(t, "keep", "play", "Keep running", () => this.keep(), { ...passive, selected: this.at === "keep" }))
+        .child(pill(t, "end", "trash", "End and close", () => this.yes(), { ...passive, kind: "danger", selected: this.at === "end" }));
     }
-    const button = (id, label, bg, fg, onClick) =>
-      h_flex().id(id).h(32).px(14).items_center().rounded(8).border_1().border_color(id === "no" ? t.input : bg).bg(bg).text_color(fg).cursor_pointer().hover((s) => s.opacity(0.88)).on_click(onClick).child(label);
     return row
-      .text_size(12)
-      .child(button("no", "Cancel", t.raised, t.foreground, () => this.keep()))
-      .child(button("yes", "Confirm", t.solid, t.solid_foreground, () => this.yes()));
+      .child(pill(t, "no", "x", "Cancel", () => this.keep(), passive))
+      .child(pill(t, "yes", "check", "Confirm", () => this.yes(), { ...passive, kind: "main" }));
   }
 
   render(_cx) {

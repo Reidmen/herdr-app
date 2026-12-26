@@ -4,6 +4,7 @@
 import { svg } from "gpui-kit";
 import { h_flex, Button } from "gpui-base";
 
+// icon: a name in mods/workspace-chrome/, or a drawing's whole path.
 // kind: "main" (the one blue action), "neutral" or "danger".
 // off: shown but not pressable. selected: a choice that is on.
 // passive: never takes the keyboard, for a toast over a terminal.
@@ -25,6 +26,6 @@ export function pill(t, id, icon, label, action, { kind = "neutral", small = fal
       .active((s) => s.opacity(0.7))
       .focus((s) => s.border_color(t.ring))
       .on_click(action))
-    .child(svg(`mods/workspace-chrome/${icon}.svg`).size(16).flex_shrink(0).text_color(ink))
+    .child(svg(icon.includes("/") ? icon : `mods/workspace-chrome/${icon}.svg`).size(16).flex_shrink(0).text_color(ink))
     .child(label);
 }

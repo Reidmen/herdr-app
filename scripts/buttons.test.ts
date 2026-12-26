@@ -6,7 +6,7 @@ import ts from "typescript";
 
 const root = join(import.meta.dir, "..");
 const read = (path: string) => readFileSync(join(root, path), "utf8");
-const MODS = ["machine-add"];
+const MODS = ["machine-add", "confirm", "prompt", "changes", "toast", "peek"];
 // The app's own screens carry the same pill (scripts/settings.test.ts checks their actions).
 const FRAME = ["settings"];
 const copy = (mod: string) => `defaults/mods/${mod}/button.js`;
@@ -42,7 +42,7 @@ test("each mod draws its actions with the pill, and no pill is without an icon",
         calls++;
         const icons = literals(call.arguments[2]);
         expect(icons.length, `${path}: ${call.getText().slice(0, 80)}`).toBeGreaterThan(0);
-        for (const icon of icons) expect(existsSync(join(root, `defaults/mods/workspace-chrome/${icon}.svg`)), `${path}: ${icon}`).toBe(true);
+        for (const icon of icons) expect(existsSync(join(root, "defaults", icon.includes("/") ? icon : `mods/workspace-chrome/${icon}.svg`)), `${path}: ${icon}`).toBe(true);
       }
     }
     expect(calls, mod).toBeGreaterThan(0);

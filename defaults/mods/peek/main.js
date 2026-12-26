@@ -7,6 +7,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { agents, terminals, panes, spaces, run, theme, props, closeOverlay } from "herdr";
+import { pill } from "./button.js";
 
 const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 // The icon from the app's program table: a one-color glyph or a picture.
@@ -50,19 +51,6 @@ export default class Peek extends View {
     return there[0];
   }
 
-  button(t, id, label, onClick) {
-    return div()
-      .id(id)
-      .px(8)
-      .py(2)
-      .rounded(5)
-      .text_color(t.muted)
-      .cursor_pointer()
-      .hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .on_click(onClick)
-      .child(label);
-  }
-
   render() {
     const t = theme();
     const { terminal, overlay } = props() ?? {};
@@ -90,14 +78,17 @@ export default class Peek extends View {
       .child(div().flex_1())
       .when(home || Boolean(space), (el) =>
         el.child(
-          this.button(t, "keep", home ? "↗ go to" : "↗ keep", () => {
+          pill(t, "keep", home ? "mods/pane/zoom.svg" : "app-window", home ? "Show" : "Keep", () => {
             if (space && !space.active) run("space.select", { id: space.id });
             run(home ? "pane.focus" : "terminal.keep", { terminal });
             closeOverlay(overlay);
-          }),
+          }, { small: true, passive: true }),
         ),
       )
-      .child(this.button(t, "close", svg("mods/workspace-chrome/x.svg").size(16), () => closeOverlay(overlay))
-        .accessibility_label("Close").tooltip("Close"));
+      .child(div().id("close").size(28).flex_none().flex().items_center().justify_center().rounded(14)
+        .text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .accessibility_label("Close").tooltip("Close")
+        .on_click(() => closeOverlay(overlay))
+        .child(svg("mods/workspace-chrome/x.svg").size(16)));
   }
 }
