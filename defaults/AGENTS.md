@@ -1444,7 +1444,8 @@ Rules:
 - A control people reach with the keyboard shows it with
   `.focus_ring(t.ring)`: 2 px, 2 outside the edge (`.focus_ring(t.ring, -3)`:
   inside a row), not drawn after a click. On a plain element add
-  `.tab_index(0)`; Enter and Space then press its `on_click`.
+  `.tab_index(0)`; Enter and Space then press its `on_click`. In a scroll area it is brought
+  into view when the keyboard reaches it.
 - **Animate natively, never with a timer.** Every redraw of a mod redraws
   the whole window, so `cx.timer.every(90, () => cx.notify())` for a
   spinner costs real battery. Use `.frames(["⠋", "⠙", …], 90)` (shows

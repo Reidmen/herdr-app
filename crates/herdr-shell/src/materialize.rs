@@ -2275,13 +2275,18 @@ pub fn focus_ring(
     corner: Pixels,
     border: Pixels,
 ) -> impl IntoElement {
+    let width = gpui::px(RING * crate::value::pixel_scale());
+    let reached = focus.clone();
     gpui::canvas(
-        |_, _, _| {},
+        move |bounds, window, _| {
+            // With what the outline takes outside the edge.
+            let around = (offset + width).max(gpui::px(0.0));
+            crate::reveal::laid_out(&reached, bounds.dilate(border + around), window);
+        },
         move |bounds, _, window, _| {
             if !focus.is_focused(window) || !window.last_input_was_keyboard() {
                 return;
             }
-            let width = gpui::px(RING * crate::value::pixel_scale());
             let edge = bounds.dilate(border);
             let corner = corner.min(edge.size.width.min(edge.size.height) / 2.0);
             let corner = if corner > gpui::px(0.0) { (corner + offset + width).max(gpui::px(0.0)) } else { corner };
@@ -2878,22 +2883,21 @@ fn flex_element(
     // tree looks in when the script gives it the same name. The
     // `overflow_*_scrollbar` path above is deliberately left out of this: its
     // `Scrollable` owns a position of its own, on the inner area it builds.
+    if !scroll_x && !scroll_y {
+        return observe_size(finish(stateful, refinement, children), identity, behavior.on_size_change, runtime, window, cx);
+    }
+    let (stateful, handle) = components::scrollbar::track_scroll_position(stateful, &identity, scroll_handle, window, cx);
     let stateful = match (scroll_x, scroll_y) {
-        (true, true) => {
-            components::scrollbar::track_scroll_position(stateful, &identity, scroll_handle.clone(), window, cx)
-                .overflow_scroll()
-        }
-        (true, false) => {
-            components::scrollbar::track_scroll_position(stateful, &identity, scroll_handle.clone(), window, cx)
-                .overflow_x_scroll()
-        }
-        (false, true) => {
-            components::scrollbar::track_scroll_position(stateful, &identity, scroll_handle.clone(), window, cx)
-                .overflow_y_scroll()
-        }
-        (false, false) => stateful,
+        (true, true) => stateful.overflow_scroll(),
+        (true, false) => stateful.overflow_x_scroll(),
+        _ => stateful.overflow_y_scroll(),
     };
-    observe_size(finish(stateful, refinement, children), identity, behavior.on_size_change, runtime, window, cx)
+    let area = finish(stateful, refinement, children);
+    let area = match handle {
+        Some(handle) => crate::reveal::area(area, handle, scroll_x, scroll_y).into_any_element(),
+        None => area,
+    };
+    observe_size(area, identity, behavior.on_size_change, runtime, window, cx)
 }
 
 fn observe_size(

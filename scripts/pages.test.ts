@@ -202,3 +202,24 @@ test("Settings lists its pages, walks them with the arrows, and Esc or its head 
   press(byId(view.render(cx), "st-leave"));
   expect(closed).toEqual(["settings", "settings"]);
 });
+
+test("everything a Settings page can be clicked on is reached with Tab, and shows its ring there", () => {
+  // The ring is what brings it into view in a page longer than the window (herdr-shell, reveal.rs).
+  globalThis.window = { viewport_size: () => ({ width: 800, height: 660 }) } as any;
+  const option = { kind: "choice", label: "Style", default: "a", choices: [{ value: "a", label: "A" }, { value: "b", label: "B" }] };
+  const Page = load("frame/settings/main.js", "Settings", {
+    props: () => ({ overlay: "settings" }), nextCommand: () => new Promise(() => {}), layouts: () => ["main", "terminals"], fonts: () => ["Geist"],
+    layout: () => ({ title: "Herdr", options: { style: option } }), themes: () => [{ name: "onyx", light: false, colors: t }], settings: () => ({ zoom: 1, dark: true }),
+  });
+  const view = made(Page);
+  view.machineList = [{ name: "vps", state: "connected", target: "vps" }];
+  view.enterHerd = () => {};
+  for (const section of ["machines", "look", "keyboard", "alerts", "updates", "privacy"]) {
+    view.selectSection(section, cx);
+    const tree = view.render(cx);
+    const clicked = all(tree).filter((n) => has(n, "on_click") && !last(n, "disabled"));
+    expect(clicked.length, section).toBeGreaterThan(8);
+    const missed = clicked.filter((n) => !has(n, "focus_ring") || !(n.tag === "button" || has(n, "tab_index")));
+    expect(missed.map((n) => last(n, "id")), section).toEqual([]);
+  }
+});

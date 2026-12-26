@@ -144,7 +144,7 @@ export default class Settings extends View {
       .when(lights(), el => el.pt(8 + 32 / settings().zoom))
       // The way out for the pointer; Esc for the keyboard.
       .child(h_flex().id("st-leave").h(36).mb(6).flex_none().pl(14).pr(12).gap(12).items_center().rounded(10)
-        .cursor_pointer().role("button").accessibility_label("Leave Settings").tooltip("Back to the terminal · Esc")
+        .cursor_pointer().role("button").accessibility_label("Leave Settings").tab_index(0).focus_ring(t.ring, -3).tooltip("Back to the terminal · Esc")
         .text_size(13.5).text_color(t.muted).hover(s => s.text_color(t.foreground))
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(() => this.closeWindow())
         .child(svg("mods/workspace-chrome/settings.svg").size(16).flex_none().text_color(t.muted))

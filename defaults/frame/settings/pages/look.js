@@ -79,7 +79,7 @@ export const lookPage = {
   pickerTile(t, selected) {
     return v_flex().gap(4).p(3).rounded(8).border_2()
       .border_color(selected ? t.accent : "#00000000")
-      .cursor_pointer()
+      .cursor_pointer().tab_index(0).focus_ring(t.ring)
       .hover((s) => s.bg(t.control_hover));
   },
 
@@ -259,6 +259,7 @@ export const lookPage = {
       .border_1()
       .border_color(open ? t.ring : "#00000000")
       .bg(t.control)
+      .role("button").accessibility_label(family).tab_index(0).focus_ring(t.ring)
       .cursor_pointer()
       .hover((s) => s.bg(t.control_hover))
       .on_click((_e, cx) => {
@@ -292,6 +293,7 @@ export const lookPage = {
         .px(10)
         .py(5)
         .rounded(6)
+        .role("list_box_option").accessibility_label(label).tab_index(0).focus_ring(t.ring, -2)
         .cursor_pointer()
         .hover((s) => s.bg(t.raised))
         .on_click(onClick)

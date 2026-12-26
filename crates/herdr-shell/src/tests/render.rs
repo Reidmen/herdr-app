@@ -11530,6 +11530,60 @@ export default class Rings extends View {
     assert_eq!(ring(&mut context), [[16., 16., 108., 40., 20., 2.]]);
 }
 
+/// Tab brings what it reaches into view, whichever way its area scrolls, once: a
+/// wheel afterwards is left alone, and a click moves nothing.
+#[gpui::test]
+fn the_keyboard_brings_what_it_reaches_into_view(cx: &mut TestAppContext) {
+    let mut context = drawn(
+        "reveal.js",
+        r##"
+import { View, div } from "gpui-kit";
+import { ScrollHandle, v_flex } from "gpui-base";
+export default class Rows extends View {
+  init() { this.scroll = ScrollHandle.new(); }
+  rows(name) {
+    return Array.from({ length: 12 }, (_, i) => div().id(`${name}-${i}`).h(40).flex_none().tab_index(0).focus_ring("#7ea2f8", -3).on_click(() => {}));
+  }
+  render() {
+    return div().relative().size(400)
+      .child(v_flex().id("plain").absolute().left(0).top(0).w(180).h(100).overflow_y_scroll().track_scroll(this.scroll).children(this.rows("a")))
+      .child(div().absolute().left(200).top(0).w(180).h(100)
+        .child(v_flex().id("barred").size_full().overflow_y_scrollbar().children(this.rows("b"))));
+  }
+}
+"##,
+        cx,
+    );
+    // Where the outline is, top and bottom; the area shows 0 to 100.
+    let ring = |context: &mut VisualTestContext| {
+        for _ in 0..3 {
+            context.update(|window, cx| window.draw(cx).clear(cx));
+            context.run_until_parked();
+        }
+        context.update(|window, _| {
+            let scale = window.scale_factor();
+            let ring = window.painted_quads().into_iter().find(|quad| quad.border_color == gpui::rgb(0x7ea2f8).into())?;
+            Some([ring.bounds.origin.y.0 / scale, (ring.bounds.origin.y.0 + ring.bounds.size.height.0) / scale])
+        })
+    };
+    context.simulate_keystrokes("tab");
+    context.update(|window, cx| window.focus_next(cx));
+    let first = ring(&mut context).expect("the first row has the keyboard");
+    assert!(first[0] >= 0. && first[1] <= 100., "{first:?}");
+    // On through both lists, and back.
+    for step in 0..46 {
+        context.update(|window, cx| if step < 23 { window.focus_next(cx) } else { window.focus_prev(cx) });
+        let at = ring(&mut context).unwrap_or_else(|| panic!("step {step}: the outline is out of sight"));
+        assert!(at[0] >= 0. && at[1] <= 100. && at[1] - at[0] > 30., "step {step}: {at:?}");
+    }
+    // The wheel takes it away and nothing pulls it back.
+    context.simulate_event(gpui::ScrollEvent { position: point(px(60.), px(50.)), delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-200.))), ..Default::default() });
+    assert_eq!(ring(&mut context), None, "a person who scrolls away stays there");
+    // A click moves nothing: what was pressed is in view.
+    context.simulate_click(point(px(60.), px(95.)), Modifiers::default());
+    assert_eq!(ring(&mut context), None);
+}
+
 /// A hovered or pressed look whose property has a transition goes there and back.
 #[gpui::test]
 fn a_hover_look_with_a_transition_moves_there_and_back(cx: &mut TestAppContext) {

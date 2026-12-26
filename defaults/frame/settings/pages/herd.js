@@ -378,6 +378,7 @@ export const herdPage = {
       .border_1()
       .border_color(open ? t.accent : t.border)
       .bg(t.control)
+      .role("button").accessibility_label(label).tab_index(0).focus_ring(t.ring)
       .cursor_pointer()
       .hover((s) => s.bg(t.control_hover))
       .child(div().text_size(13.5).text_color(t.foreground).child(label))
@@ -418,6 +419,7 @@ export const herdPage = {
             .items_center()
             .justify_between()
             .rounded(6)
+            .role("list_box_option").accessibility_label(label).tab_index(0).focus_ring(t.ring, -2)
             .cursor_pointer()
             .hover((s) => s.bg(t.raised))
             .on_click((_e, cx) => this.selectWsl(value, cx))
@@ -573,7 +575,7 @@ export const herdPage = {
           const on = selected(machine);
           return h_flex().id("st-device-scope-" + machine.key).gap(9).items_center()
             .px(8).py(5).rounded(6).text_size(12.5).text_color(t.foreground)
-            .when(canChange, row => row.cursor_pointer().hover(s => s.bg(t.raised)).on_click((_e, cx) => {
+            .when(canChange, row => row.role("check_box").accessibility_label(machine.name).tab_index(0).focus_ring(t.ring, -2).cursor_pointer().hover(s => s.bg(t.raised)).on_click((_e, cx) => {
               const keys = machines.filter(other => other.key === machine.key ? !on : selected(other)).map(other => other.key);
               const outbound = keys.length === machines.length ? "everyone" : keys.join(",") || "off";
               access(scopeKey, ["--outbound", outbound], cx);

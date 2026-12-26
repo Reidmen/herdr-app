@@ -80,6 +80,7 @@ pub(crate) mod path;
 pub mod plugin;
 pub mod policy;
 pub(crate) mod process;
+pub(crate) mod reveal;
 pub mod root;
 pub(crate) mod runtime;
 pub(crate) mod scope;
