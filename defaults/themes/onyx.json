@@ -50,6 +50,8 @@
   "done": "#00d492",
   "error": "#ff6467",
   "error_surface": "#301214",
+  "added": "#0d2f28",
+  "removed": "#391415",
   "idle": "#9da1aa",
   "unknown": "#9da1aa"
  }

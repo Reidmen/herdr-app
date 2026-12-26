@@ -613,21 +613,27 @@ test("the picker's chips are outlines, never a state glyph", () => {
 });
 
 // The guide (f18): the panel's title, each file and the commit button carry their icon.
-test("Changes draws the diff in its title, a file and a chevron on every row, the branch on Commit", () => {
+test("Changes draws the diff in its title, a file and a chevron on every file, the branch on Commit", () => {
+  const offered = { panels: ["changes"] };
   const Changes = load("defaults/mods/changes/main.js", {
-    theme: () => ({}), settings: () => ({ font_size: 13 }), window: () => ({}), props: () => ({}), alpha: () => "", spaces: () => [], panes: () => [], focused: () => null,
-    Input: { new: () => el("input") }, Scrollbar: { vertical: () => el("scrollbar") }, v_virtual_list: () => el("list"),
-    pill: (_t: unknown, id: string, name: string) => el("pill", id, name),
+    theme: () => ({}), settings: () => ({ font_size: 14 }), window: () => ({}), props: () => ({}), spaces: () => [], panes: () => [], focused: () => null,
+    shared: () => offered.panels, layoutOptions: () => ({}), Input: { new: () => el("input") }, Scrollbar: { vertical: () => el("scrollbar") },
+    v_virtual_list: (_id: string, count: number, _sizes: number[], _key: unknown, draw: any) => el("list").children(draw({ start: 0, end: count })),
+    pill: (_t: unknown, id: string, name: string) => el("pill", id, name), segmented: (_t: unknown, _id: string, views: string[][]) => el("segments", ...views.map((view) => view[2])),
   }, "Changes");
   const panel = Object.assign(new Changes(), {
     context: { key: JSON.stringify({ on: null }), pollAt: Infinity }, files: ["a.py", "b.py"].map((path) => ({ path, status: "M", add: 1, del: 1 })),
-    rows: [], longest: 0, gutterChars: 4, message: "", open: "a.py", refreshIfDue() {},
+    diffs: new Map(), folds: new Map([["b.py", false]]), shift: 0, message: "", handle: {}, refreshIfDue() {},
   });
-  const tree = panel.render({});
+  panel.lay();
   const drawn = (n: any) => all(n).filter((e) => e.tag === "svg").map((e) => e.args[0]);
+  const tree = panel.render({});
   expect(drawn(tree)[0]).toBe(icon("changes"));
-  expect(rows(tree, /^change-/).map(drawn)).toEqual([[icon("file"), icon("unfold")], [icon("file"), icon("open-row")]]);
+  expect(kids(all(tree).find((e) => e.tag === "list")).map(drawn)).toEqual([[icon("file"), icon("unfold")], [icon("file"), icon("open-row")]]);
   expect(all(tree).find((e) => e.tag === "pill").args).toEqual(["commit", "git-branch"]);
+  // With Files to go to as well, the title is the control that goes there.
+  offered.panels = ["files", "changes"];
+  expect(all(panel.render({})).find((e) => e.tag === "segments").args).toEqual([icon("changes"), "folder"]);
 });
 
 test("each New menu row starts with an icon from the map", () => {

@@ -72,6 +72,11 @@
               "color": "hairline"
             }
           },
+          "panel": {
+            "default_size": {
+              "px": 306
+            }
+          },
           "sheet-right-margin": {
             "hidden": true
           },

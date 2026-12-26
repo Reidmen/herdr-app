@@ -1,6 +1,9 @@
 // A lazy file browser for the focused pane's folder, with bounded read-only previews.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
+import { circle } from "./button.js";
+import { nothing } from "./controls.js";
+import { inBar, panelHead, tellWidth } from "./panel-head.js";
 import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props } from "herdr";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
@@ -255,12 +258,13 @@ export default class Files extends View {
     for (const entry of this.entries.get(prefix) ?? []) {
       if (out.length >= TOTAL) break;
       const path = prefix ? `${prefix}/${entry.name}` : entry.name, open = this.folders.has(path), mark = this.marks[under(this.root, path)];
-      out.push(h_flex().id(`file-${path}`).h(28).flex_none().pl(8 + depth * 18).pr(8).gap(7).items_center().rounded(7).cursor_pointer().hover(s => s.bg(t.hover))
+      out.push(h_flex().id(`file-${path}`).h(32).flex_none().pl(8 + depth * 18).pr(8).gap(7).items_center().rounded(9).cursor_pointer().hover(s => s.bg(t.raised))
+        .role("tree_item").accessibility_label(entry.name).tab_index(0).focus_ring(t.ring, -3)
         .on_click((_e, cx) => entry.dir ? this.toggle(path, cx) : this.show(path, cx))
         .child(entry.dir ? svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(16).flex_none().text_color(t.dim) : div().w(16).flex_none())
         .child(svg(`mods/workspace-chrome/${entry.dir ? "folder" : "file-text"}.svg`).size(16).flex_none().text_color(t.muted))
-        .child(div().flex_1().min_w(0).truncate().child(entry.name))
-        .when(Boolean(mark), el => el.child(div().text_size(11).text_color(mark === "A" ? t.ansi2 : mark === "D" || mark === "U" ? t.ansi1 : t.blocked).child(mark))));
+        .child(div().flex_1().min_w(0).truncate().text_size(13.5).child(entry.name))
+        .when(Boolean(mark), el => el.child(div().flex_none().text_size(12.5).text_color(mark === "A" ? t.done : mark === "D" || mark === "U" ? t.error ?? t.blocked : t.muted).child(mark))));
       if (entry.dir && open) this.rows(path, depth + 1, out, t);
     }
     return out;
@@ -273,16 +277,16 @@ export default class Files extends View {
     const font = this.code ? settings() : null;
     const bare = props()?.bare === true;
     return v_flex().id("files").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(13)
+      .when(bare, el => el.on_size_change(tellWidth))
       .when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border))
-      .child(h_flex().h(bare ? 32 : 42).flex_none().px(14).gap(8).items_center()
-        .when(bare, el => el.text_size(12.5))
-        .when(!bare, el => el.border_b(1).border_color(t.border))
-        .when(Boolean(this.file), el => el.child(div().id("files-back").w(20).cursor_pointer().text_color(t.muted).accessibility_label("Back to the file tree").tooltip("Back to the file tree").on_click((_e, cx) => { this.show(null); cx.notify(); }).child(svg("mods/workspace-chrome/chevron-left.svg").size(16))))
-        .child((bare ? div().font_medium() : div().font_semibold()).child("Files"))
-        .child(div().flex_1().min_w(0).truncate().text_right().text_size(bare ? 12.5 : 12).text_color(t.dim).child(this.file ?? this.root?.split(/[\\/]/).pop() ?? "")))
+      .when(!bare || !inBar(), el => el.child(panelHead(t, "files", this.root?.split(/[\\/]/).pop())))
+      .when(Boolean(this.file), el => el.child(h_flex().flex_none().h(44).pl(8).pr(14).gap(6).items_center()
+        .child(circle(t, "files-back", "chevron-left", "Back to the files", (_e, cx) => { this.show(null); cx.notify(); }, { size: 28, glyph: 16 }))
+        .child(div().flex_1().min_w(0).truncate().text_size(13.5).text_color(t.foreground).child(this.file))))
       .when(!this.file, el => el.child(v_flex().id("files-tree").flex_1().min_h(0).overflow_y_scrollbar().p(6).children(this.rows("", 0, [], t))
-        .when(Boolean(this.error) || !this.entries.get("")?.length, el => el.child(div().p(8).text_size(12).text_color(t.dim).child(this.error || (this.loading ? "Loading files…" : this.root ? "No files" : "No folder"))))
-        .when(this.limited, el => el.child(div().p(8).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")))))
+        .when(Boolean(this.error) || !this.entries.get("")?.length, el => el.child(this.loading && !this.error ? div().p(24).text_center().text_size(14).text_color(t.muted).child("Loading files…")
+          : nothing(t, "files-none", { icon: "folder", title: this.error ? "Not listed" : this.root ? "No files" : "No folder", text: this.error || "The focused terminal's folder shows here." })))
+        .when(this.limited, el => el.child(div().p(8).text_size(12.5).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")))))
       .when(Boolean(this.file), el => el.child(this.code
         ? Editor.new(this.code).font_family(font.font_family).text_size(font.font_size).flex_1().min_h(0)
         : div().p(12).text_color(t.dim).child(this.fileError || "Loading file…")));

@@ -1,0 +1,204 @@
+// The pages and dialogs held to the design guide, by name: what each part
+// measures and which theme color it takes, then how it behaves. The guide's
+// numbers are its computed styles (`.dk-seg`, `.q-find`, `.dk-in`, `.q-list .mi`,
+// `.keys2`, `.ask2`, `.q-ban`, `.q-note`, `.q-panel`), at the desktop's scale of 1.
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { loadMod } from "./mods.ts";
+
+type Node = { tag: string; args: any[]; calls: [string, any[]][]; kids: any[] };
+function el(tag: string, ...args: any[]): any {
+  const node: Node = { tag, args, calls: [], kids: [] };
+  const proxy: any = new Proxy(node, {
+    get(target, key: string) {
+      if (key in target) return (target as any)[key];
+      return (...a: any[]) => {
+        if (key === "when") { if (a[0]) a[1](proxy); }
+        else if (key === "child") target.kids.push(a[0]);
+        else if (key === "children") target.kids.push(...a[0].filter(Boolean));
+        else target.calls.push([key, a]);
+        return proxy;
+      };
+    },
+  });
+  return proxy;
+}
+const all = (n: any): any[] => (n?.kids ? [n, ...n.kids.flatMap(all)] : []);
+const words = (n: any): string => (typeof n === "string" ? n : (n?.kids ?? []).map(words).filter(Boolean).join("|"));
+const has = (n: any, name: string) => n.calls.some(([k]: [string]) => k === name);
+const last = (n: any, name: string) => n.calls.findLast(([k]: [string]) => k === name)?.[1][0];
+const byId = (n: any, id: string) => all(n).find((x) => last(x, "id") === id);
+const press = (n: any, cx: any = { notify() {}, stop_propagation() {} }) => last(n, "on_click")(null, cx);
+// The element a word is written in, and its icon.
+const text = (n: any, word: string) => all(n).findLast((x) => x.kids.includes(word));
+const icon = (n: any) => all(n).find((x) => x.tag === "svg");
+const weight = (n: any) => n.calls.find(([k]: [string]) => /^font_(medium|semibold|bold)$/.test(k))?.[0].slice(5) ?? "regular";
+
+// Every theme color under its own name.
+const onyx = JSON.parse(readFileSync(join(import.meta.dir, "../defaults/themes/onyx.json"), "utf8"));
+const names = ["background", ...Object.keys(onyx.colors)];
+const t: Record<string, string> = Object.fromEntries(names.map((name) => [name, name]));
+const gpui = {
+  div: () => el("div"), h_flex: () => el("h_flex"), v_flex: () => el("v_flex"), svg: (p: string) => el("svg", p), image: (p: string) => el("image", p),
+  View: class {}, Input: { new: () => el("input") }, InputState: { new: () => ({ on() {}, focus() {}, set_value() {}, set_selected_range() {}, value: () => "" }) },
+  Button: { new: (id: string) => el("button").id(id) }, Scrollbar: { vertical: () => el("scrollbar") }, ScrollHandle: { new: () => ({ release() {} }) }, Popup: { new: () => el("popup") },
+};
+const claude = { agent: true, key: "claude", name: "Claude Code", icon: "icons/claude.svg", tint: true };
+const app = {
+  theme: () => t, settings: () => ({ zoom: 1, font_family: "Mono" }), window: () => ({ platform: "linux" }), keys: () => [], layout: () => null, layoutOptions: () => ({}),
+  shared: (key: string) => ({ "machine.here": "studio" }[key] ?? null), setShared() {}, props: () => ({}), run() {}, closeOverlay() {}, openOverlay() {}, notify() {},
+  agents: () => [], terminals: () => [] as any[], spaces: () => [], panes: () => [], machines: () => [], updates: () => ({ app: {}, core: {} }), checking: () => false,
+  hc: async () => ({ code: 0, stdout: "{}" }), exec: async () => ({ code: 0, stdout: "" }), home: () => "", appHome: () => "", layouts: () => ["main"], themes: () => [], fonts: () => [], unavailableLayoutOptions: () => ({}), telemetry: () => null, playSound() {}, readTextFile: async () => null, writeTextFile: async () => null,
+};
+const load = (path: string, result: string, given: Record<string, unknown> = {}) => loadMod(`defaults/${path}`, result, { ...gpui, ...app, surfaces: () => ({}), ...given });
+const cx = { focus_handle: () => ({ focus() {}, is_focused: () => false }), timer: { after() {}, every() {} }, spawn() {}, notify() {}, bind_keys() {}, stop_propagation() {} };
+const made = (Class: any) => { const view = new Class(); view.init({}, cx); return view; };
+
+const C = load("mods/picker/controls.js", "{ segmented, toggle, finder, field, nothing }");
+const Settings = load("frame/settings/main.js", "Settings");
+const settings = Object.assign(new Settings(), { person: {} });
+
+// ---- values: component, what it draws, what the guide has
+
+const seg = () => C.segmented(t, "s", [["a", "Changes", "mods/changes/changes.svg"], ["b", "Files", "folder"]], "a", () => {});
+const row = (about?: string) => settings.line(t, "r", { icon: "x.svg", title: "vps", about, value: "now", onClick() {} });
+const toast = (request?: string) => made(load("mods/toast/main.js", "Toast", { props: () => ({ state: "permission", name: "Flaky test", program: claude, request }) })).render();
+const question = () => made(load("mods/confirm/main.js", "Confirm", {
+  terminals: () => [{ address: "t1", state: "live", program: { ...claude, name: "Codex" }, report: { state: "working" }, labels: {} }],
+  props: () => ({ title: "Close this pane?", command: { name: "pane.close" }, ends: [{ terminal: "t1", name: "Codex (Add retry jitter)", state: "working" }] }),
+})).render();
+const notice = (state: string) => new (load("mods/machine-notice/main.js", "MachineNotice"))().card.call({ retrying: {}, hidden: {}, action: load("mods/machine-notice/main.js", "MachineNotice").prototype.action }, t, { name: "laptop", state, since: "09:12" });
+const connect = () => made(load("mods/machine-add/main.js", "MachineAdd"));
+
+const TABLE: [string, () => unknown, unknown][] = [
+  ["segmented control", () => { const s = seg(); return [last(s, "h"), last(s, "p"), last(s, "gap"), last(s, "rounded"), last(s, "bg"), last(s, "border_color")]; }, [32, 3, 2, 16, "popover", "border"]],
+  ["its chosen segment", () => { const [on] = seg().kids; return [last(on, "h"), last(on, "gap"), last(on, "rounded"), last(on, "bg"), last(on, "text_color"), last(on, "text_size"), weight(on), last(icon(on), "size")]; }, [24, 6, 12, "control", "foreground", 13, "medium", 16]],
+  ["another segment", () => { const off = seg().kids[1]; return [last(off, "bg"), last(off, "text_color")]; }, ["#00000000", "muted"]],
+  ["switch, on", () => { const s = C.toggle(t, "s", "Sounds", true, () => {}); return [last(s, "w"), last(s, "h"), last(s, "p"), last(s, "bg"), last(s.kids[0], "size"), last(s.kids[0], "bg"), has(s, "justify_end")]; }, [48, 28, 3, "solid", 22, "#ffffff", true]],
+  ["switch, off", () => { const s = C.toggle(t, "s", "Sounds", false, () => {}); return [last(s, "bg"), has(s, "justify_end")]; }, ["float_border", false]],
+  ["find field", () => { const f = C.finder(t, {}); return [last(f, "h"), last(f, "px"), last(f, "gap"), last(f, "bg"), last(f, "border_color"), last(f.kids[1], "text_size")]; }, [38, 18, 10, "float", "float_border", 14]],
+  ["field to write in", () => { const f = C.field(t, {}); return [last(f, "h"), last(f, "rounded"), last(f, "bg"), last(f, "text_size")]; }, [44, 9, "raised", 15]],
+  ["empty place", () => { const n = C.nothing(t, "n", { icon: "server", title: "No machines yet", text: "Connect one." }); return [last(icon(n), "size"), last(text(n, "No machines yet"), "text_size"), weight(text(n, "No machines yet")), last(text(n, "Connect one."), "max_w")]; }, [32, 18, "bold", 240]],
+  ["settings row", () => { const r = row(); return [last(r, "h"), last(r, "px"), last(r, "gap"), last(text(r, "vps"), "text_size"), weight(text(r, "vps")), last(text(r, "now"), "text_size"), last(icon(r), "size")]; }, [32, 20, 10, 13.5, "regular", 12.5, 16]],
+  ["settings row with a second line", () => { const r = row("SSH, 3 agents"); return [last(r, "h"), last(text(r, "SSH, 3 agents"), "text_size"), last(text(r, "SSH, 3 agents"), "text_color")]; }, [41, 12.5, "dim"]],
+  ["settings' list of pages", () => { const n = settings.navigation(t, false), r = byId(n, "st-s-look"); return [last(n, "w"), last(n, "border_color"), last(r, "h"), last(r, "rounded"), last(r, "pl"), last(text(r, "Look"), "text_size")]; }, [290, "hairline", 34, 10, 13, 13.5]],
+  ["a key's row and its cap", () => { const p = Object.assign(new (load("frame/settings/main.js", "Settings", { keys: () => [{ section: "global", keys: "f2", action: "tab.rename" }] }))(), { person: {} }).input(t); const r = byId(p, "st-key-tab.rename"), cap = text(r, "F2"); return [last(r, "h"), last(text(r, "Rename tab"), "text_size"), last(cap, "h"), last(cap, "text_size"), last(cap, "rounded"), last(cap, "bg"), last(text(p, "Panes"), "text_size")]; }, [34, 13.5, 19, 11, 5, "popover", 14]],
+  ["breadcrumb of a page", () => { const c = load("mods/help/page.js", "crumbs")(t, [{ icon: "settings", label: "Settings" }, { label: "Machines" }]); return [last(c, "h"), last(c, "pl"), last(c, "gap"), last(c, "text_size"), last(c, "text_color"), weight(byId(c, "page-step-1")), last(byId(c, "page-step-1"), "text_color")]; }, [46, 18, 9, 14, "dim", "medium", "foreground"]],
+  ["close question", () => { const q = question(), title = text(q, "Close this pane?"); return [last(q, "p"), last(title, "text_size"), weight(title), last(icon(q), "size"), last(byId(q, "body"), "text_size")]; }, [22, 18, "bold", 24, 14]],
+  ["its two pills", () => { const q = question(), pills = ["keep", "end"].map((id) => byId(q, id)); return [last(all(q).find((n) => n.kids[0] === pills[0]), "gap"), ...pills.map((p) => [last(p, "h"), has(p, "flex_1"), last(p, "bg")])]; }, [6, [32, true, "control"], [32, true, "error_surface"]]],
+  ["alert", () => { const a = toast(), name = text(a, "Flaky test"), word = text(a, "Permission"); return [last(a, "pl"), last(a, "pr"), last(a, "gap"), last(name, "text_size"), weight(name), last(word, "text_size") ?? 14, last(byId(a, "toast-review"), "h"), last(byId(a, "toast-review"), "bg")]; }, [18, 10, 12, 16, "medium", 14, 32, "solid"]],
+  ["machine notice", () => { const n = notice("offline"); return [last(n, "pl"), last(n, "pr"), last(n, "gap"), last(text(n, "laptop is offline"), "text_size"), weight(text(n, "laptop is offline")), last(text(n, "Since 09:12"), "text_size"), last(icon(n), "size")]; }, [18, 12, 12, 15, "semibold", 14, 24]],
+  ["connect: the steps", () => { const s = connect().stepper(t), host = byId(s, "ma-step-host"); return [last(host, "w"), last(host, "gap"), last(host.kids[0], "size"), last(host.kids[0], "bg"), last(icon(host), "size"), last(text(host, "Host"), "text_size"), weight(text(host, "Host"))]; }, [76, 7, 44, "solid", 20, 13, "semibold"]],
+  ["connect: a step behind", () => { const view = connect(); view.step = "checks"; const host = byId(view.stepper(t), "ma-step-host"); return last(host.kids[0], "bg"); }, "raised"],
+];
+
+test.each(TABLE)("%s is drawn as the guide has it", (_name, draw, guide) => {
+  expect(draw()).toEqual(guide);
+});
+
+test("the pages and the close question open at the guide's places", () => {
+  const meta = (mod: string) => JSON.parse(readFileSync(join(import.meta.dir, `../defaults/mods/${mod}/mod.json`), "utf8")).overlay;
+  expect(meta("machine-add")).toEqual({ kind: "page", over: "work" });
+  expect(meta("help")).toEqual({ kind: "page", over: "work" });
+  expect(meta("picker")).toMatchObject({ at: "top", offset: 52, width: 540, radius: 24, dim: true });
+  const layout = JSON.parse(readFileSync(join(import.meta.dir, "../defaults/layouts/main.json"), "utf8"));
+  expect(layout.options.style.set.flat.panel.default_size).toEqual({ px: 306 });
+  // What a page takes the place of is there in the shipped layout.
+  const ids = (n: any): string[] => [n.id, ...(n.children ?? []).flatMap(ids)];
+  expect(ids(layout)).toContain("work");
+});
+
+// ---- behaviour
+
+test("the close question says who works on what, in one sentence for each state", () => {
+  const { question } = load("mods/confirm/question.js", "{ question }");
+  const end = { name: "Codex (Add retry jitter)" };
+  expect(question(end, "working")).toBe('Codex is working on "Add retry jitter".\nClosing ends it.');
+  expect(question({ name: "Claude Code (Flaky test)" }, "permission")).toBe('Claude Code is asking for permission in "Flaky test".\nClosing ends it.');
+  expect(question({ name: "Codex" }, "question")).toBe("Codex has a question.\nClosing ends it.");
+  expect(question({ name: "zsh" }, null)).toBe("zsh is running.\nClosing ends it.");
+  expect(question({ ...end, helper: true }, "working")).toStartWith("Codex, a helper, is working");
+  // Said once: the glyph leads the sentence, no state word and no Esc beside it.
+  const said = words(question_());
+  expect(said).not.toMatch(/Working|Esc/);
+  function question_() {
+    return made(load("mods/confirm/main.js", "Confirm", {
+      terminals: () => [{ address: "t1", state: "live", program: claude, report: { state: "working" }, labels: {} }],
+      props: () => ({ title: "Close this pane?", command: { name: "pane.close" }, ends: [{ terminal: "t1", ...end, state: "working" }] }),
+    })).render();
+  }
+});
+
+test("Copied goes back to Copy", () => {
+  const timers: [number, (cx: any) => void][] = [];
+  const { Copied, COPIED_MS } = load("mods/toast/copied.js", "{ Copied, COPIED_MS }");
+  const copied = new Copied({ after: (ms: number, then: any) => { timers.push([ms, then]); return { cancel() {} }; } });
+  const label = () => words(copied.pill(t, "c", "hc machine login vps", "Copy command"));
+  expect(label()).toBe("Copy command");
+  const wrote: string[] = [];
+  press(copied.pill(t, "c", "hc machine login vps"), { write_to_clipboard: (s: string) => wrote.push(s), notify() {}, stop_propagation() {} });
+  expect(wrote).toEqual(["hc machine login vps"]);
+  expect(label()).toBe("Copied");
+  expect(timers[0][0]).toBe(COPIED_MS);
+  timers[0][1]({ notify() {} });
+  expect(label()).toBe("Copy command");
+});
+
+test("Retry is off while the machine is being dialled", () => {
+  const retry = (state: string) => byId(notice(state), "mn-retry-laptop");
+  expect(has(retry("offline"), "on_click")).toBe(true);
+  expect(has(retry("reconnecting"), "on_click")).toBe(false);
+  expect(words(retry("reconnecting"))).toBe("Retry");
+});
+
+test("the alert says what is asked only when the row does", () => {
+  expect(words(toast("Edit tests/test_retry.py"))).toContain("Edit tests/test_retry.py");
+  expect(words(toast())).toBe("Flaky test|Permission|Review");
+});
+
+test("no key is listed by its command's id, and one action has one row with all its keys", () => {
+  const { listed } = load("mods/help/main.js", "{ listed }");
+  const shipped = JSON.parse(readFileSync(join(import.meta.dir, "../defaults/keys.json"), "utf8"));
+  const bound = Object.entries(shipped).flatMap(([section, keys]) => Object.entries(keys as object).map(([k, action]) => ({ section, keys: k, action })));
+  const rows = listed(bound, false).flatMap(([, rows]: any) => rows);
+  const titles = rows.map((r: any) => r.title);
+  for (const title of titles) expect(title).not.toMatch(/[_:]|^\w+ (select|go|new|next|prev|close|split|rename)\b/);
+  expect(titles).toEqual(expect.arrayContaining(["Split right", "Space 1", "Tab 9", "All commands", "Show or hide sidebar", "Focus pane left"]));
+  expect(new Set(rows.map((r: any) => r.id)).size).toBe(rows.length);
+  expect(rows.find((r: any) => r.title === "Focus pane left").caps).toEqual(["Alt H", "Alt Left"]);
+  for (const r of rows) expect(r.icon).toEndWith(".svg");
+  expect(listed(bound, false, "alt h").flatMap(([, rows]: any) => rows).map((r: any) => r.title)).toEqual(["Focus pane left"]);
+});
+
+test("Keys stands alone beside the sidebar, and leads to Settings and to all keys", () => {
+  const ran: unknown[][] = [];
+  const Page = load("frame/settings/main.js", "Settings", { props: () => ({ section: "keyboard", alone: true, overlay: "help" }), run: (...a: unknown[]) => ran.push(a), nextCommand: () => new Promise(() => {}) });
+  globalThis.window = { viewport_size: () => ({ width: 1100, height: 660 }) } as any;
+  const view = made(Page);
+  const tree = view.render(cx);
+  expect(byId(tree, "st-nav")).toBeUndefined();
+  expect(words(byId(tree, "page-crumbs"))).toBe("Settings|/|Keys");
+  press(byId(tree, "page-step-0"));
+  press(byId(tree, "st-all-keys"));
+  expect(ran).toEqual([["app.settings"], ["mod.open", { name: "help" }]]);
+});
+
+test("Settings lists its pages, walks them with the arrows, and Esc or its head leaves", () => {
+  const closed: string[] = [];
+  const Page = load("frame/settings/main.js", "Settings", { props: () => ({ overlay: "settings" }), closeOverlay: (id: string) => closed.push(id), nextCommand: () => new Promise(() => {}) });
+  globalThis.window = { viewport_size: () => ({ width: 800, height: 660 }) } as any;
+  const view = made(Page);
+  view.handle = { focus() {}, is_focused: () => true };
+  view.enterHerd = () => {};
+  const key = (key: string) => last(view.render(cx), "on_key_down")({ key }, cx);
+  key("down");
+  expect(view.section).toBe("look");
+  key("up");
+  key("up");
+  expect(view.section).toBe("privacy");
+  view.section = "machines";
+  key("escape");
+  press(byId(view.render(cx), "st-leave"));
+  expect(closed).toEqual(["settings", "settings"]);
+});

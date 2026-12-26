@@ -1,8 +1,8 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { loadMod } from "./mods.ts";
 
 const source = await readFile(new URL("../defaults/mods/changes/main.js", import.meta.url), "utf8");
-const filesSource = await readFile(new URL("../defaults/mods/files/main.js", import.meta.url), "utf8");
 const rowsSource = source.slice(source.indexOf("const untab ="), source.indexOf("\nexport default class"));
 const diffRows = new Function(`${rowsSource}; return diffRows;`)();
 
@@ -20,19 +20,20 @@ type Answer<T> = T & { wait?: Promise<void>; fail?: boolean };
 // The panel on a machine with git repos /repo-a and /repo-b; any other folder is not a repo.
 // Each git status in a repo, and each read of a file, takes the next answer queued for it, after its
 // wait; without one, a repo has one untracked file (a.txt, b.txt) and a file reads "text".
-async function panel(statuses: Record<string, Answer<{ files: string[] }>[]> = {}, reads: Record<string, Answer<{ text: string }>[]> = {}, both = false, startDelay = 50) {
+async function panel(statuses: Record<string, Answer<{ files: string[] }>[]> = {}, reads: Record<string, Answer<{ text: string }>[]> = {}, both = false, startDelay = 50, given: Record<string, unknown> = {}) {
   const at = { cwd: "/repo-a", active: true };
   const directoryEntries = new Set(["a.txt"]);
   const asked: string[] = [], vm = {};
   let now = 1;
   const sleepers: { at: number, wake: () => void }[] = [];
   const watches = new Set<(paths: string[]) => void>();
-  const define = (source: string) => new Function("View", "InputState", "spaces", "panes", "focused", "exec", "readTextFile", "watchFolder", "window", "globalThis", "Date",
-    source.replace(/^import .*;\n/gm, "").replace("export default class", "return class"))(
-    class {},
-    { new: () => ({ on() {}, value: () => "", set_value() {} }) },
-    () => [{ active: true, folder: at.cwd, machine: null }], () => [], () => null,
-    async (command: string, args: string[], { cwd }: { cwd: string }) => {
+  const app: Record<string, unknown> = {
+    View: class {},
+    InputState: { new: () => ({ on() {}, value: () => "", set_value() {} }) },
+    spaces: () => [{ active: true, folder: at.cwd, machine: null }],
+    panes: () => [],
+    focused: () => null,
+    exec: async (command: string, args: string[], { cwd }: { cwd: string }) => {
       if (command === "sh") return { code: 0, stdout: [...directoryEntries].map(entry => `f\0${entry}\0`).join(""), stderr: "" };
       const repo = /^\/repo-[ab]/.exec(cwd)?.[0];
       if (!repo) return { code: 128, stdout: "", stderr: "not a git repository" };
@@ -47,22 +48,26 @@ async function panel(statuses: Record<string, Answer<{ files: string[] }>[]> = {
       if (args.includes("HEAD")) return { code: 128, stdout: "", stderr: "no HEAD" };
       return { code: 0, stdout: "", stderr: "" };
     },
-    async (path: string) => {
+    readTextFile: async (path: string) => {
       const answer = reads[path]?.shift() ?? { text: "text\n" };
       await answer.wait;
       return answer.text;
     },
-    () => {
+    watchFolder: () => {
       let deliver!: (paths: string[]) => void;
       const promise = new Promise<string[]>(resolve => { deliver = resolve; watches.add(resolve); });
       return Object.assign(promise, { cancel() { watches.delete(deliver); deliver([]); } });
     },
-    () => ({ active: at.active }), vm, { now: () => now },
-  );
-  const Changes = define(source), view = new Changes();
+    window: () => ({ active: at.active }),
+    globalThis: vm,
+    Date: { now: () => now },
+    VirtualListScrollHandle: { new: () => ({ scroll_to_item() {} }) }, EditorState: {}, ...given,
+  };
+  const define = (mod: string, name: string) => loadMod(`defaults/mods/${mod}/main.js`, name, app);
+  const Changes = define("changes", "Changes"), view = new Changes();
   const ticks: ((cx: unknown) => void)[] = [];
   const cx = {
-    focus_handle: () => ({}),
+    focus_handle: () => ({ focus() {}, is_focused: () => true }),
     timer: { every(_interval: number, tick: (cx: unknown) => void) { ticks.push(tick); } },
     sleep(ms: number) { return new Promise<void>(wake => sleepers.push({ at: now + ms, wake })); },
     notify() {},
@@ -86,7 +91,7 @@ async function panel(statuses: Record<string, Answer<{ files: string[] }>[]> = {
     await settled();
   };
   view.init({}, cx);
-  const files = both ? new (define(filesSource))() : null;
+  const files = both ? new (define("files", "Files"))() : null;
   files?.init({}, cx);
   await settled();
   await wait(startDelay);
@@ -104,7 +109,7 @@ async function panel(statuses: Record<string, Answer<{ files: string[] }>[]> = {
     wait,
     poll: async () => { for (const tick of ticks) tick(cx); await settled(); await wait(50); },
     paths: () => view.files.map((f: { path: string }) => f.path),
-    preview: () => view.rows.map((r: { text: string }) => r.text),
+    preview: () => view.rows.filter((r: { kind: string }) => r.kind !== "file").map((r: { text: string }) => r.text),
   };
 }
 
@@ -244,4 +249,77 @@ test("Files and Changes space out watch scans, pause while unfocused and catch u
   expect(h.files.marks).toEqual({ "/repo-a/a.txt": "A" });
   await h.poll();
   expect(h.asked).toEqual(["/repo-a", "/repo-a"]);
+});
+
+// ---- what it draws
+
+type Drawn = { tag: string; args: any[]; calls: [string, any[]][]; kids: any[] };
+function el(tag: string, ...args: any[]): any {
+  const node: Drawn = { tag, args, calls: [], kids: [] };
+  const proxy: any = new Proxy(node, { get: (target, key: string) => (key in target ? (target as any)[key] : (...a: any[]) => {
+    if (key === "when") { if (a[0]) a[1](proxy); } else if (key === "child") target.kids.push(a[0]);
+    else if (key === "children") target.kids.push(...a[0]); else target.calls.push([key, a]);
+    return proxy;
+  }) });
+  return proxy;
+}
+const all = (n: any): any[] => (n?.kids ? [n, ...n.kids.flatMap(all)] : []);
+const words = (n: any): string => (typeof n === "string" ? n : (n?.kids ?? []).map(words).join(""));
+const said = (n: any, name: string) => n.calls.findLast(([k]: [string]) => k === name)?.[1];
+const drawing = {
+  div: () => el("div"), h_flex: () => el("h_flex"), v_flex: () => el("v_flex"), svg: (p: string) => el("svg", p), Input: { new: () => el("input") },
+  Button: { new: (id: string) => el("button").id(id) }, Scrollbar: { vertical: () => el("scrollbar") }, settings: () => ({ font_size: 14 }), props: () => ({ bare: true }),
+  theme: () => ({ done: "green", error: "red", added: "green-ground", removed: "red-ground", dim: "dim", foreground: "ink", control: "neutral", ring: "ring" }),
+  shared: () => ["changes"], layoutOptions: () => ({}), setShared() {}, run() {},
+  v_virtual_list: (_id: string, count: number, sizes: number[], _key: unknown, draw: any) => el("list", sizes).children(draw({ start: 0, end: count })),
+};
+const LINE = 20;
+
+test("Changes shows each file as a block of its own, its lines under its head, and folds one", async () => {
+  const h = await panel({ "/repo-a": [{ files: ["a.txt", "b.txt"] }] }, { "/repo-a/a.txt": [{ text: "one\ntwo\n" }], "/repo-a/b.txt": [{ text: "three\n" }] }, false, 50, drawing);
+  const list = () => all(h.view.render(h.cx)).find((n) => n.tag === "list");
+  // Heads of 44 and lines of 20, all open.
+  expect(list().args[0]).toEqual([44, LINE, LINE, LINE, 44, LINE, LINE]);
+  expect(list().kids.map(words)).toEqual(["a.txt+2", "@@ -0,0 +1,2 @@", "1+one", "2+two", "b.txt+1", "@@ -0,0 +1,1 @@", "1+three"]);
+  // An added line: its ground, a bar of 3 in its color, its sign.
+  const added = list().kids[2];
+  expect(said(added, "bg")).toEqual(["green-ground"]);
+  expect([said(added.kids[0], "w"), said(added.kids[0], "bg")]).toEqual([[3], ["green"]]);
+  said(list(), "on_item_click")[0]("file:a.txt", h.cx);
+  expect(list().kids.map(words)).toEqual(["a.txt+2", "b.txt+1", "@@ -0,0 +1,1 @@", "1+three"]);
+  // By keyboard: down to the next file, Enter folds it. The message box keeps its own keys.
+  const press = (key: string) => said(h.view.render(h.cx), "on_key_down")[0]({ key }, { ...h.cx, stop_propagation() {} });
+  press("down");
+  press("enter");
+  expect(list().kids.map(words)).toEqual(["a.txt+2", "b.txt+1"]);
+  h.view.typing = true;
+  press("enter");
+  expect(list().kids.map(words)).toEqual(["a.txt+2", "b.txt+1"]);
+});
+
+test("Changes never says +0 or -0, and is headed Changes, working tree", async () => {
+  const h = await panel({ "/repo-a": [{ files: ["a.txt"] }] }, { "/repo-a/a.txt": [{ text: "" }] }, false, 50, drawing);
+  const tree = h.view.render(h.cx);
+  expect(words(all(tree).find((n) => n.tag === "list").kids[0])).toBe("a.txt");
+  expect(words(tree)).toStartWith("Changesworking tree");
+});
+
+test("Commit is a neutral pill over the whole row, and asks for its message first", async () => {
+  const h = await panel({}, {}, false, 50, drawing);
+  let focused = 0;
+  h.view.input.focus = () => { focused++; };
+  const pill = all(h.view.render(h.cx)).find((n) => said(n, "id")?.[0] === "commit");
+  expect([words(pill), said(pill, "bg"), said(pill, "w_full")]).toEqual(["Commit", ["neutral"], []]);
+  said(pill, "on_click")[0]({}, h.cx);
+  expect([focused, Boolean(h.view.busy)]).toEqual([1, false]);
+});
+
+test("only the first files open by themselves, the rest when asked", async () => {
+  const files = Array.from({ length: 25 }, (_, i) => `f${String(i).padStart(2, "0")}.txt`);
+  const h = await panel({ "/repo-a": [{ files }] });
+  expect(files.filter((f) => h.view.isOpen(f))).toHaveLength(20);
+  expect(h.view.diffs.size).toBe(20);
+  h.view.fold(files[24], h.cx);
+  await settled();
+  expect(h.view.diffs.has(files[24])).toBe(true);
 });
