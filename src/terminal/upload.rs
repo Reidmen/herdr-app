@@ -60,9 +60,11 @@ impl Upload {
     fn reasons(&self, failed: &[Failure]) -> Vec<String> {
         let why = |(_, why): &Failure| match why {
             None => format!("{} did not answer", self.machine),
-            // The core's own words name its method.
-            Some(why) if why.contains("8 MB") => "Too large, 8 MB at most".to_owned(),
-            Some(why) => why.clone(),
+            // The core's own words name its method ("at most 8 MB per put").
+            Some(why) => match why.split_once(" MB").and_then(|(before, _)| before.rsplit(|c: char| !c.is_ascii_digit()).next()) {
+                Some(most) if !most.is_empty() && why.contains("at most") => format!("Too large, {most} MB at most"),
+                _ => why.clone(),
+            },
         };
         match failed {
             [one] => vec![why(one)],
@@ -189,6 +191,8 @@ mod tests {
         let failed = |list: &[(&str, Option<&str>)]| upload(State::Failed(list.iter().map(|(p, w)| (p.into(), w.map(str::to_owned))).collect()), list.len());
         assert_eq!(failed(&[("/w/a.png", None), ("/w/b.png", None)]).words().1, ["2 files: vps did not answer"]);
         let mixed = failed(&[("/w/a.png", Some("at most 8 MB per put")), ("/w/b.png", None)]);
+        assert_eq!(failed(&[("/w/a.png", Some("too big to send to vps (16 MB at most)"))]).words().1, ["Too large, 16 MB at most"]);
+        assert_eq!(failed(&[("/w/a.png", Some("disk full, 0 MB left"))]).words().1, ["disk full, 0 MB left"]);
         assert_eq!(mixed.words().1, ["a.png: Too large, 8 MB at most", "b.png: vps did not answer"]);
         assert_eq!(mixed.height() - failed(&[("/w/a.png", None)]).height(), z(LINE));
         let names: Vec<String> = (0..7).map(|n| format!("/w/{n}")).collect();

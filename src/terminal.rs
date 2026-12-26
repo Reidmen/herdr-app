@@ -4346,7 +4346,7 @@ mod tests {
         assert_eq!(words(cx), None);
         assert!(!path.exists());
 
-        send(cx, None, failed(Some("file over 8 MB")));
+        send(cx, None, failed(Some("at most 8 MB per put")));
         assert_eq!(words(cx), Some(("Not attached", vec!["Too large, 8 MB at most".to_owned()])));
 
         send(cx, None, super::Sent { there: vec!["/tmp/photo.jpg".into()], ..Default::default() });
@@ -6265,6 +6265,9 @@ mod tests {
         let two = refusal_notice(&[("a.mp4".into(), why.clone()), ("b.mov".into(), why.clone())]).unwrap();
         assert_eq!(two.0, "Couldn't send 2 files");
         assert_eq!(two.1, why);
+        // Two reasons: each file has its own.
+        let mixed = refusal_notice(&[("a.mp4".into(), why.clone()), ("src".into(), "it is a folder".into())]).unwrap();
+        assert_eq!(mixed.1, format!("a.mp4: {why}\nsrc: it is a folder"));
     }
 
     #[test]
