@@ -4,6 +4,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, machines, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
 import { STATES, hue, reader, stateMark, urgency } from "./reason.js";
+import { MenuKeys, menuPanel } from "./menu-panel.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -80,7 +81,7 @@ function icon(p, size, color) {
 
 export default class Agents extends View {
   init(_props, cx) {
-    if (props()?.sortMenu) return;
+    if (props()?.sortMenu) { this.keys = new MenuKeys(cx); return; }
     this.folded = new Set();
     // Each agent's last state and when it changed (ms), kept across restarts.
     try { this.changed = JSON.parse(localStorage.getItem("changed") ?? "{}"); } catch { this.changed = {}; }
@@ -140,28 +141,9 @@ export default class Agents extends View {
 
   sortMenu(t) {
     const on = sortOf().id;
-    return v_flex()
-      .w_full()
-      .p(5)
-      .bg(t.popover)
-      .text_size(12.8)
-      .child(div().px(8).pt(4).pb(6).text_size(11).text_color(t.dim).child("Sort agents"))
-      .children(SORTS.map((s) => h_flex()
-        .id(`sort-${s.id}`)
-        .h(31)
-        .px(8)
-        .gap(9)
-        .rounded(7)
-        .items_center()
-        .text_color(t.foreground)
-        .hover((el) => el.bg(t.hover))
-        .on_click(() => {
-          setShared("agents.sort", s.id);
-          closeOverlay(props().overlay);
-        })
-        .child(svg(`mods/workspace-chrome/${s.icon}.svg`).size(16).flex_none().text_color(t.muted))
-        .child(div().flex_1().child(s.label))
-        .when(s.id === on, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(16).flex_none().text_color(t.foreground)))));
+    const items = SORTS.map((s) => ({ key: s.id, label: s.label, icon: s.icon, checked: s.id === on }));
+    const close = () => closeOverlay(props().overlay);
+    return menuPanel(t, "sort-agents", this.keys, items, (item) => { setShared("agents.sort", item.key); close(); }, close);
   }
 
   peek(addr) {
@@ -445,7 +427,7 @@ export default class Agents extends View {
                 .text_size(11)
                 .text_color(t.dim)
                 .hover((s) => s.text_color(t.foreground))
-                .on_click(() => openOverlay({ mod: "agents", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }))
+                .on_click(() => openOverlay({ mod: "agents", kind: "popup", width: 0, props: { sortMenu: true } }))
                 .accessibility_label(`Sort agents: ${sort.label}`)
                 .tooltip(`Sort agents: ${sort.label}`)
                 .child(svg("mods/workspace-chrome/arrow-down-wide-narrow.svg").size(16)),

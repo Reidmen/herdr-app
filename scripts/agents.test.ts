@@ -1,5 +1,6 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { loadMod } from "./mods.ts";
 
 const strip = async (file: string) => (await readFile(new URL(`../defaults/mods/agents/${file}`, import.meta.url), "utf8"))
   .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
@@ -123,8 +124,6 @@ function textOf(node: any): string {
 }
 
 test("a failed agent check keeps cached launchable agents and shows an error instead of missing agents", async () => {
-  const menuSource = (await readFile(new URL("../defaults/mods/new-menu/main.js", import.meta.url), "utf8"))
-    .replace(/^import .*;\n/gm, "").replace("export default class NewMenu", "class NewMenu");
   const cached = [
     { key: "claude", name: "Claude Code", run: ["claude"], installed: true },
     { key: "codex", name: "Codex", run: ["codex"], installed: false },
@@ -137,7 +136,7 @@ test("a failed agent check keeps cached launchable agents and shows an error ins
       theme: () => ({}), props: () => ({}), keys: () => [], window: () => ({ platform: "macos" }), panes: () => [], home: () => "/home/test",
       div: element, svg: element, image: element, h_flex: element, v_flex: element,
     };
-    const NewMenu = new Function(...Object.keys(globals), `${menuSource}; return NewMenu;`)(...Object.values(globals));
+    const NewMenu = loadMod("defaults/mods/new-menu/main.js", "NewMenu", globals);
     const menu = new NewMenu();
     let task: Promise<void>;
     menu.init({}, { focus_handle: () => ({ focus() {} }), spawn: (run: (cx: unknown) => Promise<void>) => { task = run({ notify() {} }); } });

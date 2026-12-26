@@ -3,11 +3,12 @@
 // ↑/↓ move, Enter runs, Esc closes. An item is [label, command, args];
 // a command "worktree" opens the worktree dialog instead.
 
-import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, openOverlay, theme, keys, window, terminals, spaces, panes, exec, agents, machines, shared } from "herdr";
+import { View } from "gpui-kit";
+import { run, props, closeOverlay, openOverlay, theme, terminals, spaces, panes, exec, agents, machines, shared } from "herdr";
 import { sendEsc } from "./esc.js";
 import { reader } from "./reason.js";
+import { MenuKeys, menuPanel } from "./menu-panel.js";
+import { shortcut } from "./shortcut.js";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s) {
@@ -58,7 +59,7 @@ function items(p, git) {
       return [
         ...(inTab
           ? [
-              ["Rename", "pane.rename", { pane: tg.pane }],
+              ["Rename pane", "pane.rename", { pane: tg.pane }],
               ["Split right", "pane.split", { direction: "right", pane: tg.pane }],
               ["Split down", "pane.split", { direction: "down", pane: tg.pane }],
               ["Zoom", "pane.zoom", { pane: tg.pane }],
@@ -102,9 +103,9 @@ function items(p, git) {
   }
 }
 
-// An item's own name: what it runs, never its place. The list is built again as
+// A row's own name: what it runs, never its place. The list is built again as
 // agents start and finish, so a place can hold another item a moment later.
-function keyOf([, command, args]) {
+function nameOf([, command, args]) {
   return [command, args?.direction ?? args?.to ?? args?.action ?? args?.name].filter(Boolean).join(":");
 }
 
@@ -132,67 +133,26 @@ function menuIcon(command, args) {
   return name.includes("/") ? name : `mods/workspace-chrome/${name}.svg`;
 }
 
-function formatShortcut(keys, mac) {
-  const labels = mac
-    ? { control: "⌃", alt: "⌥", shift: "⇧", platform: "⌘", function: "Fn" }
-    : { control: "Ctrl", alt: "Alt", shift: "⇧", platform: "Super", function: "Fn" };
-  const modifier = new Map([
-    ["ctrl", "control"], ["alt", "alt"], ["shift", "shift"], ["fn", "function"],
-    ["cmd", "platform"], ["super", "platform"], ["win", "platform"],
-    ["secondary", mac ? "platform" : "control"],
-  ]);
-  const keyLabels = new Map([...Object.entries(labels), ["escape", "Esc"], ["pageup", "Page Up"], ["pagedown", "Page Down"]]);
-  const lowerAscii = text => text.replace(/[A-Z]/g, letter => letter.toLowerCase());
-
-  return (keys ?? "").split(/\p{White_Space}+/u).filter(Boolean).map(stroke => {
-    const parts = stroke.split("-");
-    const held = new Set();
-    let key;
-    for (let i = 0; i < parts.length; i++) {
-      const part = parts[i];
-      const lower = lowerAscii(part);
-      const mod = modifier.get(lower);
-      if (mod) {
-        held.add(mod);
-      } else if (i === parts.length - 1) {
-        if (/^[A-Z]$/.test(part)) held.add("shift");
-        key = lower;
-      } else if (parts[i + 1] === "" && stroke.endsWith("-")) {
-        key = "-";
-        break;
-      } else if (parts[i + 1].length > 1 && parts[i + 1].startsWith(">")) {
-        key = part;
-        i++;
-      } else {
-        return stroke;
-      }
-    }
-    // A modifier-only stroke presses the first held key in GPUI's priority order.
-    if (key === undefined) {
-      key = ["shift", "control", "alt", "platform", "function"].find(mod => held.has(mod));
-      if (key === undefined) return stroke;
-      held.delete(key);
-    }
-    const first = [...key][0] ?? "";
-    const label = keyLabels.get(key) ?? first.toUpperCase() + key.slice(first.length);
-    return [...Object.keys(labels).filter(mod => held.has(mod)).map(mod => labels[mod]), label].join(mac ? "" : " ");
-  }).join(", ");
+// Send Esc and Close stand apart from the rest; with both, one line over the pair.
+function separated(command, before) {
+  return command === "terminal.send_key" || (command.endsWith(".close") && before !== "terminal.send_key")
+    || command === "app.help" || (command === "app.theme" && before !== "app.theme");
 }
 
-// The key bound to a command, for the hint on the right.
-function shortcut(name, args) {
-  // `pane.split:right` binds pane.split with { direction: "right" }.
-  const value = args && Object.values(args)[0];
-  const k = keys().find((b) => b.section === "global" && (b.action === name || b.action === `${name}:${value}`));
-  return formatShortcut(k?.keys, window()?.platform === "macos");
+// The rows as the shared menu draws them. `pane.split:right` binds pane.split
+// with { direction: "right" }.
+export function rows(list) {
+  return list.map((it, i) => ({
+    key: nameOf(it), label: it[0], icon: menuIcon(it[1], it[2]), danger: ends(it),
+    separated: i > 0 && separated(it[1], list[i - 1][1]),
+    hint: it[1] === "terminal.send_key" ? "" : shortcut(`${it[1]}:${it[2] && Object.values(it[2])[0]}`, it[1]),
+  }));
 }
 
 export default class Menu extends View {
   init(_props, cx) {
-    this.at = null; // the highlighted item's key; null until the first draw
     this.git = null;
-    this.handle = cx.focus_handle();
-    this.handle.focus();
+    this.keys = new MenuKeys(cx);
     const p = props();
     const space = p?.tab === "space" && spaces().find((s) => s.id === p.target?.id);
     const folder = space && place(space);
@@ -206,7 +166,7 @@ export default class Menu extends View {
   // Runs the item that was drawn. One that is gone does nothing: what took its
   // place is not what was chosen.
   choose(drawn, cx) {
-    const it = drawn && items(props(), this.git).find((now) => keyOf(now) === keyOf(drawn));
+    const it = items(props(), this.git).find((now) => nameOf(now) === drawn.key);
     if (!it) return cx.notify();
     closeOverlay(props()?.overlay);
     if (it[1] === "terminal.send_key") sendEsc(it[2].terminal);
@@ -214,51 +174,8 @@ export default class Menu extends View {
     else run(it[1], it[2]);
   }
 
-  render(cx) {
-    const t = theme();
-    const list = items(props(), this.git);
-    this.at ??= list.length ? keyOf(list[0]) : null;
-    // -1: the highlighted item is gone, so nothing is highlighted until a key moves.
-    const at = () => list.findIndex((it) => keyOf(it) === this.at);
-    const move = (to) => { this.at = list.length ? keyOf(list[to]) : null; };
-    return v_flex()
-      .id("menu")
-      .track_focus(this.handle)
-      .w_full()
-      .min_h(0)
-      .p(5)
-      .bg(t.popover)
-      .text_size(12.8)
-      .on_key_down((e, cx) => {
-        if (e.key === "down") move((at() + 1) % list.length);
-        else if (e.key === "up") move((Math.max(at(), 0) + list.length - 1) % list.length);
-        else if (e.key === "enter") this.choose(list[at()], cx);
-        else if (e.key === "escape") closeOverlay(props().overlay);
-        else return;
-        cx.notify();
-      })
-      .children(
-        list.map((it, i) =>
-          v_flex()
-            // Send Esc and Close stand apart from the rest; with both, one line over the pair.
-            .when(i > 0 && (it[1] === "terminal.send_key" || (it[1].endsWith(".close") && list[i - 1][1] !== "terminal.send_key") || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
-            .child(h_flex()
-            .id(`mi-${keyOf(it)}`)
-            .h(31)
-            .px(8)
-            .gap(9)
-            .rounded(7)
-            .items_center()
-            .justify_between()
-            // Red for what ends something.
-            .text_color(ends(it) ? t.error ?? t.blocked : t.foreground)
-            .when(keyOf(it) === this.at, (el) => el.bg(t.selected))
-            .hover((s) => s.bg(t.hover))
-            .on_click((_e, cx) => this.choose(it, cx))
-            .child(svg(menuIcon(it[1], it[2])).size(16).flex_none().text_color(ends(it) ? t.error ?? t.blocked : t.muted))
-            .child(div().flex_1().min_w(0).truncate().child(it[0]))
-            .child(div().text_size(11).text_color(t.dim).child(shortcut(it[1], it[2])))),
-        ),
-      );
+  render() {
+    return menuPanel(theme(), "menu", this.keys, rows(items(props(), this.git)), (item, cx) => this.choose(item, cx),
+      () => closeOverlay(props().overlay));
   }
 }

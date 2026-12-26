@@ -3,12 +3,12 @@
 import { test, expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { loadMod } from "./mods.ts";
 
 const root = join(import.meta.dir, "..");
 const read = (path: string) => readFileSync(join(root, path), "utf8");
-const strip = (path: string) => read(path).replace(/^import [\s\S]*?;\n/gm, "").replace(/^export default /gm, "").replace(/^export /gm, "");
 function load(path: string | string[], names: Record<string, unknown>, result: string): any {
-  return new Function(...Object.keys(names), `${[path].flat().map(strip).join("\n")}\nreturn ${result};`)(...Object.values(names));
+  return loadMod([path].flat().at(-1)!, result, { settings: () => ({}), Button: { new: (id: string) => el("button").id(id) }, ...names });
 }
 const ESC = ["defaults/mods/sheet-pane/reason.js", "defaults/mods/sheet-pane/esc.js"];
 
@@ -196,8 +196,8 @@ function menu(terminals: any[], panes: any[] = [{ pane: "p1", tab: "c1", termina
   }, "Menu");
   const draw = (tab: string, at: unknown) => {
     target = { tab, target: at };
-    const view = Object.assign(new Menu(), { at: -1, git: null });
-    const rows = all(view.render({})).filter((n) => n?.calls?.some(([k, a]: [string, any[]]) => k === "id" && /^mi-/.test(a[0])));
+    const view = Object.assign(new Menu(), { keys: { on: () => false }, git: null });
+    const rows = all(view.render({})).filter((n) => n?.calls?.some(([k, a]: [string, any[]]) => k === "id" && /^menu-item-/.test(a[0])));
     return { view, rows, labels: rows.map((r) => words(kids(r)[1])[0]) };
   };
   return { draw, sent, ran };
@@ -235,21 +235,22 @@ test("Close names what it ends, in red", () => {
   const two = menu([codex, { ...codex, address: "t2" }], [{ pane: "p1", tab: "c1", terminal: "t1" }, { pane: "p2", tab: "c1", terminal: "t2" }]);
   const tab = two.draw("tab", { id: "c1" });
   expect(tab.labels.at(-1)).toBe("Close, ends 2 agents");
-  expect([arg(tab.rows.at(-1), "text_color"), arg(kids(tab.rows.at(-1))[0], "text_color")]).toEqual(["#f00", "#f00"]);
+  expect([arg(tab.rows.at(-1), "text_color"), arg(kids(kids(tab.rows.at(-1))[0])[0], "text_color")]).toEqual(["#f00", "#f00"]);
   expect(arg(tab.rows[0], "text_color")).toBe("#111");
 });
 
 test("the New menu says where it will start before you choose", () => {
   const where = (space: any, panes: any[]) => {
-    const New = load("defaults/mods/new-menu/main.js", { View: class {}, ...gpui, panes: () => panes, home: () => "/home/me" }, "NewMenu");
+    const New = load("defaults/mods/new-menu/main.js", { View: class {}, ...gpui, panes: () => panes, home: () => "/home/me", shared: () => "studio" }, "NewMenu");
     return new New().where({}, space);
   };
   const space = { machine: null, folder: "/home/me/old", tabs: [{ id: "c1", active: true }, { id: "c2" }] };
   const local = where(space, [{ tab: "c2", cwd: "/elsewhere", focused: false }, { tab: "c1", cwd: "/home/me/lumen", focused: true }]);
-  expect(words(local)).toEqual(["New", "This computer", "~/lumen"]);
+  expect(words(local)).toEqual(["studio", "~/lumen"]);
   expect(all(local).filter((n) => n?.tag === "svg").map((n) => n.args[0])).toEqual(["mods/workspace-chrome/monitor.svg", "mods/workspace-chrome/folder.svg"]);
-  // With no live folder yet, the one the space was made in; a remote path stays whole.
-  expect(words(where({ ...space, machine: "vps", folder: "/home/me/x" }, []))).toEqual(["New", "vps", "/home/me/x"]);
+  // With no live folder yet, the one the space was made in; a remote home is short too.
+  expect(words(where({ ...space, machine: "vps", folder: "/home/me/x" }, []))).toEqual(["vps", "~/x"]);
+  expect(words(where({ ...space, machine: "vps", folder: "/srv/me" }, []))).toEqual(["vps", "/srv/me"]);
 });
 
 test("each pane header keeps the state, and has the pane say what an Esc is doing", () => {

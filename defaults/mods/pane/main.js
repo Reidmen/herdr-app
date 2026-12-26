@@ -70,7 +70,7 @@ export default class Pane extends View {
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => {
         cx.stop_propagation();
-        openOverlay({ mod: layout()?.terminal_menu ?? "menu", kind: "popup", width: 260, height: 320,
+        openOverlay({ mod: layout()?.terminal_menu ?? "menu", kind: "popup", ...(layout()?.terminal_menu ? { width: 260, height: 320 } : { width: 0 }),
           props: { tab: "pane", target: { pane: p.pane, terminal: p.terminal } } });
       })
       .child(svg("mods/workspace-chrome/ellipsis.svg").size(20));
