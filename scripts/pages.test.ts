@@ -144,6 +144,8 @@ test("a close question follows what became of its programs: ended ones say so, a
   };
   const one = ask(ends.slice(0, 1)), three = ask(ends);
   expect(three.said()).toBe("Closing ends all of these.|Codex (Add retry jitter)|Working|Claude Code|Needs you|zsh");
+  const eight = Array.from({ length: 8 }, (_, i) => ({ terminal: `vps/t${i}`, name: "Codex", state: "working" }));
+  expect(ask(eight).said()).toStartWith("Closing ends all 8 of these.|");
   // Codex finished and left its shell; Claude Code's terminal is gone.
   world.terminals = [live("vps/t1", null), live("vps/t3", null)];
   expect(three.said()).toBe("Closing ends all of these.|Codex (Add retry jitter)|Ended|Claude Code|Ended|zsh");

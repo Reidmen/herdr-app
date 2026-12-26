@@ -31,6 +31,9 @@ function stateNow(end) {
 // quarter of the text's size in the app's font), so the next lines start at the edge.
 const INDENT = "\u00a0".repeat(6);
 
+// More than are counted at a glance.
+const MANY = 5;
+
 export default class Confirm extends View {
   init(_props, cx) {
     this.handle = cx.focus_handle();
@@ -93,6 +96,7 @@ export default class Confirm extends View {
     const mark = this.mark(t, stateNow(end));
     return h_flex()
       .id(`end-${end.terminal}`)
+      .tooltip(end.name)
       .flex_none()
       .h(24)
       .gap(10)
@@ -117,7 +121,8 @@ export default class Confirm extends View {
       return box.child(div().relative().flex_none().child(`${INDENT}${question(end, state, machineOf(end.terminal))}`)
         .child(div().absolute().left(0).top(2).child(this.mark(t, state, null))));
     }
-    return box.child(text("Closing ends all of these.")).children(ends.map((end) => this.row(t, end)));
+    // A long list scrolls: how many is said first.
+    return box.child(text(ends.length > MANY ? `Closing ends all ${ends.length} of these.` : "Closing ends all of these.")).children(ends.map((end) => this.row(t, end)));
   }
 
   // The dialog keeps the keyboard and rings the pill it is on, so the pills
