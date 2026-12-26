@@ -232,7 +232,7 @@ you resize it) from the panes. The sidebar's top row is Search, More
 footer. Spaces is a shelf under the agents: each row has the state that
 matters most, the machine, the branch and one count, spaces without an
 agent fold under Empty spaces, and only a machine that needs a hand gets a
-header. The tab row is a breadcrumb (project, then the tab or tabs, then
+header, which stays in sight while the shelf is closed. The tab row is a breadcrumb (project, then the tab or tabs, then
 New) with Changes and Files at the right; with changed files the Changes
 button reads "2 files +24 -6" (lines of new, untracked files not counted).
 Pane headers leave out folder and branch,

@@ -73,7 +73,7 @@ test("More holds what the footer and the toggle held", () => {
 });
 
 type Report = { state: string; kind?: string } | null;
-function shelf(open: Record<string, boolean>, spaceList: { name: string; reports: Report[]; active?: boolean; machine?: string }[], machineState = "connected") {
+function shelf(open: Record<string, boolean>, spaceList: { name: string; reports: Report[]; active?: boolean; machine?: string }[], machineState = "connected", about = {}) {
   const spaces = spaceList.map((s, i) => ({ id: s.name, name: s.name, folder: `/w/${s.name}`, active: s.active, machine: s.machine ?? null, tabs: [{ id: `tab${i}` }] }));
   const panes = spaceList.flatMap((s, i) => s.reports.map((_, j) => ({ tab: `tab${i}`, terminal: `${s.name}${j}`, cwd: `/w/${s.name}` })));
   const terminals = spaceList.flatMap(s => s.reports.map((report, j) => ({ address: `${s.name}${j}`, state: "live", report, turn: 1, labels: {} })));
@@ -89,7 +89,7 @@ function shelf(open: Record<string, boolean>, spaceList: { name: string; reports
   });
   const view = new SpaceList({ timer: { every() {} } }, false);
   view.git = Object.fromEntries(spaces.map(s => [JSON.stringify([s.machine, s.folder]), { name: s.name, branch: "main", ahead: 0, behind: 0, repo: s.name }]));
-  view.machines = remotes.map(name => ({ name, state: machineState }));
+  view.machines = remotes.map(name => ({ name, state: machineState, ...about }));
   const list = { shelves: open, shelf: (_t: unknown, s: { id: string; word: string }, count: number) => el("shelf").id(`shelf-${s.id}`).child(s.word).child(String(count)) };
   return view.flatShelf({}, list) as any[];
 }
@@ -132,6 +132,18 @@ test("a connected machine has one mark, a lost one says so", () => {
   expect(icons(head)).toEqual(["monitor"]);
   // No dot beside the glyph.
   expect(all(head).some(n => call(n, "size")?.[0] === 6)).toBe(false);
+});
+
+test("the closed Spaces shelf still shows the machines that need a hand, and only those", () => {
+  const remote = [{ name: "deploy", machine: "vps", reports: [null], active: true }];
+  expect(shelf({}, remote).map(r => r.nid)).toEqual(["shelf-spaces"]);
+  expect(shelf({}, remote, "unreachable").map(r => r.nid)).toEqual(["shelf-spaces", "machine-vps"]);
+  const [, leaves] = shelf({}, remote, "connected", { keeps_running_after_logout: false });
+  expect(all(leaves).some(n => call(n, "accessibility_label")?.[0] === "Agents stop when you disconnect")).toBe(true);
+  // The floating notice leaves a herd's machines out, so its login guidance is only here.
+  const [, head, guidance] = shelf({}, remote, "needs_login", { network: "herd" });
+  expect(head.nid).toBe("machine-vps");
+  expect(texts(guidance)).toEqual(["needs a login: run", "hc machine login vps", "Copy"]);
 });
 
 // name.js as the tab bar imports it: beside its own `clean`, `telling` under another name.

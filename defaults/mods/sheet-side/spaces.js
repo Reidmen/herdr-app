@@ -648,13 +648,16 @@ export class SpaceList {
         .when(many > 0, el => el.child(h_flex().flex_none().gap(5).items_center().child(glyph(icon)).child(String(many)))));
   }
 
-  // Flat's Spaces shelf, and what is under it while open: every space, those
-  // without an agent behind one more fold, and any machine that needs a hand.
+  // Flat's Spaces shelf, and what is under it while open: every space, and those
+  // without an agent behind one more fold. Any machine that needs a hand follows,
+  // open or closed.
   flatShelf(t, list) {
     const sp = spaces(), open = list.shelves.spaces;
     const header = list.shelf(t, { id: "spaces", icon: "mods/workspace-chrome/layers.svg", word: "Spaces" }, sp.length, open);
-    if (!open) return [header];
-    const ms = machines(), all = terminals(), ps = panes(), now = Date.now();
+    const ms = machines();
+    // A machine that needs a hand stays in sight while the shelf is closed.
+    if (!open) return [header, ...this.grouped(t, false, sp, ms, {}, true)];
+    const all = terminals(), ps = panes(), now = Date.now();
     const look = reader(agents(), all, ms, shared("machines.link"), now);
     const found = families(all);
     const colors = shared("space.colors") ?? {};
