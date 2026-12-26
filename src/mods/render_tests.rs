@@ -1203,9 +1203,17 @@ fn the_close_question_names_what_ends_and_offers_to_keep_it_running(cx: &mut Tes
     let mut p = props();
     p["title"] = json!("Close this pane?");
     p["command"] = json!({"name": "pane.close", "args": {"pane": "p1", "confirmed": true}});
-    // Gone by now: the question keeps what was true when it was asked.
     p["ends"] = json!([{"terminal": "gone", "name": "Claude Code", "state": "working", "helper": false}]);
+    // Gone by now: it says so, and ends nothing more.
     let tree = describe(cx, &staged, "mods/confirm", true, p.clone(), updates("current", "current"), None).unwrap();
+    assert!(tree.contains("Claude Code has ended.\\nClosing ends nothing more."), "{tree}");
+    let live = |ends: &Value| {
+        let mut values = fixture(true, ends.clone(), updates("current", "current"));
+        values.insert("terminals".into(), json!([{"address": "gone", "state": "live", "turn": 0, "report": {"state": "working"}},
+            {"address": "t9", "state": "live", "turn": 0, "report": {"state": "blocked"}}, {"address": "t10", "state": "live", "turn": 0}]));
+        values
+    };
+    let tree = describe_with_values(cx, &staged, "mods/confirm", live(&p), None).unwrap();
     assert!(tree.contains("Claude Code is working.\\nClosing ends it."), "{tree}");
     let at = |text: &str| tree.find(text).unwrap_or_else(|| panic!("{text} missing: {tree}"));
     assert!(at("Keep running") < at("End and close"), "the safe answer comes first: {tree}");
@@ -1223,10 +1231,13 @@ fn the_close_question_names_what_ends_and_offers_to_keep_it_running(cx: &mut Tes
     }
 
     p["ends"].as_array_mut().unwrap().push(json!({"terminal": "t9", "name": "Codex (review)", "state": "needs", "helper": true}));
-    let tree = describe(cx, &staged, "mods/confirm", true, p, updates("current", "current"), None).unwrap();
-    for text in ["Claude Code", "Working", "Codex (review), a helper", "Needs you"] {
+    p["ends"].as_array_mut().unwrap().push(json!({"terminal": "t10", "name": "vim notes.md", "state": null, "helper": false}));
+    let tree = describe_with_values(cx, &staged, "mods/confirm", live(&p), None).unwrap();
+    for text in ["Claude Code", "Working", "Codex (review), a helper", "Needs you", "vim notes.md", "icons/shell.svg"] {
         assert!(tree.contains(text), "{text} missing: {tree}");
     }
+    // A plain program has no state, as in the list.
+    assert!(!tree.contains("Running"), "{tree}");
 }
 
 #[gpui::test]

@@ -36,6 +36,7 @@ export default class Confirm extends View {
     this.handle = cx.focus_handle();
     this.handle.focus();
     this.at = "keep";
+    this.marks = {}; // terminal -> its program, as last seen
     // Tab is the window's own focus key: here it moves between the two pills.
     cx.bind_keys(["tab", "shift-tab"].map((keystroke) => ({ keystroke, action: "confirm-other", context: "HerdrConfirm" })));
   }
@@ -72,22 +73,33 @@ export default class Confirm extends View {
     cx.stop_propagation();
   }
 
-  // A program's glyph and word, the same as its row's; a plain one just runs.
+  // A program's glyph and word, the same as its row's. A plain one has no state,
+  // as in the list: null, where only the word was asked for.
   mark(t, state, word) {
+    if (!state) return word === null ? svg("icons/shell.svg").size(16).flex_none().text_color(t.dim) : null;
     return stateMark(t, state, word === null ? { word } : {}) ?? h_flex().flex_none().gap(5).items_center().text_color(t.dim)
       .child(svg("mods/workspace-chrome/circle.svg").size(16).flex_none().text_color(t.dim))
-      .when(word !== null, (el) => el.child(div().text_size(13).child(state === "ended" ? "Ended" : "Running")));
+      .when(word !== null, (el) => el.child(div().text_size(13).child("Ended")));
+  }
+
+  // The program's own mark, a shell's for one that has none. One that ended keeps its mark.
+  program(t, { terminal }, size) {
+    const program = this.marks[terminal] = terminals().find((k) => k.address === terminal)?.program ?? this.marks[terminal];
+    if (!program?.icon) return svg("icons/shell.svg").size(size).flex_none().text_color(t.muted);
+    return program.tint ? svg(program.icon).size(size).flex_none().text_color(t.foreground) : image(program.icon).size(size).flex_none();
   }
 
   row(t, end) {
+    const mark = this.mark(t, stateNow(end));
     return h_flex()
       .id(`end-${end.terminal}`)
       .flex_none()
       .h(24)
       .gap(10)
       .items_center()
+      .child(this.program(t, end, 16))
       .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(end.helper ? `${end.name}, a helper` : end.name))
-      .child(this.mark(t, stateNow(end)));
+      .when(Boolean(mark), (el) => el.child(mark));
   }
 
   body(t, p) {
@@ -129,9 +141,7 @@ export default class Confirm extends View {
     const t = theme();
     const p = props() ?? {};
     // Closing one program: its own mark beside the question.
-    const program = p.ends?.length === 1 ? terminals().find((k) => k.address === p.ends[0].terminal)?.program : null;
-    const mark = !program?.icon ? null
-      : program.tint ? svg(program.icon).size(24).flex_none().text_color(t.foreground) : image(program.icon).size(24).flex_none();
+    const mark = p.ends?.length === 1 ? this.program(t, p.ends[0], 24) : null;
     return v_flex()
       .id("confirm")
       .track_focus(this.handle)

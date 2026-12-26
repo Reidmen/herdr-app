@@ -143,10 +143,10 @@ test("a close question follows what became of its programs: ended ones say so, a
     return { view, said: () => words(byId(view.render(), "body")), end: () => byId(view.render(), "end") };
   };
   const one = ask(ends.slice(0, 1)), three = ask(ends);
-  expect(three.said()).toBe("Closing ends all of these.|Codex (Add retry jitter)|Working|Claude Code|Needs you|zsh|Running");
+  expect(three.said()).toBe("Closing ends all of these.|Codex (Add retry jitter)|Working|Claude Code|Needs you|zsh");
   // Codex finished and left its shell; Claude Code's terminal is gone.
   world.terminals = [live("vps/t1", null), live("vps/t3", null)];
-  expect(three.said()).toBe("Closing ends all of these.|Codex (Add retry jitter)|Ended|Claude Code|Ended|zsh|Running");
+  expect(three.said()).toBe("Closing ends all of these.|Codex (Add retry jitter)|Ended|Claude Code|Ended|zsh");
   expect(one.said()).toContain("Codex has ended.\nClosing ends nothing more.");
   // The machine goes, and lists nothing: that is no end, and no promise to end it.
   Object.assign(world, { terminals: [], layout: "unavailable" });
