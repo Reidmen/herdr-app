@@ -4,6 +4,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
 import { spaces, run, theme, props, closeOverlay, setShared, shared, hc, appHome, readTextFile, writeTextFile, settings, layout, keys, window } from "herdr";
 import { alpha, pill } from "./button.js";
+import { Copied } from "./copied.js";
 import { formatShortcut } from "./shortcut.js";
 
 // The agent mark and the Changes drawing sit with their owners; the rest is in the shared folder.
@@ -42,7 +43,7 @@ export default class Welcome extends View {
   init(_props, cx) {
     this.page = 1;
     this.machines = [];
-    this.copied = null;
+    this.copied = new Copied(cx.timer);
     this.appearance = null;
     this.handle = cx.focus_handle();
     this.handle.focus();
@@ -211,7 +212,6 @@ export default class Welcome extends View {
   }
 
   copyLine(t, text, id = "w-copy") {
-    const copied = this.copied === id;
     return v_flex()
       .gap(10)
       .p(12)
@@ -220,30 +220,7 @@ export default class Welcome extends View {
       .border_1()
       .border_color(t.input)
       .child(div().text_size(13).line_height("20px").text_color(t.foreground).child(text))
-      .child(
-        h_flex().child(
-          div()
-            .id(id)
-            .px(12)
-            .py(5)
-            .rounded(7)
-            .cursor_pointer()
-            .text_size(12.5)
-            .font_medium()
-            .bg(copied ? alpha(t.ansi2, 0.133) : t.raised)
-            .text_color(copied ? t.ansi2 : t.foreground)
-            .border_1()
-            .border_color(t.border)
-            .hover((s) => s.bg(t.hover))
-            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-            .on_click((_e, cx) => {
-              cx.write_to_clipboard(text);
-              this.copied = id;
-              cx.notify();
-            })
-            .child(copied ? "Copied" : "Copy"),
-        ),
-      );
+      .child(h_flex().on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(this.copied.pill(t, id, text, "Copy", { small: true })));
   }
 
   comingFromHerdr(t) {

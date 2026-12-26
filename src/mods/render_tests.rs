@@ -1178,15 +1178,17 @@ fn theme_tiles_show_the_full_name_on_hover(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn confirm_dialog_background_follows_the_frame_corners(cx: &mut TestAppContext) {
+fn what_a_frame_holds_paints_no_ground_over_its_corners(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
     let mut p = props();
     p["title"] = json!("Close space?");
     p["command"] = json!({"name": "space.close", "args": {"id": "s1"}});
-    let tree = describe(cx, &staged, "mods/confirm", true, p, updates("current", "current"), None).unwrap();
-    let root = tree.lines().find(|l| l.contains(":id[Str(\"confirm\")]")).unwrap();
-    assert!(root.contains(".rounded[Number(8.0)]"), "the dialog background must follow the frame's corners: {root}");
+    for (entry, id) in [("mods/confirm", "confirm"), ("mods/prompt", "prompt"), ("mods/toast", "toast"), ("mods/picker", "picker"), ("frame/palette", "palette")] {
+        let tree = describe(cx, &staged, entry, true, p.clone(), updates("current", "current"), None).unwrap();
+        let root = tree.lines().find(|l| l.contains(&format!(":id[Str(\"{id}\")]"))).unwrap();
+        assert!(!root.contains(".bg["), "{entry}: a square ground would cover the frame's round corners: {root}");
+    }
 }
 
 #[gpui::test]
@@ -1199,20 +1201,20 @@ fn the_close_question_names_what_ends_and_offers_to_keep_it_running(cx: &mut Tes
     // Gone by now: the question keeps what was true when it was asked.
     p["ends"] = json!([{"terminal": "gone", "name": "Claude Code", "state": "working", "helper": false}]);
     let tree = describe(cx, &staged, "mods/confirm", true, p.clone(), updates("current", "current"), None).unwrap();
-    assert!(tree.contains("Claude Code is still working in this pane. Closing ends it."), "{tree}");
+    assert!(tree.contains("Claude Code is working.\\nClosing ends it."), "{tree}");
     let at = |text: &str| tree.find(text).unwrap_or_else(|| panic!("{text} missing: {tree}"));
     assert!(at("Keep running") < at("End and close"), "the safe answer comes first: {tree}");
-    assert!(at("text \"Working\"") > 0 && tree.contains("spinner.svg"), "{tree}");
+    assert!(tree.contains("spinner.svg") && !tree.contains("text \"Working\""), "the glyph leads the sentence, which says it once: {tree}");
     assert!(!tree.contains("text \"Confirm\"") && !tree.contains("text \"Cancel\""), "{tree}");
 
-    // Each kind has the glyph and word of its row, from what it reports now.
-    for (kind, word, glyph) in [("permission", "Permission", "shield-filled"), ("question", "Question", "help-circle-filled"),
-        ("auth", "Sign in", "key-filled"), ("", "Needs you", "user-exclamation-filled")]
+    // Each kind has the glyph of its row and its own words, from what it reports now.
+    for (kind, said, glyph) in [("permission", "is asking for permission", "shield-filled"), ("question", "has a question", "help-circle-filled"),
+        ("auth", "needs you to sign in", "key-filled"), ("", "is waiting for you", "user-exclamation-filled")]
     {
         let mut values = fixture(true, p.clone(), updates("current", "current"));
         values.insert("terminals".into(), json!([{"address": "gone", "state": "live", "turn": 0, "report": {"state": "blocked", "kind": kind}}]));
         let tree = describe_with_values(cx, &staged, "mods/confirm", values, None).unwrap();
-        assert!(tree.contains(&format!("text \"{word}\"")) && tree.contains(&format!("{glyph}.svg")), "{kind}: {tree}");
+        assert!(tree.contains(said) && tree.contains(&format!("{glyph}.svg")), "{kind}: {tree}");
     }
 
     p["ends"].as_array_mut().unwrap().push(json!({"terminal": "t9", "name": "Codex (review)", "state": "needs", "helper": true}));

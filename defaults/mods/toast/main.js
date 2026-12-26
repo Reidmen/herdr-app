@@ -1,13 +1,14 @@
 // How notifications look. Anything can post one with notify({ title, body,
 // level, icon, action }); replace this mod to restyle them all. Click to
-// run its action (e.g. go to the agent) and dismiss it.
+// run its action (e.g. go to the agent) and dismiss it. Herdr brings the
+// whole card in and draws its ground, so nothing here moves or fills.
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { props, closeOverlay, run, theme } from "herdr";
+import { props, closeOverlay, run, settings, theme } from "herdr";
 import { pill } from "./button.js";
+import { Copied } from "./copied.js";
 import { stateMark } from "./reason.js";
-import { Entrances, TOAST } from "./motion.js";
 
 // A failed notice is red where the theme tells it from a request.
 const DOT = { error: "error", warning: "working", success: "done", info: "accent" };
@@ -19,7 +20,6 @@ function alert(t, p) {
     if (p.action?.name) run(p.action.name, p.action.args ?? {});
     closeOverlay(p.overlay);
   };
-  const line = (text) => div().truncate().child(text);
   const program = p.program;
   const mark = !program?.icon ? null
     : program.tint ? svg(program.icon).size(24).flex_none().text_color(t.foreground)
@@ -27,42 +27,33 @@ function alert(t, p) {
   return h_flex()
     .id("toast")
     .w_full()
-    .min_h(70)
     .flex_none()
-    .py(12)
-    .pl(16)
-    .pr(12)
+    .py(10)
+    .pl(18)
+    .pr(10)
     .gap(12)
     .items_center()
-    .bg(t.popover)
     .cursor_pointer()
-    .hover((s) => s.bg(t.hover))
     .on_click(open)
-    .when(Boolean(mark), (el) => el.child(mark))
+    // The mark is 24 in a column of 20, as in the guide.
+    .when(Boolean(mark), (el) => el.child(div().w(20).h(20).flex_none().relative().child(div().absolute().left(0).top(-2).child(mark))))
     .child(v_flex()
       .flex_1()
       .min_w_0()
-      .gap(2)
-      .child(line(p.name ?? p.title).font_semibold().text_size(14).text_color(t.foreground))
-      .child(stateMark(t, p.state, { size: 13 }))
-      .when(Boolean(p.request || p.place), (el) => el.child(line(p.request || p.place).text_size(12).text_color(t.muted))))
+      .child(div().truncate().text_size(16).line_height("21.6px").font_medium().text_color(t.foreground).child(p.name ?? p.title))
+      .child(h_flex().h(19).children([stateMark(t, p.state, { size: 14 })].filter(Boolean)))
+      .when(Boolean(p.request || p.place), (el) => el.child(div().truncate().text_size(12).line_height("18px").text_color(t.muted)
+        .when(Boolean(p.request), (line) => line.font_family(settings()?.font_family ?? "JetBrains Mono")).child(p.request || p.place))))
     // Passive: the terminal under the toast keeps the keyboard.
-    .child(pill(t, "toast-review", "eye", "Review", (_e, cx) => { cx.stop_propagation(); open(); },
-      { kind: "main", small: true, passive: true }));
+    .child(pill(t, "toast-review", "eye", "Review", (_e, cx) => { cx.stop_propagation(); open(); }, { kind: "main", passive: true }));
 }
 
 export default class Toast extends View {
   init(_props, cx) {
-    this.arrival = new Entrances(cx?.timer).arrive();
+    this.copied = new Copied(cx?.timer);
   }
 
-  // It slides in from the edge once.
-  render(cx) {
-    const here = this.arrival?.here ?? true;
-    return this.draw(cx).relative().left(here ? 0 : 24).opacity(here ? 1 : 0).transition("left", TOAST).transition("opacity", TOAST);
-  }
-
-  draw(cx) {
+  render() {
     const t = theme();
     const p = props() ?? {};
     if (p.state) return alert(t, p);
@@ -73,31 +64,28 @@ export default class Toast extends View {
       : div().truncate().child(typeof value === "string" ? value.split("\n", 1)[0] : value);
     return h_flex()
       .id("toast")
-      .when(p.fitHeight, (el) => el.w_full().min_h(70).flex_none().py(12))
+      .when(p.fitHeight, (el) => el.w_full().min_h(64).flex_none().py(12))
       .when(!p.fitHeight, (el) => el.size_full())
       .px(18)
       .gap(12)
       .items_center()
-      .bg(t.popover)
       .cursor_pointer()
-      .hover((s) => s.bg(t.hover))
       .on_click(() => {
         if (p.action?.name) run(p.action.name, p.action.args ?? {});
         closeOverlay(p.overlay);
       })
-      .child(p.icon ? image(p.icon).w(16).h(16).flex_none() : div().size(8).rounded(4).flex_none().bg(t[DOT[p.level] ?? "accent"] ?? t.blocked))
+      .child(p.icon ? image(p.icon).size(16).flex_none() : div().size(8).rounded(4).flex_none().bg(t[DOT[p.level] ?? "accent"] ?? t.blocked))
       .child(
         v_flex()
           .flex_1()
           .overflow_hidden()
-          .child(text(login ? `${login[1]} needs a login: run` : p.title ?? "").font_semibold().text_size(13).text_color(t.foreground))
-          .when(!login && Boolean(p.body), (el) => el.child(text(p.body).text_size(12).text_color(t.muted)))
+          .gap(2)
+          .child(text(login ? `${login[1]} needs a login: run` : p.title ?? "").font_medium().text_size(14).text_color(t.foreground))
+          .when(!login && Boolean(p.body), (el) => el.child(text(p.body).text_size(13).text_color(t.muted)))
           .when(Boolean(login), (el) => el.child(h_flex().gap(8).items_center()
-            .child(div().flex_1().min_w(0).truncate().tooltip(command).text_size(12).text_color(t.muted).child(command))
+            .child(div().flex_1().min_w(0).truncate().tooltip(command).text_size(12).font_family(settings()?.font_family ?? "JetBrains Mono").text_color(t.muted).child(command))
             // Passive: the terminal under the toast keeps the keyboard.
-            .child(pill(t, "toast-login-copy", this.copied ? "check" : "copy", this.copied ? "Copied" : "Copy",
-              (_e, cx) => { cx.stop_propagation(); cx.write_to_clipboard(command); this.copied = true; cx.notify(); },
-              { small: true, passive: true })))),
+            .child(this.copied.pill(t, "toast-login-copy", command, "Copy", { small: true, passive: true })))),
       );
   }
 }

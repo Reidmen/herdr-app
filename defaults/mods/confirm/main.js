@@ -12,7 +12,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { run, props, closeOverlay, agents, terminals, machines, shared, theme } from "herdr";
 import { pill } from "./button.js";
 import { reader, stateMark } from "./reason.js";
-import { CONFIRM, Entrances } from "./motion.js";
+import { question } from "./question.js";
 
 // What a program does now, in the state its row shows; what was true when the
 // question was asked, for one that is gone.
@@ -22,23 +22,12 @@ function stateNow(end) {
   return now === "seen" ? "idle" : now;
 }
 
-const SENTENCES = {
-  permission: "is asking for permission",
-  question: "has a question for you",
-  signin: "needs you to sign in",
-  needs: "is waiting for you",
-  error: "stopped on an error",
-  working: "is still working",
-  done: "has finished",
-  idle: "is idle",
-  offline: "can't be reached",
-  reconnecting: "can't be reached",
-  refused: "can't be reached",
-};
+// A line starts after the glyph on it: no-break spaces hold its place (each a
+// quarter of the text's size in the app's font), so the next lines start at the edge.
+const INDENT = "\u00a0".repeat(6);
 
 export default class Confirm extends View {
   init(_props, cx) {
-    this.arrival = new Entrances(cx.timer).arrive();
     this.handle = cx.focus_handle();
     this.handle.focus();
     this.at = "keep";
@@ -73,10 +62,10 @@ export default class Confirm extends View {
   }
 
   // A program's glyph and word, the same as its row's; a plain one just runs.
-  mark(t, state) {
-    return stateMark(t, state, { size: 12 }) ?? h_flex().flex_none().gap(5).items_center().text_color(t.dim)
+  mark(t, state, word) {
+    return stateMark(t, state, word === null ? { word } : {}) ?? h_flex().flex_none().gap(5).items_center().text_color(t.dim)
       .child(svg("mods/workspace-chrome/circle.svg").size(16).flex_none().text_color(t.dim))
-      .child(div().text_size(12).child("Running"));
+      .when(word !== null, (el) => el.child(div().text_size(13).child("Running")));
   }
 
   row(t, end) {
@@ -84,7 +73,7 @@ export default class Confirm extends View {
       .id(`end-${end.terminal}`)
       .flex_none()
       .h(24)
-      .gap(8)
+      .gap(10)
       .items_center()
       .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(end.helper ? `${end.name}, a helper` : end.name))
       .child(this.mark(t, stateNow(end)));
@@ -94,15 +83,14 @@ export default class Confirm extends View {
     const ends = p.ends ?? [];
     const space = p.command?.name === "space.close";
     const text = (s) => div().flex_none().child(s);
-    const box = v_flex().id("body").flex_1().min_h(0).gap(6).overflow_y_scrollbar().text_color(t.muted);
+    const box = v_flex().id("body").flex_1().min_h(0).gap(6).overflow_y_scrollbar().text_size(14).line_height("20.3px").text_color(t.muted);
     if (space || !ends.length) return box.child(text(p.detail ?? "")).children(ends.map((end) => this.row(t, end)));
     if (ends.length === 1) {
       const [end] = ends;
-      const place = p.command?.name === "tab.close" ? "tab" : "pane";
       const state = stateNow(end);
-      const doing = SENTENCES[state] ?? "is running";
-      const where = end.helper ? "" : ` in this ${place}`;
-      return box.child(h_flex().flex_none().child(this.mark(t, state))).child(text(`${end.name} ${doing}${where}. Closing ends it.`));
+      // The state's glyph leads the sentence that says it.
+      return box.child(div().relative().flex_none().child(`${INDENT}${question(end, state)}`)
+        .child(div().absolute().left(0).top(2).child(this.mark(t, state, null))));
     }
     return box.child(text("Closing ends all of these.")).children(ends.map((end) => this.row(t, end)));
   }
@@ -110,46 +98,38 @@ export default class Confirm extends View {
   // The dialog keeps the keyboard and rings the pill it is on, so the pills
   // never take it themselves: Enter must not end anything by accident.
   buttons(t, p) {
-    const row = h_flex().flex_none().justify_end().gap(8);
+    const row = h_flex().flex_none().pt(18).gap(6);
     const passive = { passive: true };
+    const half = (el) => el.flex_1().min_w(0);
     if (p.ends) {
       return row
-        .child(pill(t, "keep", "play", "Keep running", () => this.keep(), { ...passive, focused: this.at === "keep" }))
-        .child(pill(t, "end", "trash", "End and close", () => this.yes(), { ...passive, kind: "danger", focused: this.at === "end" }));
+        .child(half(pill(t, "keep", "play", "Keep running", () => this.keep(), { ...passive, focused: this.at === "keep" })))
+        .child(half(pill(t, "end", "trash", "End and close", () => this.yes(), { ...passive, kind: "danger", focused: this.at === "end" })));
     }
     return row
-      .child(pill(t, "no", "x", "Cancel", () => this.keep(), passive))
-      .child(pill(t, "yes", "check", "Confirm", () => this.yes(), { ...passive, kind: "main" }));
+      .child(half(pill(t, "no", "x", "Cancel", () => this.keep(), passive)))
+      .child(half(pill(t, "yes", "check", "Confirm", () => this.yes(), { ...passive, kind: "main" })));
   }
 
   render(_cx) {
     const t = theme();
     const p = props() ?? {};
-    // The question slides up into place once; the dimmed ground is the app's own.
-    const here = this.arrival?.here ?? true;
     // Closing one program: its own mark beside the question.
     const program = p.ends?.length === 1 ? terminals().find((k) => k.address === p.ends[0].terminal)?.program : null;
     const mark = !program?.icon ? null
       : program.tint ? svg(program.icon).size(24).flex_none().text_color(t.foreground) : image(program.icon).size(24).flex_none();
     return v_flex()
       .id("confirm")
-      .relative()
-      .top(here ? 0 : 8)
-      .opacity(here ? 1 : 0)
-      .transition("top", CONFIRM)
-      .transition("opacity", CONFIRM)
       .track_focus(this.handle)
       .key_context("HerdrConfirm")
       .on_action("confirm-other", (_e, cx) => this.move(this.at === "keep" && p.ends ? "end" : "keep", cx))
       .on_key_down((e, cx) => this.key(e, cx))
       .size_full()
       .min_h(0)
-      .p(18)
-      .gap(12)
-      .rounded(8)
-      .bg(t.popover)
-      .text_size(13)
-      .child(h_flex().gap(10).items_center().when(Boolean(mark), (el) => el.child(mark)).child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().text_color(t.foreground).child(p.title ?? "Are you sure?")).child(div().text_size(11).text_color(t.dim).child("Esc")))
+      .p(22)
+      .child(h_flex().flex_none().pb(8).gap(10).items_center()
+        .when(Boolean(mark), (el) => el.child(mark))
+        .child(div().flex_1().min_w(0).text_size(18).line_height("24.3px").font_bold().text_color(t.foreground).child(p.title ?? "Are you sure?")))
       .child(this.body(t, p))
       .child(this.buttons(t, p));
   }

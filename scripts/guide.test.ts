@@ -53,7 +53,7 @@ function look(t: any, box: any) {
 }
 
 const B = load("shared/button.js", "{ pill, circle }");
-const M = load("shared/motion.js", "{ GLYPH, SHELF, TOAST, CONFIRM }");
+const M = load("shared/motion.js", "{ GLYPH, SHELF }");
 const R = load("shared/reason.js", "{ stateMark }");
 // Every theme color under its own value, so a table row can name it.
 const t = Object.fromEntries(Object.keys(onyx).map((name, i) => [name, `#${(i + 1).toString(16).padStart(6, "0")}`]));
@@ -81,7 +81,7 @@ const TABLE: [string, () => Record<string, unknown>, Record<string, unknown>][] 
   ["state, working", () => look(t, R.stateMark(t, "working")), { gap: 5, icon: 16, text: 13, weight: "semibold", ink: "working" }],
   ["the tick of a done pill", () => { const tick = kids(B.pill(t, "id", "copy", "Copied", () => {}, { done: true }))[2]; return { size: last(tick, "size"), right: last(tick, "right") + 1, ink: Object.keys(t).find((k) => t[k] === last(tick, "text_color")) }; },
     { size: 11, right: 13, ink: "done" }],
-  ["motion", () => ({ glyph: M.GLYPH.duration, shelf: M.SHELF.duration, toast: M.TOAST.duration, confirm: M.CONFIRM.duration }), { glyph: 180, shelf: 180, toast: 220, confirm: 240 }],
+  ["motion", () => ({ glyph: M.GLYPH.duration, shelf: M.SHELF.duration }), { glyph: 180, shelf: 180 }],
 ];
 
 test.each(TABLE)("%s is drawn as the guide has it", (_name, draw, guide) => {

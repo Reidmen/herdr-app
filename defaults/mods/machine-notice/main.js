@@ -10,6 +10,8 @@ import { pill } from "./button.js";
 import { notices, words } from "./notices.js";
 
 const icons = "mods/workspace-chrome/";
+// What Herdr leaves above and below a floating block (floats.rs).
+const FRAME = 5;
 
 export default class MachineNotice extends View {
   init(_props, cx) {
@@ -44,26 +46,33 @@ export default class MachineNotice extends View {
         run("space.new", { machine: "", name: `Log in to ${name}`, argv: ["hc", "machine", "login", name] });
       }, { kind: "main", passive: true });
     }
-    const busy = Boolean(this.retrying[name]);
-    return pill(t, `mn-retry-${name}`, "refresh-cw", busy ? "Retrying" : "Retry", (_e, cx) => this.retry(name, cx), { off: busy, passive: true });
+    // While the core dials there is nothing to press.
+    const busy = Boolean(this.retrying[name]) || state === "reconnecting";
+    return pill(t, `mn-retry-${name}`, "refresh-cw", "Retry", (_e, cx) => this.retry(name, cx), { off: busy, passive: true });
   }
 
+  // The machine with what broke on its corner, one sentence, one pill: the guide's card.
   card(t, notice) {
     const [title, about] = words(notice);
     const view = STATES[notice.state];
     const badge = view ? view.icon : `${icons}plug.svg`;
     const action = this.action(t, notice);
-    return h_flex().id(`mn-${notice.name}`).w_full().pl(16).pr(8).gap(16).items_center()
-      .child(h_flex().w(36).h(32).flex_shrink(0).items_end()
-        .child(svg(`${icons}monitor.svg`).size(24).text_color(t.foreground))
-        .child(div().ml(-4).child(svg(badge).size(16).text_color(view && view.color !== "idle" ? hue(t, view.color) : t.muted))))
-      .child(v_flex().flex_1().min_w(0).gap(2)
-        .child(div().truncate().text_size(14).font_semibold().text_color(t.foreground).child(title))
-        .when(Boolean(about), (el) => el.child(div().truncate().text_size(12).text_color(t.muted).child(about))))
+    return h_flex().id(`mn-${notice.name}`).relative().w_full().pl(18).pr(12).gap(12).items_center()
+      .child(h_flex().flex_1().min_w(0).gap(14).items_center()
+        .child(div().relative().size(32).flex_none().flex().items_center().justify_center()
+          .child(svg(`${icons}monitor.svg`).size(24).flex_none().text_color(t.foreground))
+          // On a disc of the card's own ground, so the glyphs never touch.
+          .child(div().absolute().right(-5).bottom(-5).size(18).p(1).rounded(9).bg(t.popover)
+            .child(svg(badge).size(16).text_color(view && view.color !== "idle" ? hue(t, view.color) : t.muted))))
+        .child(v_flex().flex_1().min_w(0).gap(3)
+          .child(div().truncate().text_size(15).line_height("20.25px").font_semibold().text_color(t.foreground).child(title))
+          .when(Boolean(about), (el) => el.child(div().truncate().text_size(14).line_height("20.3px").text_color(t.muted).child(about)))))
       .when(Boolean(action), (el) => el.child(action))
-      .when(notice.state !== "connected", (el) => el.child(div().id(`mn-hide-${notice.name}`).size(24).flex_shrink(0).rounded(12)
+      // In the card's corner, clear of the drawn parts: a notice that covers a terminal can be put away.
+      .when(notice.state !== "connected", (el) => el.child(div().id(`mn-hide-${notice.name}`).absolute().right(4).top(-8).size(20).rounded(10)
         .flex().items_center().justify_center().cursor_pointer().role("button")
-        .accessibility_label("Hide this notice").tooltip("Hide this notice").hover((s) => s.bg(t.hover))
+        .accessibility_label("Hide this notice").tooltip("Hide this notice").active((s) => s.opacity(0.7))
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click((_e, cx) => { this.hidden[notice.name] = notice.state; cx.notify(); })
         .child(svg(`${icons}x.svg`).size(16).text_color(t.dim))));
   }
@@ -77,6 +86,6 @@ export default class MachineNotice extends View {
     }
     const shown = all.filter((n) => !this.hidden[n.name]);
     if (!shown.length) return div();
-    return v_flex().id("machine-notice").w(380).py(10).gap(10).children(shown.map((n) => this.card(t, n)));
+    return v_flex().id("machine-notice").w(378).py(12 - FRAME).gap(12).children(shown.map((n) => this.card(t, n)));
   }
 }

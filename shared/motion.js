@@ -1,14 +1,12 @@
 // What appears or changes moves to its place: opacity, left, top and a glyph's
 // scale only, run natively by GPUI (which shows it in place under reduced
 // motion). The curve starts fast and settles: cubic-bezier(.2, .8, .2, 1).
-// The sidebar, the pane headers, the toast and the close question carry copies
-// of shared/motion.js.
+// A notice and a dialog come in as a whole, moved by Herdr (src/window/arrive.rs).
+// The sidebar and the pane headers carry copies of shared/motion.js.
 
 const easing = "ease-out-strong";
 export const GLYPH = { duration: 180, easing };
 export const SHELF = { duration: 180, easing };
-export const TOAST = { duration: 220, easing };
-export const CONFIRM = { duration: 240, easing };
 
 // A state's new glyph fades and grows in from .6; its word is simply the new
 // one. entry: what Entrances says of it; the first glyph of all is not news.
@@ -37,7 +35,7 @@ export class Entrances {
     return entry;
   }
 
-  // Something shown for the first time that should still arrive: a toast, a dialog.
+  // Something shown for the first time that should still arrive.
   arrive() {
     const entry = { here: true };
     this.enter(entry);
