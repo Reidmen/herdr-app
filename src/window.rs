@@ -594,6 +594,8 @@ pub struct AppWindow {
     documents_watching: bool,
     draining: bool,
     changing_terminals: HashSet<String>,
+    /// Machines that can't be reached, and since when.
+    away: HashMap<String, (pane_strip::AwayState, u64)>,
     /// Closed terminals stay excluded until kill completes and a listing drops them.
     closing_terminals: HashMap<String, bool>,
     pending_terminals: std::collections::BTreeMap<String, PendingTerminalChange>,
@@ -716,6 +718,7 @@ impl AppWindow {
             launch_view: LaunchView::default(),
             navigation_revision: 0,
             checking_closed: false,
+            away: HashMap::new(),
             checking_adoptions: HashSet::new(),
             documents_watching: false,
             draining: false,
@@ -2493,6 +2496,7 @@ impl AppWindow {
             // Temporary machines are agents' short-lived sandboxes: the app leaves them out.
             let kept = || machines["machines"].as_array().into_iter().flatten().filter(|m| m["temporary"] != true);
             let states = kept().filter_map(|m| Some((m["name"].as_str()?, m["state"].as_str()?))).collect::<HashMap<_, _>>();
+            self.note_away(kept());
             for machine in kept() {
                 let Some(name) = machine["name"].as_str() else { continue };
                 let state = machine["state"].as_str().unwrap_or("unavailable");
@@ -2595,10 +2599,31 @@ impl AppWindow {
         });
     }
 
-    /// The line under a terminal: how to answer what it asks.
+    /// The line under a terminal: that its machine is away, else how to answer
+    /// what it asks.
     fn pane_line(&self, addr: &str) -> Option<pane_strip::Line> {
+        if let Some((machine, _)) = addr.split_once('/')
+            && let Some((state, since_ms)) = self.away.get(machine)
+        {
+            return Some(pane_strip::Line::Away { machine: machine.to_owned(), state: *state, since_ms: *since_ms });
+        }
         let request = model::Request::of(self.live.get(addr)?)?;
         (request.kind != model::Kind::Error).then_some(pane_strip::Line::Asking(request.kind))
+    }
+
+    /// Notes which machines can't be reached and since when: the time of the
+    /// first listing that said so, however often it retries.
+    fn note_away<'a>(&mut self, machines: impl IntoIterator<Item = &'a Value>) {
+        let mut away = HashMap::new();
+        for machine in machines {
+            let Some(name) = machine["name"].as_str() else { continue };
+            let Some(state) = pane_strip::AwayState::of(machine["state"].as_str().unwrap_or("unavailable")) else { continue };
+            let since = self.away.get(name).map(|(_, since)| *since)
+                .or_else(|| machine["since_ms"].as_u64().filter(|&ms| ms > 0))
+                .unwrap_or_else(model::now_ms);
+            away.insert(name.to_owned(), (state, since));
+        }
+        self.away = away;
     }
 
     fn terminals_listed(&mut self, v: Value, window: &mut Window, cx: &mut Context<Self>) {
@@ -9041,13 +9066,13 @@ export default class extends View {
     }
 
     #[test]
-    fn a_pane_says_how_to_answer() {
+    fn a_pane_says_how_to_answer_or_that_its_machine_is_away() {
         in_own_process("pane_lines");
     }
 
     #[gpui::test]
     fn pane_lines(cx: &mut gpui::TestAppContext) {
-        use crate::pane_strip::Line;
+        use crate::pane_strip::{AwayState, Line};
         use serde_json::json;
         if !running_alone("pane_lines") { return; }
         let (view, cx) = open_window(cx, "unused", "", json!({ "id": "root", "type": "block", "content": { "tab": "active" } }));
@@ -9061,6 +9086,17 @@ export default class extends View {
                 this.live.insert("t1".into(), json!({ "report": { "state": state } }));
                 assert_eq!(this.pane_line("t1"), None, "{state} asks nothing");
             }
+
+            this.live.insert("vps/t1".into(), asks("auth"));
+            let gone = [json!({ "name": "vps", "state": "unreachable", "since_ms": 5000 })];
+            this.note_away(&gone);
+            let away = |state, since_ms| Some(Line::Away { machine: "vps".into(), state, since_ms });
+            assert_eq!(this.pane_line("vps/t1"), away(AwayState::Offline, 5000), "what it asked may be old");
+            // Retrying doesn't move the time of the break.
+            this.note_away(&[json!({ "name": "vps", "state": "connecting", "since_ms": 9000 })]);
+            assert_eq!(this.pane_line("vps/t1"), away(AwayState::Reconnecting, 5000));
+            this.note_away(&[json!({ "name": "vps", "state": "connected", "since_ms": 9500 })]);
+            assert_eq!(this.pane_line("vps/t1"), Some(Line::Asking(crate::model::Kind::SignIn)));
         }));
     }
 

@@ -847,8 +847,10 @@ The main ones:
   could not be ended shows an error notice and keeps running.
 - Under a terminal whose agent asks, Herdr adds one line on how to answer it
   there (Permission: type 1, Enter or Esc; Question; Sign in; Needs you). It
-  types nothing and there are no answer buttons. The program is never resized
-  for the line: the screen moves up by it only when output reaches the bottom.
+  types nothing and there are no answer buttons. While a terminal's machine is
+  away the line says Offline, Reconnecting or Key refused, since when, and that
+  the screen is the last one. The program is never resized for the line: the
+  screen moves up by it only when output reaches the bottom.
 - Terminals: `terminal.open {argv?, folder?, place?, name?}` (`folder` sets the
   starting directory for tabs and right/down splits, with or without `argv`),
   `terminal.kill {terminal}` (ends the sub-agent tree, stopping at children with a
