@@ -1,3 +1,5 @@
+// The sidebar's width, its rail, and how it is hidden and shown. The sidebar and
+// the bar beside it carry copies of shared/sidebar.js.
 import { layout, layoutOptions, run, setShared, shared, window } from "herdr";
 
 export const SIDEBAR = { id: "sidebar" };
