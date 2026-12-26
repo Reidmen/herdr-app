@@ -560,6 +560,10 @@ pub struct AppWindow {
     copies: HashMap<String, Copy>,
     overlays: Vec<Overlay>,
     toast_scroll: ScrollHandle,
+    /// Every notice shows, not only the newest few.
+    toasts_open: bool,
+    /// How far this frame's notices stand above the lower edge (`lines_in_corner`).
+    corner_lift: Pixels,
     folders: BTreeMap<String, Found>,
     link_handlers: Rc<RefCell<crate::links::Handlers>>,
     failed_link_enrollments: HashSet<String>,
@@ -706,6 +710,8 @@ impl AppWindow {
             copies: HashMap::new(),
             overlays: Vec::new(),
             toast_scroll: ScrollHandle::new(),
+            toasts_open: false,
+            corner_lift: px(0.0),
             folders: mods::scan(&BTreeMap::new()),
             link_handlers: Rc::default(),
             failed_link_enrollments: HashSet::new(),
@@ -2618,6 +2624,10 @@ impl AppWindow {
         let to_program = record.and_then(|r| r.pointer("/labels/herdr.right-click")).and_then(Value::as_str) == Some("program");
         let (line, note) = (self.pane_line(addr), self.notes.of(addr).cloned());
         view.update(cx, |v, cx| {
+            // It asks something new: what was said about an earlier message is over.
+            if v.line != line && matches!(line, Some(pane_strip::Line::Asking(_))) {
+                v.forget_failed_uploads(cx);
+            }
             if v.line != line || v.note != note {
                 (v.line, v.note) = (line, note);
                 cx.notify();
@@ -4771,7 +4781,7 @@ impl AppWindow {
             props["fitHeight"] = json!(fit_toast);
         }
         let size = match kind {
-            OverlayKind::Toast => size(320.0, if fit_toast { 0.85 } else { num("height", 72.0) }),
+            OverlayKind::Toast => size(TOAST_WIDTH, if fit_toast { 0.85 } else { num("height", 72.0) }),
             // No size: as big as its content (0 = unset).
             OverlayKind::Window => size(num("width", 0.0), num("height", 0.0)),
             // No height: as tall as the content, up to most of the window.
@@ -4790,6 +4800,9 @@ impl AppWindow {
             Some("error" | "warning") => 8000.0,
             _ => 5000.0,
         });
+        // An agent's alert is about something still open: it goes when that is
+        // answered, never by the clock.
+        let leaves = kind == OverlayKind::Toast && !id.starts_with(ALERT);
         let slot = format!("overlay:{id}");
         // One page at a time: the next takes its place.
         if kind == OverlayKind::Page {
@@ -4818,7 +4831,7 @@ impl AppWindow {
             slot,
             at,
             size,
-            expires: (kind == OverlayKind::Toast).then(|| Instant::now() + Duration::from_millis(timeout as u64)),
+            expires: leaves.then(|| Instant::now() + Duration::from_millis(timeout as u64)),
             focus,
             layout,
             top,
@@ -5788,7 +5801,9 @@ impl AppWindow {
         let hovered = self.divider_window_hovered && self.drag.is_none()
             && hover_key.as_ref().is_some_and(|key| self.divider_hover.contains(key));
         let dragging = resizable && self.drag.as_ref().is_some_and(|d| d.container == n.id && d.index == index && d.axis == axis);
-        let line = n.divider.as_ref().map(|d| (d.width * zoom, c(d.color_for(hovered, dragging))));
+        // With no space open the flat style has nothing over the work area to part from it.
+        let bare = !row && ui::flat() && self.model.spaces.is_empty();
+        let line = n.divider.as_ref().filter(|_| !bare).map(|d| (d.width * zoom, c(d.color_for(hovered, dragging))));
         let width = pane_size::separator_width(n, gap) * zoom;
         let mut sep = div().flex_none().relative().flex().items_center().justify_center();
         sep = if row { sep.w(px(width)).h_full() } else { sep.h(px(width)).w_full() };
@@ -5942,7 +5957,22 @@ impl AppWindow {
         let mut toasts = Vec::new();
         let inset = settings::z(ui::EDGE);
         let gap = settings::z(8.0);
+        let stacked = self.overlays.iter().filter(|o| o.kind == OverlayKind::Toast).count();
+        // The newest show; the older ones wait behind a count.
+        let mut waiting = if self.toasts_open { 0 } else { stacked.saturating_sub(TOASTS_SHOWN) };
+        let more = (stacked > TOASTS_SHOWN).then(|| {
+            let (icon, label) = if self.toasts_open { ("chevron-down", "Show less".to_owned()) } else { ("layers", format!("{waiting} more")) };
+            div().occlude().child(ui::pill("toasts-more", icon, label).small().passive().on_click(cx.listener(|this, _, _, cx| {
+                this.toasts_open = !this.toasts_open;
+                this.toast_scroll.set_offset(Point::default());
+                cx.notify();
+            })))
+        });
         for o in self.overlays.iter().filter(|o| o.kind != OverlayKind::Page) {
+            if o.kind == OverlayKind::Toast && waiting > 0 {
+                waiting -= 1;
+                continue;
+            }
             let id = o.id.clone();
             // Up to 1: a share of the window (terminals in overlays want room, not px).
             let span = |v: f32, full: Pixels| if v <= 1.0 { full * v } else { settings::z(v) };
@@ -5957,8 +5987,10 @@ impl AppWindow {
                 }
             };
             let fit_toast = o.kind == OverlayKind::Toast && o.fit;
+            let named = o.id.clone();
             let body = div()
                 .id(SharedString::from(format!("ov-{}", o.id)))
+                .debug_selector(move || format!("overlay-{named}"))
                 .track_focus(&o.focus)
                 // Esc stays with terminals (agents use it to interrupt) and windows.
                 .when(o.layout.is_none() && o.kind.modal_keys(), |d| d.key_context("Overlay"))
@@ -6048,11 +6080,15 @@ impl AppWindow {
         });
         let (update_error_slot, update_error) = update_error.map(|body| OverlaySlot::new(body, None)).unzip();
         let (update_pill_slot, update_pill) = self.render_update_pill(cx).map(|body| OverlaySlot::new(body, None)).unzip();
+        let (more_slot, more) = more.map(|body| OverlaySlot::new(body, None)).unzip();
         // The padding gives the cards' shadows room while keeping their positions.
         let shadow = px(16.0);
+        // One stack for all that is told in this corner: a layout's own notice
+        // (which machine is away) lies under it, and none covers another.
+        let bottom = inset + self.floats_in_corner(viewport, inset, gap).max(self.corner_lift);
         windows.push(
-            div().absolute().right(inset).bottom(inset)
-                .max_h((viewport.height - inset * 2.0).max(px(0.0)))
+            div().absolute().right(inset).bottom(bottom)
+                .max_h((viewport.height - inset - bottom).max(px(0.0)))
                 .flex().flex_col().items_end().gap(gap)
                 .children(update_error_slot)
                 .when(!toasts.is_empty(), |layer| layer.child(
@@ -6062,17 +6098,22 @@ impl AppWindow {
                         .flex().flex_col().items_end().gap(gap)
                         .children(toasts.into_iter().rev()),
                 ))
+                .children(more_slot)
                 .children(update_pill_slot)
                 .into_any_element(),
         );
         windows.extend(overlays);
         windows.extend(update_error);
+        windows.extend(more);
         windows.extend(update_pill);
         windows
     }
 }
 
 const TOAST_STACK_ID: &str = "toast-stack";
+const TOAST_WIDTH: f32 = 320.0;
+/// How many notices show at once; the rest are behind "n more".
+const TOASTS_SHOWN: usize = 3;
 /// The id of a terminal's alert starts with this, then its address.
 const ALERT: &str = "alert:";
 
@@ -6177,6 +6218,7 @@ impl AppWindow {
         let dismissal = app_version.map(|v| format!("app:{v}")).unwrap_or_else(|| label.clone());
         if self.update_dismissed.as_ref() == Some(&dismissal) { return None; }
         let pill = div()
+            .debug_selector(|| "update-pill".to_owned())
             .flex_none()
             .h(settings::z(UPDATE_PILL_HEIGHT))
             .pl(settings::z(14.0))
@@ -6777,6 +6819,7 @@ impl Render for AppWindow {
         crate::bench::frame_start();
         crate::terminal::next_frame();
         window.set_rem_size(px(settings::ui_font_size()));
+        self.corner_lift = self.lines_in_corner(window.viewport_size(), cx);
         // A terminal the person clicked into becomes the focused pane.
         let clicked = self
             .terms
@@ -7742,6 +7785,127 @@ mod tests {
         assert_eq!(crate::mods::shared("frame.welcomed"), Some(json!("not_shown")));
         view.update_in(cx, |this, window, cx| this.run("app.welcome", json!({}), window, cx));
         view.update(cx, |this, _| assert_eq!(this.overlays.len(), 1));
+    }
+
+    #[test]
+    fn notices_stack_in_one_corner_and_alerts_stay() {
+        in_own_process("notice_stack");
+    }
+
+    #[gpui::test]
+    fn notice_stack(cx: &mut gpui::TestAppContext) {
+        use gpui::{Bounds, Pixels, VisualTestContext, px};
+        use serde_json::{Value, json};
+        if !running_alone("notice_stack") { return; }
+        cx.update(herdr_shell::init);
+        // A layout's own notice in the corner, as tall as shared "card" says.
+        let card = r#"import { View, div } from "gpui-kit";
+import { shared } from "herdr";
+export default class Card extends View {
+  render() { const h = shared("card") ?? 0; return h ? div().w(380).h(h) : div(); }
+}
+"#;
+        let (view, cx) = open_window(cx, "card", card, json!({ "id": "root", "type": "column", "children": [
+            { "id": "work", "type": "block", "content": { "tab": "active" } }
+        ], "floating": [{ "id": "corner", "edge": "bottom", "align": "end", "content": { "mod": "card" } }] }));
+        let settle = |cx: &mut VisualTestContext| for _ in 0..4 {
+            cx.run_until_parked();
+            cx.update(|window, cx| { window.simulate_next_frame(cx); window.draw(cx).clear(cx); });
+        };
+        let listed = |n: usize| json!({ "terminals": (0..n).map(|i| json!({
+            "address": format!("t{i}"), "state": "live", "name": format!("agent {i}"), "status": { "state": "error", "msg": "relation exists" }
+        })).collect::<Vec<Value>>() });
+        view.update_in(cx, |this, window, cx| {
+            this.window_active = false;
+            this.listed_once = true;
+            for i in 0..6 {
+                this.model.add_space(&format!("s{i}"), "one", "", crate::model::Tab::new(&format!("c{i}"), "", &format!("p{i}"), &format!("t{i}")));
+            }
+            // "Updated to 0.1.21", and one that goes by itself.
+            this.update_success = true;
+            this.terminals_listed(listed(2), window, cx);
+            this.error_notice("Could not end zsh", "", window, cx);
+        });
+        crate::mods::set_shared("card".into(), json!(70));
+        settle(cx);
+        let corner = |cx: &mut VisualTestContext| view.update(cx, |this, _| this.bounds.borrow()[&super::floats::slot("corner")]);
+        let shown = |cx: &mut VisualTestContext| {
+            let ids: Vec<String> = view.update(cx, |this, _| this.overlays.iter().map(|o| format!("overlay-{}", o.id)).collect());
+            let mut all: Vec<(String, Bounds<Pixels>)> = ids.into_iter().filter_map(|id| {
+                let bounds = cx.debug_bounds(Box::leak(id.clone().into_boxed_str()))?;
+                Some((id, bounds))
+            }).collect();
+            for part in ["update-pill", "toasts-more"] {
+                if let Some(bounds) = cx.debug_bounds(part) { all.push((part.into(), bounds)); }
+            }
+            all
+        };
+        let apart = |cx: &mut VisualTestContext| {
+            let mut all = shown(cx);
+            let card = corner(cx);
+            if card.size.height > px(1.0) { all.push(("the layout's own".into(), card)); }
+            for (i, (a, at)) in all.iter().enumerate() {
+                for (b, other) in &all[i + 1..] {
+                    assert!(!at.intersects(other), "{a} {at:?} lies on {b} {other:?}");
+                }
+            }
+            all.len()
+        };
+        assert!(corner(cx).size.height >= px(70.0));
+        assert_eq!(apart(cx), 5, "two alerts, a notice, the update and the layout's own");
+        // It goes, and the stack comes down to the edge.
+        let low = |cx: &mut VisualTestContext| shown(cx).iter().map(|(_, b)| b.bottom()).fold(px(0.0), Pixels::max);
+        let above = low(cx);
+        crate::mods::set_shared("card".into(), json!(0));
+        settle(cx);
+        assert!(low(cx) > above + px(70.0), "{above:?} {:?}", low(cx));
+
+        // Six alerts: three show, and the rest are a count away.
+        view.update_in(cx, |this, window, cx| this.terminals_listed(listed(6), window, cx));
+        settle(cx);
+        let alerts = |cx: &mut VisualTestContext| shown(cx).iter().filter(|(id, _)| id.starts_with("overlay-alert:")).count();
+        assert_eq!(alerts(cx), 3);
+        apart(cx);
+        let more = cx.debug_bounds("toasts-more").expect("the others are counted");
+        cx.simulate_click(more.center(), gpui::Modifiers::default());
+        settle(cx);
+        assert!(alerts(cx) >= 6, "all of them");
+        let less = cx.debug_bounds("toasts-more").unwrap();
+        cx.simulate_click(less.center(), gpui::Modifiers::default());
+        settle(cx);
+
+        // Time takes the notice and no alert; the answer takes the alert.
+        view.update_in(cx, |this, window, cx| {
+            for o in &mut this.overlays {
+                assert_eq!(o.expires.is_none(), o.id.starts_with("alert:"), "{}", o.id);
+                o.expires = o.expires.map(|_| std::time::Instant::now());
+            }
+            this.poll(window, cx);
+            assert_eq!(this.overlays.len(), 6);
+            this.terminals_listed(json!({ "terminals": [{ "address": "t0", "state": "live", "status": { "state": "working" } }] }), window, cx);
+            assert!(this.overlays.is_empty(), "answered or gone");
+        });
+        settle(cx);
+        assert!(cx.debug_bounds("toasts-more").is_none());
+
+        // In a narrow window the notice would lie on the pane's own line: it stands over it.
+        crate::mods::set_shared("card".into(), json!(70));
+        view.update_in(cx, |this, window, cx| {
+            this.model.active = Some("s0".into());
+            this.sync(window, cx);
+            this.terminals_listed(json!({ "terminals": [{ "address": "t0", "state": "live", "status": { "state": "blocked", "kind": "permission" } }] }), window, cx);
+            this.error_notice("Could not end zsh", "", window, cx);
+        });
+        for (width, lifted) in [(600.0, true), (1400.0, false)] {
+            cx.simulate_resize(gpui::size(px(width), px(700.0)));
+            settle(cx);
+            let line = cx.debug_bounds("pane-line").expect("the pane asks");
+            let words = Bounds::new(line.origin, gpui::size(px(crate::pane_strip::ROOM), line.size.height));
+            assert!(!words.intersects(&corner(cx)), "{width}: {words:?} {:?}", corner(cx));
+            assert!(shown(cx).iter().all(|(_, notice)| !words.intersects(notice)), "{width}");
+            assert_eq!(corner(cx).bottom() < line.origin.y, lifted, "{width}");
+            apart(cx);
+        }
     }
 
     #[test]
@@ -10967,6 +11131,7 @@ export default class Fixture extends View {
             for index in 0..16 {
                 this.open_overlay(format!("toast-{index}"), note.clone(), window, cx);
             }
+            this.toasts_open = true;
         });
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));

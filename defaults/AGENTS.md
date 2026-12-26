@@ -1589,6 +1589,9 @@ All of it is in `herdr.d.ts`. In short:
   drops Herdr's border, corners and shadow so the mod draws its own.
   `notify({ title, body, level, icon, timeout })` posts a notification using the
   delivery selected in Settings > Notifications. In-app delivery uses the layout's toast mod.
+  Notices stack at the window's lower right, the newest three with "n more" for the rest, above
+  a layout's floating block at the bottom or right edge with `"align": "end"`. They leave after
+  `timeout`; an agent's alert stays until it is answered.
 - Pages (`kind: "page"`): a screen in the window, not a dialog on it: Settings, Keys and Connect a
   machine are pages. It takes the place of the whole window, or of the layout node named by
   `over` (`"work"`: all of Herdr's layout but the sidebar), and holds the keyboard. One shows at a

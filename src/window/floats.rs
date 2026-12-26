@@ -124,6 +124,39 @@ impl AppWindow {
         v
     }
 
+    /// How much of the window's lower right corner a floating block takes, with
+    /// the space above it: notices, which stack up from there, start over it.
+    /// Known from the last frame, like the block's own cut; a block that changes
+    /// size asks for another.
+    pub(super) fn floats_in_corner(&self, viewport: Size<Pixels>, inset: Pixels, gap: Pixels) -> Pixels {
+        let bounds = self.bounds.borrow();
+        self.chrome.walk().iter().flat_map(|n| &n.floating)
+            .filter(|f| !f.hidden && f.align == Align::End && matches!(f.edge, Edge::Bottom | Edge::Right))
+            .filter_map(|f| bounds.get(&slot(&f.id)))
+            // A block that draws nothing takes no room, and one over a panel in
+            // the middle of the window isn't in the way.
+            .filter(|b| b.size.height > px(1.0) && b.size.width > px(1.0) && b.right() > viewport.width - inset - settings::z(TOAST_WIDTH))
+            .map(|b| viewport.height - b.origin.y - inset + gap)
+            .fold(px(0.0), Pixels::max)
+            .min(viewport.height / 2.0)
+    }
+
+    /// How far notices in the lower right corner stand above the edge, so that
+    /// none covers the line under a pane there: it says how to answer what the
+    /// notice is about.
+    pub(super) fn lines_in_corner(&self, viewport: Size<Pixels>, cx: &App) -> Pixels {
+        let (inset, gap) = (settings::z(ui::EDGE), settings::z(8.0));
+        let from = viewport.width - inset - settings::z(TOAST_WIDTH);
+        let bounds = self.bounds.borrow();
+        self.visible().0.iter()
+            .filter_map(|(slot, _)| Some((*bounds.get(slot)?, self.terms.get(slot)?.view.read(cx).under_height())))
+            // A pane at the window's foot whose words reach under the notices.
+            .filter(|(pane, line)| *line > px(0.0) && pane.bottom() > viewport.height - inset * 2.0
+                && pane.right() > from && pane.origin.x + settings::z(crate::pane_strip::ROOM) > from)
+            .map(|(pane, line)| viewport.height - pane.bottom() + line + gap - inset)
+            .fold(px(0.0), Pixels::max)
+    }
+
     pub(super) fn render_floats(&self, n: &Node, cx: &mut Context<Self>) -> Vec<AnyElement> {
         n.floating.iter().filter(|f| !f.hidden).map(|f| self.render_float(n, f, cx)).collect()
     }
@@ -226,6 +259,9 @@ impl AppWindow {
             return div().absolute().inset_0().child(outer.absolute().left(x).top(y).opacity(0.92)).into_any_element();
         }
         let mut layer = div().absolute().inset_0().p(settings::z(MARGIN)).flex();
+        if f.align == Align::End && matches!(f.edge, Edge::Bottom | Edge::Right) {
+            layer = layer.pb(settings::z(MARGIN) + self.corner_lift);
+        }
         layer = if f.edge.vertical() { layer.flex_row() } else { layer.flex_col() };
         layer = match f.edge {
             Edge::Left | Edge::Top => layer.justify_start(),
