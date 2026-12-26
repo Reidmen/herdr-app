@@ -358,6 +358,22 @@ test("out of reach, the last list stays and says so, nothing is committed, and i
   expect(node(h, "changes-kept")).toBeUndefined();
 });
 
+test("Files keeps its last list while the machine is away, and says so where it has none", async () => {
+  let layout = "ready", failing = false;
+  let plain: any;
+  const h = await panel({}, {}, true, 50, { ...drawing, ...REMOTE, machines: () => [{ name: "laptop", layout }],
+    exec: (...args: unknown[]) => (failing ? Promise.reject(Error("cannot reach /x/via-laptop: the connection closed")) : plain(...args)) }, (exec: unknown) => { plain = exec; });
+  const tree = () => words(all(h.files.render(h.cx)).find((n) => said(n, "id")?.[0] === "files-tree"));
+  expect(tree()).toContain("a.txt");
+  layout = "unavailable";
+  failing = true;
+  h.files.error = "cannot reach /x/via-laptop";
+  expect(tree()).toContain("a.txt");
+  expect(tree()).not.toContain("via-laptop");
+  h.files.entries = new Map();
+  expect(tree()).toBe("laptop is offlineIts files show once it is back.");
+});
+
 test("a folder on a machine that is away says that, not that git keeps no folder there", async () => {
   const h = await panel({}, {}, false, 50, { ...drawing, ...REMOTE, machines: () => [{ name: "laptop", layout: "unavailable" }], exec: async () => { throw Error("cannot reach /x/via-laptop: the connection closed"); } });
   expect(words(node(h, "changes-none"))).toBe("laptop is offlineChanges show once it is back.");
