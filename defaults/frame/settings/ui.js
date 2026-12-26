@@ -1,6 +1,6 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { pill } from "./button.js";
+import { alpha, pill } from "./button.js";
 
 export const MONO = "JetBrains Mono";
 
@@ -61,11 +61,11 @@ export function palette(t) {
   // Red for danger; amber stays for what waits on the person.
   const red = t.error ?? t.blocked;
   const danger = readable(red);
-  const control = tint(dark ? 0.11 : 0.055);
-  const controlHover = tint(dark ? 0.17 : 0.095);
+  const plate = tint(dark ? 0.11 : 0.055);
+  const plateHover = tint(dark ? 0.17 : 0.095);
   const rail = dark ? mix(base, "#000000", 0.18) : mix(tint(0.045), "#b8ad9b", 0.04);
   return {
-    rail, canvas, card, control, controlHover, foreground, muted, dim, danger,
+    rail, canvas, card, plate, plateHover, foreground, muted, dim, danger,
     border: tint(dark ? 0.13 : 0.15),
     subtleBorder: tint(dark ? 0.08 : 0.10),
     navActive: dark ? tint(0.11) : card,
@@ -74,7 +74,7 @@ export function palette(t) {
     switchOff: tint(dark ? 0.2 : 0.32),
     switchOffHover: tint(dark ? 0.25 : 0.37),
     dangerFill: mix(red, "#000000", 0.38),
-    dangerWash: red + "16",
+    dangerWash: alpha(red, 0.086),
   };
 }
 
@@ -119,7 +119,7 @@ export const ui = {
 
   pill(t, label, tone = "muted") {
     const color = tone === "accent" ? t.accent : tone === "warn" ? t.blocked : t.muted;
-    const bg = tone === "warn" ? t.blocked + "1a" : tone === "accent" ? t.accent + "1a" : t.control;
+    const bg = tone === "warn" ? alpha(t.blocked, 0.1) : tone === "accent" ? alpha(t.accent, 0.1) : t.plate;
     return div().flex_none().px(6).py(1).rounded(4).bg(bg)
       .text_size(10.5).font_medium().text_color(color).child(label);
   },
@@ -168,9 +168,9 @@ export const ui = {
     const end = (key, name, action) =>
       div().id(`${id}-${key}`).accessibility_label(name).tooltip(name).w(28).h(28).flex().items_center().justify_center()
         .cursor_pointer().text_size(15).text_color(t.dim)
-        .hover(s => s.bg(t.controlHover).text_color(t.foreground))
+        .hover(s => s.bg(t.plateHover).text_color(t.foreground))
         .on_click(action).child(svg(`mods/workspace-chrome/${key}.svg`).size(16));
-    return h_flex().items_center().rounded(7).border_1().border_color(t.border).bg(t.control).overflow_hidden()
+    return h_flex().items_center().rounded(7).border_1().border_color(t.border).bg(t.plate).overflow_hidden()
       .child(end("minus", "Decrease", onMinus))
       .child(div().w(54).text_size(12).font_family(MONO).text_color(t.foreground)
         .border_x(1).border_color(t.subtleBorder).flex().justify_center().child(value))
@@ -193,8 +193,8 @@ export const ui = {
         const selected = current === value;
         return div().id(`${id}-${label}`).px(10).h(24).flex().items_center().rounded(6)
           .text_size(12.5).font_medium().text_color(selected ? t.foreground : t.muted).cursor_pointer()
-          .when(selected, el => el.bg(t.control).border_1().border_color(t.border))
-          .hover(s => s.bg(t.controlHover).text_color(t.foreground))
+          .when(selected, el => el.bg(t.plate).border_1().border_color(t.border))
+          .hover(s => s.bg(t.plateHover).text_color(t.foreground))
           .on_click((_e, cx) => select(value, cx)).child(label);
       }));
   },

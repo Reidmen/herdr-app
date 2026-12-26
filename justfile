@@ -72,6 +72,10 @@ test:
 docs-generate: build
     bun scripts/docs.ts generate
 
+# Writes the copies of the files several mods carry, from shared/.
+shared:
+    bun scripts/shared.ts
+
 api-update:
     cargo test --locked -p herdr-app --test api_lock update_api_baseline -- --ignored --nocapture
 

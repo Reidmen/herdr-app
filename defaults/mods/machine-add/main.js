@@ -3,7 +3,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextView } from "gpui-base";
 import { hc, exec, home, readTextFile, shared, theme, props, closeOverlay, run, spaces, terminals } from "herdr";
 import { HerdAdd } from "./herd.js";
-import { pill } from "./button.js";
+import { alpha, pill } from "./button.js";
 import { CHECKS, checkStates, found, fixCommand, needsPerson } from "./checks.js";
 
 const I = (name) => `mods/workspace-chrome/${name}.svg`;
@@ -107,9 +107,9 @@ export function surfaces(t) {
   const muted = readable(t.muted);
   const dim = readable(tint(dark ? 0.55 : 0.61));
   const danger = readable(t.error ?? t.blocked);
-  const control = tint(dark ? 0.11 : 0.055);
-  const controlHover = tint(dark ? 0.17 : 0.095);
-  return { canvas, card, control, controlHover, foreground, muted, dim, danger };
+  const plate = tint(dark ? 0.11 : 0.055);
+  const plateHover = tint(dark ? 0.17 : 0.095);
+  return { canvas, card, plate, plateHover, foreground, muted, dim, danger };
 }
 
 const herdEnabled = () => Boolean(shared("herd.enabled"));
@@ -239,7 +239,7 @@ export default class MachineAdd extends View {
   logoutCard(t, m) {
     const command = `sudo loginctl enable-linger -- ${shellArg(m.logout_linger_user ?? "<user>")}`;
     return v_flex().id(`ma-logout-${m.name}`).mx(10).mb(8).p(12).gap(8).rounded(10)
-      .bg(t.blocked + "14").border_1().border_color(t.blocked + "40")
+      .bg(alpha(t.blocked, 0.08)).border_1().border_color(alpha(t.blocked, 0.25))
       .child(div().text_size(12.8).font_semibold().text_color(t.foreground).child(`Agents on ${m.name} stop when you disconnect`))
       .child(div().text_size(12.5).line_height("18px").text_color(t.muted)
         .child("The server ends your programs when your last login closes, for example when your laptop sleeps."))
@@ -263,9 +263,9 @@ export default class MachineAdd extends View {
       .p(12)
       .gap(8)
       .rounded(10)
-      .bg(t.blocked + "14")
+      .bg(alpha(t.blocked, 0.08))
       .border_1()
-      .border_color(t.blocked + "40")
+      .border_color(alpha(t.blocked, 0.25))
       .child(div().text_size(12.8).font_semibold().text_color(t.foreground).child(`${mac.name} is a Mac: allow its folders once`))
       .child(
         div()
@@ -324,12 +324,12 @@ export default class MachineAdd extends View {
     return h_flex().gap(3).p(3).rounded(8).bg(t.canvas)
       .children([["herd", "Your herd"], ["ssh", "Over SSH"]].map(([tab, label]) =>
         h_flex().id("ma-tab-" + tab).flex_1().h(29).gap(7).items_center().justify_center().rounded(6)
-          .cursor_pointer().hover(s => s.bg(t.controlHover))
-          .when(this.tab === tab, el => el.bg(t.control).text_color(t.foreground))
+          .cursor_pointer().hover(s => s.bg(t.plateHover))
+          .when(this.tab === tab, el => el.bg(t.plate).text_color(t.foreground))
           .when(this.tab !== tab, el => el.text_color(t.muted))
           .on_click((_e, cx) => this.selectTab(tab, cx))
           .child(div().text_size(13).font_medium().child(label))
-          .when(tab === "herd" && this.herd?.status?.joined === false, el => el.child(div().px(5).rounded(4).bg(t.accent + "24")
+          .when(tab === "herd" && this.herd?.status?.joined === false, el => el.child(div().px(5).rounded(4).bg(alpha(t.accent, 0.14))
             .text_color(t.accent).text_size(10).child("Recommended")))));
   }
 
@@ -362,7 +362,7 @@ export default class MachineAdd extends View {
       const glyph = svg(I(current && busy ? "spinner" : current && failed ? "alert-circle-filled" : icon)).size(20).text_color(ink);
       const node = v_flex().id(`ma-step-${id}`).w(76).flex_shrink(0).items_center().gap(8)
         .child(div().size(44).rounded(22).flex().items_center().justify_center().border_1()
-          .border_color(current ? t.solid : t.border).bg(current ? t.solid : i < at ? t.control : "#00000000")
+          .border_color(current ? t.solid : t.border).bg(current ? t.solid : i < at ? t.plate : "#00000000")
           .child(current && busy ? glyph.spin(1600) : glyph))
         .child(div().text_size(12).text_color(current ? t.foreground : t.muted).when(current, el => el.font_semibold()).child(label));
       // Back to the host: the one step that can be gone to.
@@ -376,7 +376,7 @@ export default class MachineAdd extends View {
   hostRow(t, host) {
     const from = [host.user, host.hostname].filter(Boolean).join("@") || (host.aliases.length ? `also ${host.aliases.join(", ")}` : "");
     return v_flex().flex_none().child(h_flex().id(`ma-row-${host.alias}`).flex_none().h(44).px(4).gap(12).items_center().rounded(8)
-      .cursor_pointer().hover(s => s.bg(t.controlHover)).on_click((_e, cx) => this.add(host.alias, cx))
+      .cursor_pointer().hover(s => s.bg(t.plateHover)).on_click((_e, cx) => this.add(host.alias, cx))
       // hc can't tell what kind of machine a name is: the plain computer.
       .child(svg(I("monitor")).size(16).text_color(t.muted))
       .child(v_flex().flex_1().min_w(0)
@@ -403,7 +403,7 @@ export default class MachineAdd extends View {
     return v_flex().min_h(0).gap(8)
       .child(div().text_size(13).text_color(t.muted).child("How SSH reaches it"))
       .child(Input.new(this.input).h(40).px(12).items_center().rounded(8).border_1()
-        .border_color(this.inputFocused ? t.accent : t.input).bg(t.control).text_size(14).text_color(t.foreground))
+        .border_color(this.inputFocused ? t.accent : t.input).bg(t.plate).text_size(14).text_color(t.foreground))
       .when(this.hosts === null, el => el.child(div().py(8).text_size(12).text_color(t.dim).child("Reading ~/.ssh/config…")))
       .when(hosts.length > 0, el => el.child(v_flex().id("ma-hosts").mt(8).max_h(230).min_h(0).flex_shrink(1).overflow_y_scroll()
         .children(hosts.map(h => this.hostRow(t, h)))))
@@ -444,7 +444,7 @@ export default class MachineAdd extends View {
       .when(Boolean(why) && !adding, el => el.child(v_flex().id("ma-fix").mt(10).gap(10)
         .child(this.message(t, target))
         .when(command.startsWith("ssh "), c => c.child(div().text_size(12).text_color(t.muted).child("Check that this logs in without a password:")))
-        .child(div().px(12).py(10).rounded(8).bg(t.control).text_size(12).font_family("JetBrains Mono").text_color(t.foreground).child(command))
+        .child(div().px(12).py(10).rounded(8).bg(t.plate).text_size(12).font_family("JetBrains Mono").text_color(t.foreground).child(command))
         .child(h_flex().gap(8).flex_wrap()
           .child(this.copyPill(t, `ma-copy-${target}`, command, "Copy command"))
           .child(pill(t, "ma-retry", "refresh-cw", "Retry", (_e, cx) => this.add(target, cx), { kind: "main", small: true }))
@@ -496,7 +496,7 @@ export default class MachineAdd extends View {
         .child(div().flex_1().min_w(0).truncate().text_size(this.fromSettings ? 16 : 20).font_semibold().child(title))
         .child(div().id("ma-esc").size(32).min_w(32).rounded(16).flex().items_center().justify_center().text_color(t.dim)
           .cursor_pointer().role("button").accessibility_label("Close").tooltip("Close")
-          .hover(s => s.bg(t.controlHover).text_color(t.foreground)).on_click((_e, cx) => this.dismiss(cx))
+          .hover(s => s.bg(t.plateHover).text_color(t.foreground)).on_click((_e, cx) => this.dismiss(cx))
           .child(svg(I("x")).size(16))))
       .when(this.dismissing, el => el.child(div().text_size(12).text_color(t.muted).child("Closing…")))
       .when(!this.dismissing, el => el.when(this.herdOn, row => row.child(this.tabs(t)))

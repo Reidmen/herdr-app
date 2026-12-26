@@ -7,10 +7,9 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { panes, props, run, theme, home, layout, openOverlay, agents, terminals, machines, shared, window } from "herdr";
-import { pill } from "./button.js";
-import { NARROW, note, tick, watch } from "./esc.js";
+import { tick, watch } from "./esc.js";
 import { elapsed, reader, stateMark } from "./reason.js";
-import { Entrances, GLYPH } from "./motion.js";
+import { Entrances, grown } from "./motion.js";
 
 // Match the first visible tab frame, including the active child of a stack.
 function paneFrame(node) {
@@ -82,11 +81,9 @@ export default class Pane extends View {
     this.counting = seen.state === "working";
     if (!seen.state || seen.state === "seen" || seen.state === "idle") return null;
     const word = seen.state === "working" && seen.since ? elapsed(Date.now() - seen.since) : undefined;
-    const mark = stateMark(t, seen.state, word ? { word } : {});
-    // A state that changed fades its new glyph and word in, where they stand.
-    const entry = this.motion?.of("state", seen.state);
-    if (!entry?.n) return mark;
-    return div().id(`turned-${terminal}-${entry.n}`).flex_none().opacity(entry.here ? 1 : 0).transition("opacity", GLYPH).child(mark);
+    // A state that changed brings its new glyph in where it stands.
+    const move = grown(`turned-${terminal}`, this.motion?.of("state", seen.state));
+    return stateMark(t, seen.state, word ? { word, move } : { move });
   }
 
   render(cx) {
@@ -96,7 +93,8 @@ export default class Pane extends View {
     const name = p.name || ((p.program?.agent || p.program?.shell) && p.program.name) || p.title || p.program?.name || "shell";
     const pic = icon(p.program, 16, t.dim);
     const seen = reader(agents(), terminals(), machines(), shared("machines.link"), Date.now())(p.terminal);
-    const esc = watch(this, p.terminal, seen);
+    // The note over the pane says what an Esc is doing (esc.js); the header keeps the state.
+    watch(this, p.terminal, seen);
     const state = this.statusMark(t, p.terminal, seen);
     const pane = p.pane;
     const bottom = paneFrame(layout())?.header?.position === "bottom";
@@ -112,17 +110,10 @@ export default class Pane extends View {
       .border_color(t.border)
       .text_size(12)
       .on_click(() => run("pane.focus", { pane }))
-      .on_size_change(({ width }, cx) => {
-        if (this.narrow === width < NARROW) return;
-        this.narrow = width < NARROW;
-        cx.notify();
-      })
       .when(Boolean(pic), (el) => el.child(pic))
       .child(div().flex_none().truncate().max_w(260).font_medium().text_color(t.foreground).child(name))
       .child(div().flex_1().truncate().text_color(t.dim).child(folder(p.cwd)))
-      .when(Boolean(esc), el => el.child(note(t, esc, `ph-esc-${pane}`, pill, p.terminal, this.narrow)))
-      // What became of an Esc says it already: one icon for one fact.
-      .when(Boolean(state) && (!esc || esc === "sent"), el => el.child(state))
+      .when(Boolean(state), el => el.child(state))
       .child(this.more(t, p, name));
   }
 }

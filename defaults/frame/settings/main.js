@@ -1,6 +1,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
 import { theme, settings, updates, props, run, closeOverlay, nextCommand, window } from "herdr";
+import { alpha } from "./button.js";
 import { MONO, palette, ui } from "./ui.js";
 import { store } from "./store.js";
 import { lookPage } from "./pages/look.js";
@@ -116,7 +117,7 @@ export default class Settings extends View {
       .when(Boolean(detail), el => el
         .child(h_flex().id("st-device-back").flex_none().h(26).px(6).gap(6).rounded(6).items_center()
           .text_size(14).text_color(t.muted).cursor_pointer().role("button")
-          .hover(s => s.bg(t.controlHover).text_color(t.foreground))
+          .hover(s => s.bg(t.plateHover).text_color(t.foreground))
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .on_click((_e, cx) => this.popPage(cx))
           .child(picture(icon, t.dim))
@@ -126,7 +127,7 @@ export default class Settings extends View {
       .child(div().flex_1().min_w(0).truncate().text_size(14).font_semibold().text_color(t.foreground).child(title))
       .when(Boolean(action), el => el.child(action))
       .child(div().id("st-close").size(26).flex_none().rounded(6).flex().items_center().justify_center()
-        .cursor_pointer().text_color(t.dim).hover(s => s.bg(t.controlHover).text_color(t.foreground))
+        .cursor_pointer().text_color(t.dim).hover(s => s.bg(t.plateHover).text_color(t.foreground))
         .role("button").accessibility_label("Close Settings").tooltip("Close Settings")
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click(() => this.closeWindow())
@@ -205,7 +206,7 @@ export default class Settings extends View {
           .child(div().id(scrollId).size_full().overflow_y_scroll().track_scroll(detail ? this.detailScroll : this.rootScroll)
             .child(v_flex().w_full().max_w(736).mx_auto().px(padding).py(20).gap(14)
               .when(this.broken || Boolean(this.readError), el => el.child(div().px(12).py(8).rounded(8)
-                .border_1().border_color((t.error ?? t.blocked) + "45").bg((t.error ?? t.blocked) + "12")
+                .border_1().border_color(alpha(t.error ?? t.blocked, 0.27)).bg(alpha(t.error ?? t.blocked, 0.07))
                 .child(this.notice(t, this.broken ? "settings.json has errors. Check settings.error before making changes." : this.readError))))
               .child(page)))
           .child(Scrollbar.vertical(scrollId).mode("always").absolute().inset_0())));

@@ -3,8 +3,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { panes, props, run, home, theme, openOverlay, layout, agents, terminals, machines, shared } from "herdr";
-import { pill } from "./button.js";
-import { NARROW, note, tick, watch } from "./esc.js";
+import { tick, watch } from "./esc.js";
 import { reader } from "./reason.js";
 
 // The frame's own greys, whatever theme is on.
@@ -55,7 +54,8 @@ export default class TerminalsPane extends View {
     const pane = p.pane;
     const g = p.program;
     const seen = reader(agents(), terminals(), machines(), shared("machines.link"), Date.now())(p.terminal);
-    const esc = watch(this, p.terminal, seen);
+    // The note over the pane says what an Esc is doing (esc.js); the header keeps the state.
+    watch(this, p.terminal, seen);
     const where = folder(p.cwd);
     // Shells often put the folder in their title already.
     const title = p.title || "shell";
@@ -69,17 +69,11 @@ export default class TerminalsPane extends View {
       .items_center()
       .text_size(14)
       .on_click(() => run("pane.focus", { pane }))
-      .on_size_change(({ width }, cx) => {
-        if (this.narrow === width < NARROW) return;
-        this.narrow = width < NARROW;
-        cx.notify();
-      })
       .when(Boolean(g?.icon), (el) =>
         el.child(g.tint ? svg(g.icon).size(16).flex_none().text_color("#d6d8db") : image(g.icon).w(16).h(16).flex_none()),
       )
       .child(div().flex_none().max_w(320).truncate().font_semibold().text_color(p.focused ? "#e8e9eb" : "#a9adb3").child(title))
       .child(div().flex_1().truncate().text_color("#8b8f95").child(dir))
-      .when(Boolean(esc), el => el.child(note(theme(), esc, `th-esc-${pane}`, pill, p.terminal, this.narrow)))
       .child(this.more(INK, p, title));
   }
 }

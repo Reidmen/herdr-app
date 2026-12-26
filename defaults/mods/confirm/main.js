@@ -114,8 +114,8 @@ export default class Confirm extends View {
     const passive = { passive: true };
     if (p.ends) {
       return row
-        .child(pill(t, "keep", "play", "Keep running", () => this.keep(), { ...passive, selected: this.at === "keep" }))
-        .child(pill(t, "end", "trash", "End and close", () => this.yes(), { ...passive, kind: "danger", selected: this.at === "end" }));
+        .child(pill(t, "keep", "play", "Keep running", () => this.keep(), { ...passive, focused: this.at === "keep" }))
+        .child(pill(t, "end", "trash", "End and close", () => this.yes(), { ...passive, kind: "danger", focused: this.at === "end" }));
     }
     return row
       .child(pill(t, "no", "x", "Cancel", () => this.keep(), passive))

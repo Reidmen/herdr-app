@@ -2,7 +2,7 @@
 // is, and puts the number of rows that need the person on the app's icon. The
 // bar a layout always draws does it (sheet-tabs, terminals-bar, win98's taskbar,
 // tabs), so it holds in every layout and right after a switch. They carry
-// identical copies of this file (scripts/copies.test.ts); no other mod writes
+// copies of shared/keeper.js; no other mod writes
 // these keys or sets the badge.
 //   shared "machines.link":   machine -> hc's state, for reason.js's reader
 //   shared "machines.listed": [{ name, state, since_ms, temporary, network }]

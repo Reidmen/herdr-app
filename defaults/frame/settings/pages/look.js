@@ -79,7 +79,7 @@ export const lookPage = {
     return v_flex().gap(4).p(3).rounded(8).border_2()
       .border_color(selected ? t.accent : "#00000000")
       .cursor_pointer()
-      .hover((s) => s.bg(t.controlHover));
+      .hover((s) => s.bg(t.plateHover));
   },
 
   layoutTitle(name) {
@@ -120,7 +120,7 @@ export const lookPage = {
       .child(v_flex().flex_grow(1).flex_basis(125).min_w(0).gap(5)
         .child(h_flex().items_center().flex_wrap().gap(8)
           .child(div().text_size(15).font_semibold().text_color(t.foreground).child(title))
-          .child(div().px(7).py(2).rounded(6).bg(t.control).text_size(11).font_medium().text_color(t.accent).child("In use")))
+          .child(div().px(7).py(2).rounded(6).bg(t.plate).text_size(11).font_medium().text_color(t.accent).child("In use")))
         .when(!options, (el) => el.child(div().text_size(12).text_color(t.muted).child("This layout has no options."))));
     return v_flex().w_full().gap(20)
       .child(this.group(t, "Layout", options ? [active, options] : [active]))
@@ -205,10 +205,10 @@ export const lookPage = {
             .py(4)
             .rounded(6)
             .text_size(13)
-            .when(selected === value, (el) => el.bg(t.control).text_color(t.foreground).border_1().border_color(t.border))
+            .when(selected === value, (el) => el.bg(t.plate).text_color(t.foreground).border_1().border_color(t.border))
             .when(selected !== value, (el) => el.text_color(enabled ? t.muted : t.dim))
             .when(enabled, (el) => el.cursor_pointer()
-              .hover((s) => s.bg(t.controlHover).text_color(t.foreground))
+              .hover((s) => s.bg(t.plateHover).text_color(t.foreground))
               .on_click((_e, cx) => choose(value, cx)))
             .child(label);
         }),
@@ -284,9 +284,9 @@ export const lookPage = {
       .rounded(7)
       .border_1()
       .border_color(open ? t.accent : t.border)
-      .bg(t.control)
+      .bg(t.plate)
       .cursor_pointer()
-      .hover((s) => s.bg(t.controlHover))
+      .hover((s) => s.bg(t.plateHover))
       .on_click((_e, cx) => {
         this.picking = open ? null : which;
         this.filter = "";

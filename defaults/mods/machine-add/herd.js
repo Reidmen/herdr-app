@@ -1,7 +1,7 @@
 import { div, PathBuilder, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState } from "gpui-base";
 import { exec, run, setShared, window } from "herdr";
-import { pill } from "./button.js";
+import { alpha, pill } from "./button.js";
 
 async function core(args, timeout = 15000) {
   const result = await exec("hc", ["--json", ...args], { timeout });
@@ -281,14 +281,14 @@ export class HerdAdd {
   }
 
   setup(t) {
-    const start = card(t).border_color(t.accent + "55")
+    const start = card(t).border_color(alpha(t.accent, 1 / 3))
       .child(text(t, "First computer"))
       .child(div().font_semibold().child("Start a new herd"))
       .child(text(t, "Sign in with GitHub or Google in your browser. Free hosted relays included."))
       .child(h_flex().gap(8).items_end().child(field(t, "Device name", this.startName))
         .child(pill(t, "herd-login", "external-link", "Sign in with Herdr Cloud", (_e, cx) => this.login(cx),
           { kind: "main", off: this.loginPending || this.busy })))
-      .when(this.loginPending, el => el.child(h_flex().gap(8).items_center().p(8).rounded(6).bg(t.blocked + "14")
+      .when(this.loginPending, el => el.child(h_flex().gap(8).items_center().p(8).rounded(6).bg(alpha(t.blocked, 0.08))
         .child(text(t, this.approval ? "Waiting for browser approval…" : "Opening Herdr Cloud…").flex_1())
         .when(Boolean(this.approval), row => row.child(div().font_semibold().child(this.approval.user_code)))
         .child(pill(t, "herd-login-cancel", "x", "Cancel", (_e, cx) => this.cancelApproval(cx), { small: true, off: this.cancellingLogin }))));
@@ -320,7 +320,7 @@ export class HerdAdd {
     if (this.joined) {
       const group = this.joined.inbound === "nobody" ? "Other devices" : "Machines";
       const access = this.joined.outbound === "everyone" && !this.joined.expires_at ? "Full access" : "Limited access";
-      return card(t).border_color(t.ansi2 + "55")
+      return card(t).border_color(alpha(t.ansi2, 1 / 3))
         .child(div().font_semibold().child(this.joined.name + " joined your herd"))
         .child(text(t, group + " · " + access))
         .child(h_flex().gap(8).justify_end()

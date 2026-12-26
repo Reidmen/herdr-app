@@ -506,6 +506,8 @@ test("icons are 16, 20 or 24", () => {
       if (!["size", "w", "h"].includes(n.expression.name.text)) return;
       const { head } = chain(n);
       if (!ICON_HEADS.has(head) || n.getText().includes("herdr.png") || n.getText().includes("foot-")) return;
+      // A done pill's tick is a mark after the word, 11 as drawn (guide.test.ts).
+      if (path.endsWith("/button.js") && n.getText().includes('"tick"')) return;
       // Screenshots and layout previews are pictures, not icons.
       if (head === "image" && /^image\((path|preview)\)/.test(n.getText())) return;
       const value = n.arguments[0].getText();

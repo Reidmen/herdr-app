@@ -1,6 +1,6 @@
 // What a terminal's report means, for every surface: one function picks the
 // state, one table gives it its word, glyph and colour. The sidebar, the tabs,
-// the pane headers, the peek and the picker carry identical copies of this file
+// the pane headers, the peek and the picker carry copies of shared/reason.js
 // (a mod can't import another's), and no other file of theirs maps a status.
 
 import { svg } from "gpui-kit";
@@ -62,13 +62,15 @@ export function hue(t, name) {
 }
 
 // The state's glyph and, unless `word` is null, its word: the only pair that
-// takes the state's colour. `word` replaces the word (a working row's time).
-export function stateMark(t, state, { word = STATES[state]?.word, size = 13, ink } = {}) {
+// takes the state's colour. `word` replaces the word (a working row's time),
+// `move` brings a new glyph in (motion.js).
+export function stateMark(t, state, { word = STATES[state]?.word, size = 13, ink, move } = {}) {
   const view = STATES[state];
   if (!view) return null;
   const color = ink ?? hue(t, view.color);
   let glyph = svg(view.icon).size(16).flex_none().text_color(color);
   if (state === "working") glyph = glyph.spin(1600);
+  if (move) glyph = move(glyph);
   const pair = h_flex().flex_none().items_center().gap(5).text_color(color).child(glyph);
   if (word === null) return pair;
   // Quiet states are told in the regular weight.

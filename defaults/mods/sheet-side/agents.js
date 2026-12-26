@@ -4,7 +4,7 @@ import { agents, terminals, panes, focused, spaces, machines, hc, run, shared, s
 import { STATES, age, asks, away, countCallers, calls, descendants, elapsed, families, family, hue, machineOf, placeOf, reader, requestIcon, stateMark } from "./reason.js";
 import { signInLink } from "./link.js";
 import { SAYS, watch } from "./esc.js";
-import { Entrances, GLYPH, SHELF } from "./motion.js";
+import { Entrances, grown, SHELF } from "./motion.js";
 import { agentName, telling } from "./name.js";
 
 // Card's groups, in the order of its list, by the place of a state: what asks,
@@ -80,12 +80,12 @@ function appIcon(program, size, t) {
 
 // Card's mark at the end of a row: what calls you or can't be reached is named,
 // finished, running and resting agents keep their glyph alone.
-function mark(t, state) {
+function mark(t, state, move) {
   const slot = h_flex().flex_none().items_center().justify_center();
   if (!state) return slot.w(16);
   const word = calls(state) || away(state);
   const shown = state === "seen" ? "idle" : state;
-  return slot.child(stateMark(t, shown, { word: word ? STATES[shown].word : null, size: 11.5 }))
+  return slot.child(stateMark(t, shown, { word: word ? STATES[shown].word : null, size: 11.5, move }))
     .when(!word, el => el.id(`state-${shown}`).accessibility_label(STATES[shown].word));
 }
 
@@ -220,11 +220,9 @@ export class AgentList {
     if (this.persist) localStorage.setItem("agents.changed", JSON.stringify(this.changed));
   }
 
-  // A state that changed fades its new glyph and word in, where they stand.
-  turned(address, state, shown) {
-    const entry = this.motion.of(`state-${address}`, state);
-    if (!entry.n || !shown) return shown;
-    return div().id(`turned-${address}-${entry.n}`).flex_none().opacity(entry.here ? 1 : 0).transition("opacity", GLYPH).child(shown);
+  // A state that changed brings its new glyph in where it stands.
+  turned(address, state) {
+    return grown(`turned-${address}`, this.motion.of(`state-${address}`, state));
   }
 
   // The rows of a shelf just opened fade in and drop into place.
@@ -299,7 +297,7 @@ export class AgentList {
           .child(svg(`mods/workspace-chrome/${a.pinned ? "pin-off" : "pin"}.svg`).size(16))))
       // A named state takes the age's place, so the title keeps its room.
       .when(this.hovered !== a.address && !said && !calls(state) && !away(state), el => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(duration)))
-      .child(said ?? this.turned(a.address, state, mark(t, state)));
+      .child(said ?? mark(t, state, this.turned(a.address, state)));
   }
 
   subRow(t, parent, { terminal: k, state, lines }, shown, listed) {
@@ -335,14 +333,14 @@ export class AgentList {
     const verb = request ? requestIcon(request) : null;
     const since = seen.since ?? this.changed[a.address]?.at ?? now;
     const said = this.escSaid(t, a, seen, 13);
+    const move = this.turned(a.address, seen.state);
     let right;
     if (said) right = said;
     else if (seen.state === "seen") right = line(div(), 18).flex_none().text_size(13).text_color(meta).child(age(now - since));
     else if (seen.state === "working") {
       this.counting = true;
-      right = stateMark(t, "working", { word: seen.since ? elapsed(now - seen.since) : STATES.working.word });
-    } else right = stateMark(t, seen.state, quiet ? { ink: meta } : {});
-    if (!said) right = this.turned(a.address, seen.state, right);
+      right = stateMark(t, "working", { word: seen.since ? elapsed(now - seen.since) : STATES.working.word, move });
+    } else right = stateMark(t, seen.state, quiet ? { ink: meta, move } : { move });
     return v_flex().id(`agent-${a.address}`).flex_none().px(12).py(9).gap(2).rounded(10).cursor_pointer()
       .when(on, el => el.bg(t.selected))
       .when(!on, el => el.hover(s => s.bg(t.hover)))

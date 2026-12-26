@@ -1,5 +1,6 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Popup, ScrollHandle } from "gpui-base";
+import { alpha } from "../button.js";
 import { MONO } from "../ui.js";
 import { STATES, hue, linkOf, machineOf } from "../reason.js";
 import { agents, hc, exec, run, updates, settings, shared, openOverlay, window } from "herdr";
@@ -394,9 +395,9 @@ export const herdPage = {
       .rounded(7)
       .border_1()
       .border_color(open ? t.accent : t.border)
-      .bg(t.control)
+      .bg(t.plate)
       .cursor_pointer()
-      .hover((s) => s.bg(t.controlHover))
+      .hover((s) => s.bg(t.plateHover))
       .child(div().text_size(13).text_color(t.foreground).child(label))
       .child(svg("mods/workspace-chrome/chevron-down.svg").size(16).text_color(t.muted));
     trigger.on_click((_e, cx) => {
@@ -503,7 +504,7 @@ export const herdPage = {
         .child(div().id("st-herd-cloud").text_size(12).text_color(t.accent).cursor_pointer()
           .hover(s => s.opacity(0.8)).on_click((_e, cx) => cx.open_url("https://cloud.herdr.dev"))
           .child("cloud.herdr.dev ↗")));
-    return v_flex().gap(5).rounded(11).border_1().border_color(paused ? t.blocked + "60" : t.subtleBorder)
+    return v_flex().gap(5).rounded(11).border_1().border_color(paused ? alpha(t.blocked, 0.376) : t.subtleBorder)
       .bg(t.card)
       .child(h_flex().w_full().px(16).py(14).gap(12).items_center().justify_between()
         .child(h_flex().gap(10).items_center().flex_1().min_w(0)
@@ -596,7 +597,7 @@ export const herdPage = {
               access(scopeKey, ["--outbound", outbound], cx);
             }))
             .child(div().size(16).flex_none().rounded(4).flex().justify_center().items_center()
-              .bg(on ? t.accent : t.control).border_1().border_color(on ? t.accent : t.border)
+              .bg(on ? t.accent : t.plate).border_1().border_color(on ? t.accent : t.border)
               .when(on, box => box.child(svg("mods/workspace-chrome/check.svg").size(16).text_color(t.accent_foreground))))
             .child(machine.name);
         }))))

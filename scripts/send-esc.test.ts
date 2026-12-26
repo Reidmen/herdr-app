@@ -36,15 +36,18 @@ const gpui = { div: () => el("div"), h_flex: () => el("h_flex"), v_flex: () => e
 function harness() {
   const store: Record<string, any> = {};
   const ran: [string, unknown][] = [];
+  // Notes left over a pane, and how to say what became of one.
+  const notes: { terminal: string; note: any; end: (word: string) => void }[] = [];
   // turns: core's count of finished turns, per terminal.
   const turns: Record<string, number> = {};
   const slots: any[] = [{ name: null, layout: "ready" }];
   const host = {
     shared: (k: string) => store[k], setShared: (k: string, v: unknown) => (store[k] = v), run: (n: string, a: unknown) => ran.push([n, a]),
     terminals: () => Object.entries(turns).map(([address, turn]) => ({ address, turn })), machines: () => slots,
+    paneNote: (terminal: string, note: any) => new Promise((end) => notes.push({ terminal, note, end })),
   };
-  const esc = load(ESC, { ...gpui, ...host }, "{ sendEsc, outcome, watch, note, WAIT, SHOWN, OFFERED }");
-  return { store, ran, esc, turns, slots };
+  const esc = load(ESC, { ...gpui, ...host }, "{ sendEsc, outcome, watch, tick, WAIT, SHOWN, OFFERED }");
+  return { store, ran, esc, turns, slots, notes };
 }
 const at = (state: string | null, more = {}) => ({ state, ...more });
 
@@ -136,25 +139,49 @@ test("a surface first drawn after the press claims nothing about a later turn", 
   expect(first("idle", 5, 25000, 2000)).toBeNull();
 });
 
-test("the header note leads with a glyph, and only Still working offers to send again", () => {
-  const { esc, ran } = harness();
-  let offered: any;
-  const pill = (_t: unknown, id: string, icon: string, label: string, action: any) => (offered = { id, icon, label, action });
-  for (const [word, text, icon] of [["sent", "Esc sent", "square"], ["stopped", "Stopped", "circle"], ["ended", "Ended", "circle"], ["still", "Still working", "spinner"]]) {
-    offered = undefined;
-    const note = esc.note({}, word, "n", pill, "t2");
-    expect(kids(note)[0].args[0]).toBe(`mods/workspace-chrome/${icon}.svg`);
-    expect(kids(note)[1]).toBe(text);
-    expect(Boolean(offered), word).toBe(word === "still");
+test("while the agent works on, the pane shows the turn's time, then Still working, and only a press sends again", async () => {
+  const { esc, ran, notes } = harness();
+  const view: any = {}, tasks: Promise<void>[] = [];
+  let every: (cx: any) => void = () => {};
+  esc.tick(view, { timer: { every: (_ms: number, fn: any) => (every = fn) } });
+  const cx = { spawn: (task: () => Promise<void>) => tasks.push(task()) };
+  const real = Date.now;
+  let now = 100_000;
+  Date.now = () => now;
+  try {
+    esc.sendEsc("t2");
+    const pass = (ms: number, state = "working") => { now += ms; esc.watch(view, "t2", at(state, { since: 38_000 })); every(cx); };
+    const square = "mods/workspace-chrome/square.svg", ring = { icon: "mods/workspace-chrome/spinner.svg", color: "working", spin: true };
+    pass(250);
+    pass(250);
+    expect(notes).toMatchObject([{ terminal: "t2", note: { since: 38_000, ...ring, action: { icon: square, label: "Send Esc" }, ms: esc.OFFERED - 250 } }]);
+    pass(esc.WAIT);
+    pass(500);
+    expect(notes.length).toBe(2);
+    expect(notes[1].note).toMatchObject({ text: "Still working", ...ring, action: { icon: square, label: "Send Esc again" } });
+    // They went by themselves: nothing is sent.
+    notes[0].end("gone");
+    notes[1].end("gone");
+    await Promise.all(tasks);
+    expect(ran.length).toBe(1);
+
+    esc.sendEsc("t2");
+    pass(esc.WAIT);
+    expect(notes.length).toBe(3);
+    notes[2].end("pressed");
+    await tasks[2];
+    expect(ran.length).toBe(3);
+    // That is a press of its own, with notes of its own.
+    pass(250);
+    pass(esc.WAIT);
+    expect(notes.slice(3).map((n) => n.note.action.label)).toEqual(["Send Esc", "Send Esc again"]);
+    // An agent that stops gets none.
+    esc.sendEsc("t2");
+    pass(esc.WAIT, "idle");
+    expect(notes.length).toBe(5);
+  } finally {
+    Date.now = real;
   }
-  expect([offered.label, offered.icon]).toEqual(["Send Esc again", "square"]);
-  offered.action({}, { stop_propagation() {} });
-  expect(ran).toEqual([["terminal.send_key", { keys: "escape", terminal: "t2" }]]);
-  expect(esc.note({}, null, "n", pill, "t2")).toBeNull();
-  // A narrow header keeps the glyph and a shorter pill, so More stays in view.
-  const narrow = esc.note({}, "still", "n", pill, "t2", true);
-  expect([words(narrow), offered.label]).toEqual([[], "Send Esc"]);
-  expect(words(esc.note({}, "stopped", "n", pill, "t2", true))).toEqual(["Stopped"]);
 });
 
 function menu(terminals: any[], panes: any[] = [{ pane: "p1", tab: "c1", terminal: "t1" }], slots: any[] = []) {
@@ -225,43 +252,49 @@ test("the New menu says where it will start before you choose", () => {
   expect(words(where({ ...space, machine: "vps", folder: "/home/me/x" }, []))).toEqual(["New", "vps", "/home/me/x"]);
 });
 
-test("each pane header says what became of its terminal's Esc, and never in place of what calls", () => {
+test("each pane header keeps the state, and has the pane say what an Esc is doing", () => {
   for (const [mod, name] of [["sheet-pane", "Pane"], ["pane", "Pane"], ["terminals-pane", "TerminalsPane"]]) {
     let report: any = { state: "working" }, layout = "ready";
-    const redraws: number[] = [];
     let every: (cx: any) => void = () => {};
     const dir = `defaults/mods/${mod}`;
     const store: Record<string, any> = {};
-    const motion = load("defaults/mods/sheet-pane/motion.js", {}, "{ Entrances, GLYPH }");
+    const motion = load("defaults/mods/sheet-pane/motion.js", {}, "{ Entrances, grown }");
+    const notes: string[] = [];
     const View = load([`${dir}/reason.js`, `${dir}/esc.js`, `${dir}/main.js`], {
       ...motion, layoutOptions: () => ({}), agents: () => [{ address: "vps/t1", status: report.state, since: Date.now() }],
       terminals: () => [{ address: "vps/t1", turn: 1, report }], machines: () => [{ name: "vps", layout }],
       shared: (k: string) => store[k], setShared: () => {}, window: () => ({ visible: true }),
-      View: class {}, ...gpui, image: (p: string) => el("image", p), pill: () => el("pill"), theme: () => ({ background: "#000000" }),
+      paneNote: (terminal: string) => { notes.push(terminal); return new Promise(() => {}); },
+      View: class {}, ...gpui, image: (p: string) => el("image", p), theme: () => ({ background: "#000000" }),
       layout: () => ({}), home: () => "/home/me", openOverlay: () => {}, run: () => {}, props: () => ({ pane: "p1" }),
       panes: () => [{ pane: "p1", tab: "c1", terminal: "vps/t1", status: report.state, title: "codex", program: { name: "Codex" }, cwd: "/x" }],
     }, name);
     const view = new View();
     view.init({}, { timer: { every: (_ms: number, fn: any) => (every = fn) }, focus_handle: () => ({}) });
-    const said = () => words(view.render({})).filter((w) => /Esc|working|Stopped|Offline|Permission|Error/i.test(w));
+    const said = () => words(view.render({})).filter((w) => /Esc|working|Stopped|Offline|Permission|Error|^\d+:\d\d$/i.test(w));
     // Terminals' own header has no state mark.
     const mark = (word: string) => (mod === "terminals-pane" ? [] : [word]);
-    expect(said(), mod).toEqual([]);
+    expect(said(), mod).toEqual(mark("0:00"));
     store["esc.sent"] = { "vps/t1": { at: Date.now() - 4000, turn: 1 } };
-    expect(said(), mod).toEqual(["Still working"]);
-    every({ notify: () => redraws.push(1) });
-    expect(redraws.length, mod).toBe(1);
+    // The header keeps the turn's time; the pane says the rest.
+    expect(said(), mod).toEqual(mark("0:00"));
+    const cx = { spawn: (task: () => void) => task() };
+    every(cx);
+    expect(notes, mod).toEqual(["vps/t1"]);
     layout = "unavailable";
     expect(said(), mod).toEqual(mark("Offline"));
     layout = "ready";
+    // Stopped: the state says it, and nothing is offered.
     report = { state: "idle" };
-    expect(said(), mod).toEqual(["Stopped"]);
+    expect(said(), mod).toEqual([]);
+    every(cx);
+    expect(notes.length, mod).toBe(1);
     for (const [next, word] of [[{ state: "blocked", kind: "permission" }, "Permission"], [{ state: "error" }, "Error"]] as [any, string][]) {
       store["esc.sent"] = { "vps/t1": { at: store["esc.sent"]["vps/t1"].at + 1, turn: 1 } };
-      report = { state: "idle" };
-      expect(said(), mod).toEqual(["Stopped"]);
       report = next;
       expect(said(), mod).toEqual(mark(word));
+      every(cx);
+      expect(notes.length, mod).toBe(1);
     }
   }
 });

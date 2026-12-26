@@ -2,10 +2,10 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { panes, spaces, props, run, theme, home, openOverlay, layout, layoutOptions, agents, terminals, machines, shared, window } from "herdr";
 import { agentName } from "./name.js";
-import { pill } from "./button.js";
-import { NARROW, note, tick, watch } from "./esc.js";
+import { alpha } from "./button.js";
+import { tick, watch } from "./esc.js";
 import { elapsed, reader, stateMark } from "./reason.js";
-import { Entrances, GLYPH } from "./motion.js";
+import { Entrances, grown } from "./motion.js";
 
 function icon(p, size, color) {
   if (!p?.icon) return null;
@@ -77,11 +77,9 @@ export default class Pane extends View {
     this.counting = seen.state === "working";
     if (!seen.state || seen.state === "seen" || seen.state === "idle") return null;
     const word = seen.state === "working" && seen.since ? elapsed(Date.now() - seen.since) : undefined;
-    const mark = stateMark(t, seen.state, word ? { word } : {});
-    // A state that changed fades its new glyph and word in, where they stand.
-    const entry = this.motion?.of("state", seen.state);
-    if (!entry?.n) return mark;
-    return div().id(`turned-${terminal}-${entry.n}`).flex_none().opacity(entry.here ? 1 : 0).transition("opacity", GLYPH).child(mark);
+    // A state that changed brings its new glyph in where it stands.
+    const move = grown(`turned-${terminal}`, this.motion?.of("state", seen.state));
+    return stateMark(t, seen.state, word ? { word, move } : { move });
   }
 
   render() {
@@ -95,7 +93,8 @@ export default class Pane extends View {
     // A program that sets no title leaves the terminal's address ("t16"): that isn't a name.
     const title = p.title && p.title !== p.terminal && !/^t\d+$/.test(p.title) ? p.title : null;
     const seen = reader(agents(), terminals(), machines(), shared("machines.link"), Date.now())(p.terminal);
-    const esc = watch(this, p.terminal, seen);
+    // The note over the pane says what an Esc is doing (esc.js); the header keeps the state.
+    watch(this, p.terminal, seen);
     // Flat names the folder and branch once, in the breadcrumb and the space's row.
     const flat = layoutOptions().style === "flat";
     // Flat never dims a mark in a header: one that isn't focused is only greyer.
@@ -116,25 +115,18 @@ export default class Pane extends View {
       .when(!background, el => el.bg(t.background))
       .text_size(12.5)
       .on_click(() => run("pane.focus", { pane }))
-      .on_size_change(({ width }, cx) => {
-        if (this.narrow === width < NARROW) return;
-        this.narrow = width < NARROW;
-        cx.notify();
-      })
       .when(Boolean(pic), (el) => el.child(div().flex_none().opacity(p.focused || background || flat ? 1 : 0.6).child(pic)))
       .child(div().truncate().max_w(260).when(!flat, (el) => el.flex_none().font_medium()).when(flat, (el) => el.min_w(0).text_size(13.5))
         .text_color(p.focused ? t.foreground : t.muted).child(name))
       .when(p.zoomed, el => el.child(h_flex().id(`ph-zoomed-${pane}`).flex_none().h(20).px(7).gap(5).items_center().rounded(6)
-        .bg(t.accent + "24").text_size(11).font_medium().text_color(t.accent).cursor_pointer()
-        .hover(s => s.bg(t.accent + "38")).tooltip("Show all panes")
+        .bg(alpha(t.accent, 0.14)).text_size(11).font_medium().text_color(t.accent).cursor_pointer()
+        .hover(s => s.bg(alpha(t.accent, 0.22))).tooltip("Show all panes")
         .on_click((_e, cx) => { cx.stop_propagation(); run("pane.zoom", { pane }); })
         .child(svg("mods/workspace-chrome/layout-grid.svg").size(16))
         .child(`Zoomed · ${all.filter(o => o.tab === p.tab).length} panes`)))
       .child(flat ? div().flex_1()
         : div().flex_1().truncate().text_color(t.dim).child(p.branch ? `${folder(p.cwd)} · ${p.branch}` : folder(p.cwd)))
-      .when(Boolean(esc), el => el.child(note(t, esc, `ph-esc-${pane}`, pill, p.terminal, this.narrow)))
-      // What became of an Esc says it already: one icon for one fact.
-      .when(Boolean(state) && (!esc || esc === "sent"), el => el.child(state))
+      .when(Boolean(state), el => el.child(state))
       .child(this.more(t, p, name));
   }
 }

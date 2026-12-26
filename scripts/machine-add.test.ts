@@ -216,8 +216,8 @@ function herdSetup(respond: (args: string[], options: { on?: string }) => unknow
     },
   };
   // The real pill, drawn with the same fake elements.
-  const pillSource = buttonSource.replace(/^import .*;\n/gm, "").replace("export function pill", "function pill");
-  Object.assign(values, { pill: new Function("svg", "h_flex", "Button", `${pillSource}\nreturn pill;`)(element, element, { new: (id: string) => element().id(id) }) });
+  const pillSource = buttonSource.replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
+  Object.assign(values, new Function("div", "svg", "h_flex", "Button", `${pillSource}\nreturn { alpha, pill };`)(element, element, element, { new: (id: string) => element().id(id) }));
   const HerdAdd = new Function(...Object.keys(values), herdSource.replace(/^import .*;\n/gm, "").replace("export class HerdAdd", "return class HerdAdd"))(...Object.values(values));
   const MachineAdd = new Function("View", "props", "closeOverlay", "run", source.replace(/^import .*;\n/gm, "").replace("export default class MachineAdd", "return class MachineAdd"))(
     values.View, () => ({ overlay: "add" }), (id: string) => closed.push(id),

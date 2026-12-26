@@ -51,6 +51,7 @@
   {"id": "review", "file": "defaults/mods/workspace-chrome/eye.svg", "tier": "B", "answers_kind": "can_do", "accessible_name": "Review Flaky test", "guess_alone": true, "tabler": "eye", "source": "guide"},
   {"id": "retry", "file": "defaults/mods/workspace-chrome/refresh-cw.svg", "tier": "B", "answers_kind": "can_do", "accessible_name": "Retry connection", "guess_alone": false, "tabler": "refresh", "source": "guide"},
   {"id": "allow", "file": "defaults/mods/workspace-chrome/check.svg", "tier": "B", "answers_kind": "did", "accessible_name": "Allow once", "guess_alone": false, "tabler": "check", "source": "guide"},
+  {"id": "sent", "file": "defaults/mods/workspace-chrome/tick.svg", "tier": "B", "answers_kind": "did", "accessible_name": "part of the button name", "guess_alone": true, "tabler": null, "source": "guide"},
   {"id": "decline", "file": "defaults/mods/workspace-chrome/x.svg", "tier": "B", "answers_kind": "can_do", "accessible_name": "Decline", "guess_alone": false, "tabler": "x", "source": "guide"},
   {"id": "send-esc", "file": "defaults/mods/workspace-chrome/square.svg", "tier": "B", "answers_kind": "can_do", "accessible_name": "Send Escape to Flaky test", "guess_alone": true, "tabler": "player-stop-filled", "source": "guide"},
   {"id": "connect", "file": "defaults/mods/workspace-chrome/plug.svg", "tier": "B", "answers_kind": "can_do", "accessible_name": "Connect studio", "guess_alone": true, "tabler": "plug-connected", "source": "guide"},

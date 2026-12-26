@@ -1,11 +1,10 @@
-// Send Esc, and what became of it. The pane menu sends the key once; the pane
-// header then watches the state the agent reports and says what happened.
+// Send Esc, and what became of it. The pane menu sends the key once. While the
+// agent works on, a note over the pane says so and offers to send it again; once
+// it stopped, its row says that for a while and its state says the rest.
 // Nothing is sent again unless pressed. The menus and the header mods carry
-// this same file (scripts/copies.test.ts keeps the copies identical).
+// copies of shared/esc.js.
 
-import { svg } from "gpui-kit";
-import { h_flex } from "gpui-base";
-import { machines, run, shared, setShared, terminals } from "herdr";
+import { machines, paneNote, run, shared, setShared, terminals } from "herdr";
 import { away, calls, linkOf, machineOf } from "./reason.js";
 
 const KEY = "esc.sent";
@@ -55,15 +54,41 @@ export function watch(view, terminal, seen, now = Date.now()) {
   const sent = shared(KEY)?.[terminal];
   if (!sent?.at) return null;
   if (view.press?.at !== sent.at || view.press.terminal !== terminal) view.press = { ...sent, terminal };
+  view.seen = seen;
   // A machine that is away may list no terminal at all: that isn't an end.
   if (!seen.state && linkOf(machineOf(terminal), machines(), shared("machines.link"))) return null;
   return outcome(view.press, { ...seen, turn: turnOf(terminal) }, now);
 }
 
-// Time alone turns "Esc sent" into "Still working", so the header redraws while it watches.
+const drawing = (name) => `mods/workspace-chrome/${name}.svg`;
+
+// What the pane says while an Esc is on its way: how long the turn has run, then
+// that it still does. Each offers to send the key again. Herdr takes the note
+// down when the agent's state changes.
+function offer(view, cx) {
+  const { press, seen } = view;
+  const word = watch(view, press.terminal, seen);
+  const said = `${press.at} ${word}`;
+  if ((word !== "sent" && word !== "still") || view.offered === said) return;
+  view.offered = said;
+  const still = word === "still";
+  cx.spawn(async () => {
+    const heard = await paneNote(press.terminal, {
+      ...(still || !seen.since ? { text: SAYS[word][1] } : { since: seen.since }),
+      icon: drawing("spinner"), color: "working", spin: true,
+      action: { icon: drawing("square"), label: still ? "Send Esc again" : "Send Esc" },
+      ms: OFFERED - (Date.now() - press.at),
+    });
+    if (heard === "pressed") sendEsc(press.terminal);
+  });
+}
+
+// For the header of a pane, which draws nothing of it: its render reads the press
+// (watch), and time alone turns one that was sent into "Still working".
 export function tick(view, cx) {
-  cx.timer.every(500, (cx) => {
-    if (view.press && !view.press.over && Date.now() - view.press.at < OFFERED + SHOWN) cx.notify();
+  cx.timer.every(250, (cx) => {
+    if (!view.press || view.press.over || Date.now() - view.press.at >= OFFERED + SHOWN) return;
+    offer(view, cx);
   });
 }
 
@@ -73,20 +98,3 @@ export const SAYS = {
   stopped: ["circle", "Stopped"],
   ended: ["circle", "Ended"],
 };
-
-// The narrowest header that holds the words; below it the glyph and the pill say it.
-export const NARROW = 420;
-
-export function note(t, word, id, pill, terminal, narrow) {
-  if (!word) return null;
-  const [icon, text] = SAYS[word];
-  const still = word === "still";
-  const glyph = svg(`mods/workspace-chrome/${icon}.svg`).size(16).flex_none();
-  return h_flex().id(id).flex_none().gap(6).items_center().text_color(still ? t.working : t.muted)
-    .child(still ? glyph.text_color(t.working).spin(1600) : glyph.text_color(t.muted))
-    .when(!(narrow && still), (el) => el.child(text))
-    .when(still, (el) => el.child(pill(t, `${id}-again`, "square", narrow ? "Send Esc" : "Send Esc again", (_e, cx) => {
-      cx.stop_propagation();
-      sendEsc(terminal);
-    }, { small: true, passive: true })));
-}
