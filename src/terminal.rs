@@ -952,6 +952,8 @@ impl TerminalView {
             id: send,
             machine: addr.split_once('/').map_or_else(String::new, |(machine, _)| machine.to_owned()),
             count: paths.len(),
+            bytes: None,
+            since: std::time::Instant::now(),
             copy: copy.clone(),
             preview: None,
             state: upload::State::Sending,
@@ -959,23 +961,25 @@ impl TerminalView {
         });
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(1)).await;
-            let _ = this.update(cx, |this, cx| {
-                if let Some(upload) = this.uploads.iter_mut().find(|u| u.id == send) {
-                    upload.shown = true;
-                    cx.notify();
-                }
-            });
+            // The card's time runs while the files go.
+            while this.update(cx, |this, cx| {
+                let going = this.uploads.iter_mut().find(|u| u.id == send && matches!(u.state, upload::State::Sending));
+                going.map(|upload| { upload.shown = true; cx.notify(); }).is_some()
+            }).unwrap_or(false) {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+            }
         })
         .detach();
         let (pictures, held) = (paths.clone(), copy.clone());
         cx.spawn(async move |this, cx| {
-            let preview = cx.background_executor().spawn(async move {
+            let (bytes, preview) = cx.background_executor().spawn(async move {
                 let _held = held;
-                upload::preview(&pictures)
+                (upload::size(&pictures), upload::preview(&pictures))
             }).await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(upload) = this.uploads.iter_mut().find(|u| u.id == send) {
                     upload.preview = preview;
+                    upload.bytes = bytes;
                     cx.notify();
                 }
             });
@@ -1067,7 +1071,7 @@ impl TerminalView {
     /// What lies under the terminal's last output (`under_height` tall).
     fn under(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let line = self.line.as_ref().map(pane_strip::render);
-        let card = self.upload().map(|u| u.render(cx.listener(|this, _, _, cx| this.retry_attach(cx))));
+        let card = self.upload().map(|u| u.render(cx.listener(|this, _, _, cx| this.retry_attach(cx)), cx.listener(|this, _, _, cx| this.forget_failed_uploads(cx))));
         let parts: Vec<_> = [line, card].into_iter().flatten().collect();
         if parts.is_empty() {
             return None;
@@ -4332,7 +4336,7 @@ mod tests {
         // One in flight, as put_there leaves it, and what the machine said to it.
         let send = |cx: &mut VisualTestContext, copy: Option<std::sync::Arc<super::Pasted>>, sent: super::Sent| view.update(cx, |view, cx| {
             view.end_uploads(|_| false, cx);
-            view.uploads.push(super::Upload { id: 7, machine: "vps".into(), count: 1, copy, preview: None, state: super::upload::State::Sending, shown: false });
+            view.uploads.push(super::Upload { id: 7, machine: "vps".into(), count: 1, bytes: None, since: std::time::Instant::now(), copy, preview: None, state: super::upload::State::Sending, shown: false });
             view.sent(7, sent, cx);
         });
         let image = super::Pasted::new(b"png", "png").unwrap();
@@ -4341,6 +4345,15 @@ mod tests {
         send(cx, Some(image), failed(None));
         assert_eq!(words(cx), Some(("Not attached", vec!["vps did not answer".to_owned()])));
         assert!(path.exists() && cx.debug_bounds("retry-attach").is_some(), "kept for another try");
+        // Its x puts it away for good, and the copy with it.
+        let hide = cx.debug_bounds("hide-attach").unwrap().center();
+        cx.simulate_click(hide, gpui::Modifiers::default());
+        assert_eq!(words(cx), None);
+        let image = super::Pasted::new(b"png", "png").unwrap();
+        let path = image.path().to_owned();
+        let failed = |why: Option<&str>| super::Sent { failed: vec![(path.clone(), why.map(str::to_owned))], ..Default::default() };
+        send(cx, Some(image), failed(None));
+        words(cx);
         cx.executor().advance_clock(std::time::Duration::from_secs(60));
         assert!(words(cx).is_some(), "it waits for an answer");
         // Typing goes on beside it; the message sent without it ends it, and
@@ -4406,7 +4419,7 @@ mod tests {
             view.grid.borrow_mut().channel = Some(1);
             view.right_click_to_program = true;
             view.line = Some(crate::pane_strip::Line::Asking(crate::model::Kind::Permission));
-            view.uploads.push(super::Upload { id: 1, machine: "vps".into(), count: 1, copy: None, preview: None, state: super::upload::State::Sending, shown: true });
+            view.uploads.push(super::Upload { id: 1, machine: "vps".into(), count: 1, bytes: None, since: std::time::Instant::now(), copy: None, preview: None, state: super::upload::State::Sending, shown: true });
             cx.notify();
         });
         #[cfg(target_os = "linux")]

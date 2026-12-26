@@ -1,7 +1,7 @@
 //! Files on their way to the terminal's machine, and the card over the bottom
 //! of its pane that says how it goes: what is sent, where to, and the result.
 //!
-//! No percentage: the core answers `terminal.put` (and `hc put`) once, when the
+//! While it goes: how long it has taken, and how much is sent in all. No percentage: the core answers `terminal.put` (and `hc put`) once, when the
 //! file is there. The pieces a transfer is made of (`terminal.put_chunk`) are
 //! between cores only and name a terminal on the core they reach, so no client
 //! can count them (`hc schema`).
@@ -28,6 +28,9 @@ pub(super) struct Upload {
     pub(super) machine: String,
     /// How many files.
     pub(super) count: usize,
+    /// Their size in all, once it is read (`size`).
+    pub(super) bytes: Option<u64>,
+    pub(super) since: std::time::Instant,
     /// The file made for this send (a pasted image): it lives as long as this.
     pub(super) copy: Option<Arc<Pasted>>,
     pub(super) preview: Option<Arc<RenderImage>>,
@@ -50,7 +53,11 @@ impl Upload {
     pub(super) fn words(&self) -> (&'static str, Vec<String>) {
         let files = |n: usize| if n == 1 { self.machine.clone() } else { format!("{} \u{b7} {n} files", self.machine) };
         match &self.state {
-            State::Sending => ("Attaching", vec![files(self.count)]),
+            State::Sending => {
+                let time = crate::pane_note::elapsed(self.since.elapsed().as_millis() as u64);
+                let parts = [Some(files(self.count)), self.bytes.map(amount), Some(time)];
+                ("Attaching", vec![parts.into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ")])
+            }
             State::Attached => ("Attached", vec![files(self.count)]),
             State::Failed(failed) => ("Not attached", self.reasons(failed)),
         }
@@ -84,7 +91,7 @@ impl Upload {
         z(MARGIN[0] + HEIGHT + MARGIN[2] + LINE * (self.words().1.len() - 1) as f32)
     }
 
-    pub(super) fn render(&self, on_retry: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> AnyElement {
+    pub(super) fn render(&self, on_retry: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, on_hide: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> AnyElement {
         let icon = |name: &str| svg().path(format!("mods/workspace-chrome/{name}.svg")).flex_none();
         let danger = if crate::settings::theme().contains_key("error") { "error" } else { "blocked" };
         let failed = matches!(self.state, State::Failed(_));
@@ -116,7 +123,13 @@ impl Upload {
                 }
             });
         let line = |text: String| div().h(z(LINE)).line_height(z(LINE)).min_w_0().truncate().child(text);
+        // As on a machine's notice: what covers a terminal can be put away.
+        let hide = div().id("hide-attach").debug_selector(|| "hide-attach".to_owned()).absolute().right(z(-6.0)).top(z(-8.0)).size(z(20.0)).rounded_full()
+            .bg(color("popover")).border_1().border_color(color("border")).flex().items_center().justify_center().cursor_pointer()
+            .active(|s| s.opacity(0.7)).child(icon("x").size(z(14.0)).text_color(color("muted")))
+            .role(gpui::Role::Button).aria_label("Hide this notice").on_click(on_hide);
         let card = div()
+            .relative()
             .debug_selector(|| "upload".to_owned())
             .w_full()
             .max_w(z(WIDTH))
@@ -143,13 +156,24 @@ impl Upload {
                     }
                 })))
             // The terminal keeps the keyboard: Tab is its program's.
-            .when(failed, |d| d.child(ui::pill("retry-attach", "refresh-cw", "Retry").small().passive().on_click(on_retry)));
+            .when(failed, |d| d.child(ui::pill("retry-attach", "refresh-cw", "Retry").small().passive().on_click(on_retry)).child(hide));
         div().w_full().flex_none().pt(z(MARGIN[0])).px(z(MARGIN[1])).pb(z(MARGIN[2])).child(card).into_any_element()
     }
 }
 
 pub(super) fn file_name(path: &Path) -> String {
     path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
+}
+
+/// What some files weigh together; None when one can't be read.
+pub(super) fn size(paths: &[PathBuf]) -> Option<u64> {
+    paths.iter().map(|path| std::fs::metadata(path).ok().map(|m| m.len())).sum()
+}
+
+/// "340 KB", "4.2 MB".
+fn amount(bytes: u64) -> String {
+    let kb = bytes as f64 / 1024.0;
+    if kb < 999.5 { format!("{} KB", kb.ceil()) } else { format!("{:.1} MB", kb / 1024.0) }
 }
 
 /// A small picture of the first image among some files, square, for the card.
@@ -176,14 +200,27 @@ mod tests {
     use super::*;
 
     fn upload(state: State, count: usize) -> Upload {
-        Upload { id: 1, machine: "vps".into(), count, copy: None, preview: None, state, shown: true }
+        Upload { id: 1, machine: "vps".into(), count, bytes: None, since: std::time::Instant::now(), copy: None, preview: None, state, shown: true }
     }
 
     #[test]
     fn the_card_says_the_result_and_where_or_why() {
-        assert_eq!(upload(State::Sending, 1).words(), ("Attaching", vec!["vps".into()]));
+        assert_eq!(upload(State::Sending, 1).words(), ("Attaching", vec!["vps \u{b7} 0:00".into()]));
         assert_eq!(upload(State::Attached, 3).words(), ("Attached", vec!["vps \u{b7} 3 files".into()]));
         assert_eq!(upload(State::Failed(vec![("/w/a.png".into(), None)]), 1).words(), ("Not attached", vec!["vps did not answer".into()]));
+    }
+
+    #[test]
+    fn a_slow_send_says_how_long_and_how_much_and_nothing_of_how_far() {
+        let mut slow = upload(State::Sending, 2);
+        slow.since -= std::time::Duration::from_secs(72);
+        slow.bytes = Some(4_404_020);
+        assert_eq!(slow.words().1, ["vps \u{b7} 2 files \u{b7} 4.2 MB \u{b7} 1:12"]);
+        // Only while it goes.
+        slow.state = State::Attached;
+        assert_eq!(slow.words().1, ["vps \u{b7} 2 files"]);
+        assert_eq!([1, 340 * 1024, 1024 * 1024].map(amount), ["1 KB", "340 KB", "1.0 MB"]);
+        assert_eq!(size(&["/nowhere/a".into()]), None);
     }
 
     #[test]
