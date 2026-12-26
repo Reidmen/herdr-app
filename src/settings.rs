@@ -1073,7 +1073,11 @@ pub fn terminal_font() -> String {
 pub const BUNDLED_FONTS: &[&[u8]] = &[
     include_bytes!("../assets/fonts/GeistMono-Variable.ttf"),
     include_bytes!("../assets/fonts/GeistMono-Italic-Variable.ttf"),
+    // One file per weight: the Linux text system draws a variable font only at its default.
     include_bytes!("../assets/fonts/Geist.ttf"),
+    include_bytes!("../assets/fonts/Geist-Medium.ttf"),
+    include_bytes!("../assets/fonts/Geist-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/Geist-Bold.ttf"),
     include_bytes!("../assets/fonts/JetBrainsMono-Variable.ttf"),
     include_bytes!("../assets/fonts/JetBrainsMono-Italic-Variable.ttf"),
     SYMBOLS_FONT_FILE,
@@ -1184,6 +1188,24 @@ mod tests {
             check("solid_foreground", "solid", 4.5);
             check("accent_foreground", "accent", 4.5);
         }
+    }
+
+    // The other platforms' text systems pick a face themselves; this one is where a missing weight showed.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_bundled_ui_font_draws_medium_semibold_and_bold_as_themselves() {
+        use gpui::PlatformTextSystem as _;
+        let family = Settings::default().ui_font_family;
+        let system = gpui_wgpu::CosmicTextSystem::new_without_system_fonts(&family);
+        system.add_fonts(BUNDLED_FONTS.iter().map(|f| std::borrow::Cow::Borrowed(*f)).collect()).unwrap();
+        let mut faces = std::collections::BTreeSet::new();
+        for weight in [400.0, 500.0, 600.0, 700.0] {
+            let font = gpui::Font { weight: gpui::FontWeight(weight), ..gpui::font(family.clone()) };
+            let id = system.font_id(&font).unwrap();
+            assert_eq!(system.font_weight_and_style(id).unwrap(), (gpui::FontWeight(weight), gpui::FontStyle::Normal));
+            faces.insert(id.0);
+        }
+        assert_eq!(faces.len(), 4, "each weight has a face of its own");
     }
 
     #[test]

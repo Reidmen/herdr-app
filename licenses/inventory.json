@@ -177,7 +177,7 @@
     },
     {
       "name": "Geist and Geist Mono fonts",
-      "source": "https://github.com/vercel/geist-font",
+      "source": "https://github.com/vercel/geist-font; Geist Regular, Medium, SemiBold and Bold are the unchanged static files of release v1.10.0 (geist-font-v1.10.0.zip, sha256 d1d0044f445342e257e83689207d38c0ebb027906b37f353d31ffb773af13232).",
       "files": [
         "assets/fonts/OFL.txt"
       ]
