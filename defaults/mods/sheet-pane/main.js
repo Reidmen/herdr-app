@@ -62,13 +62,16 @@ export default class Pane extends View {
   // The pane's state: its glyph and word, or the ring with how long the turn has run.
   // Flat says "Stopped" for a while after the person's Esc, then Idle.
   statusMark(t, terminal, seen, stopped) {
-    this.counting = seen.state === "working";
+    // Stopped is over by the clock alone, as a turn's time goes on by it.
+    this.counting = seen.state === "working" || stopped;
     if (!seen.state || seen.state === "seen") return null;
     if (seen.state === "idle" && layoutOptions().style !== "flat") return null;
     const word = seen.state === "working" && seen.since ? elapsed(Date.now() - seen.since) : stopped && seen.state === "idle" ? SAYS.stopped[1] : undefined;
     // A state that changed brings its new glyph in where it stands.
     const move = grown(`turned-${terminal}`, this.motion?.of("state", seen.state));
-    return stateMark(t, seen.state, word ? { word, move } : { move });
+    const mark = stateMark(t, seen.state, word ? { word, move } : { move });
+    // At rest it is told in the weight of the other states, as the guide's header has it.
+    return seen.state === "idle" && !stopped ? mark.font_semibold() : mark;
   }
 
   render() {

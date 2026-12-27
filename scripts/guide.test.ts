@@ -176,10 +176,11 @@ const SURFACES: [string, () => Record<string, unknown>, Record<string, unknown>]
   ["More in a pane header", () => { const P = drawn("sheet-pane/main.js", "Pane", asking); return look(t, byId(new P().render(), "ph-more-p1")); }, { height: 28, corner: 14, icon: 20, ink: "muted", ground: "none" }],
   ["pane state, after Send Esc", () => {
     const at = NOW - 1000, P = drawn("sheet-pane/main.js", "Pane", { state: "idle" }, { ...stopped, shared: (k: string) => (k === "esc.sent" ? { t1: { at, turn: 0 } } : null) });
-    const n = nodes(new P().render()), word = n.find((k) => kids(k).includes("Stopped"));
-    return { word: Boolean(word), icon: n.some((k) => k.tag === "svg" && String(k.args[0]).endsWith("/circle.svg")), ink: inkOf(word), weight: weightOf(word) };
-  }, { word: true, icon: true, ink: "idle", weight: "regular" }],
-  ["pane state, idle", () => { const P = drawn("sheet-pane/main.js", "Pane", { state: "idle" }, stopped); const n = saying(new P().render(), "Idle"); return { text: last(n, "text_size"), ink: inkOf(n) }; }, { text: 13, ink: "idle" }],
+    const view = new P(), n = nodes(view.render()), word = n.find((k) => kids(k).includes("Stopped"));
+    // Drawn again each second, or it would never give way to Idle.
+    return { word: Boolean(word), again: view.counting, icon: n.some((k) => k.tag === "svg" && String(k.args[0]).endsWith("/circle.svg")), ink: inkOf(word), weight: weightOf(word) };
+  }, { word: true, again: true, icon: true, ink: "idle", weight: "regular" }],
+  ["pane state, idle", () => { const P = drawn("sheet-pane/main.js", "Pane", { state: "idle" }, stopped); const n = saying(new P().render(), "Idle"); return { text: last(n, "text_size"), ink: inkOf(n), weight: weightOf(n) }; }, { text: 13, ink: "idle", weight: "semibold" }],
   ["row, idle", () => { const r = list({ state: "idle" }, { ...stopped, localStorage: { getItem: () => "true", setItem() {} } }), n = saying(r, "Flaky test"); return { ink: inkOf(n), weight: weightOf(n), age: Boolean(saying(r, "now")) }; }, { ink: "dim", weight: "regular", age: true }],
   ["the place of a menu under its button", () => { const e = { bounds: { x: 1106, y: 86, width: 28, height: 28 } }; return { pane: M3.under(e), top: M3.under({ bounds: { x: 213, y: 6, width: 32, height: 32 } }, { past: 37, down: 8 }) }; },
     { pane: { x: 1134, y: 116, align: "right" }, top: { x: 282, y: 46, align: "right" } }],
