@@ -3604,11 +3604,8 @@ impl Render for TerminalView {
             .relative()
             .overflow_hidden()
             // Below 1, the layout's background shows through (cells a program colors stay solid).
-            .bg(match self.glimpse {
-                // Part of the card it is shown on.
-                Some(_) => crate::settings::color("popover"),
-                None => hsla(vt::theme().bg).opacity(crate::settings::get().terminal_opacity),
-            })
+            // A glimpse is part of the card it is shown on: that is its ground, corners and all.
+            .when(!glimpse, |d| d.bg(hsla(vt::theme().bg).opacity(crate::settings::get().terminal_opacity)))
             .on_action(cx.listener(|this, a: &herdr_shell::action::ShellAction, window, cx| {
                 if this.find_field_focused(window, cx) {
                     let action: Option<Box<dyn gpui::Action>> = match a.id() {

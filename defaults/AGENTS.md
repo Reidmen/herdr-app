@@ -1632,7 +1632,7 @@ All of it is in `herdr.d.ts`. In short:
   answered (out of sight while its machine is away): after 8 s without the pointer or the keyboard on it, its card folds into the pill,
   which then shows the state's glyph and the count; a new request shows its card again.
   Nothing there, nor a helper's card, covers a pane's answer line or its Send Esc, the pill stands
-  over the row a cursor is in and dims with the window under a dialog, and a page ends
+  over the row a cursor is in, beside a panel that asked for its foot (below), and dims with the window under a dialog, and a page ends
   above them. For your own mod's foot, set shared `"notices.clear"` to `{ ...others, "<mod>": px }`
   (the Changes panel does, for Commit and why one failed); it counts while the mod is in sight.
   Tab reaches the buttons of a notice, a click leaves the keyboard in the terminal, and Esc gives it back.

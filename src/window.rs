@@ -6514,8 +6514,9 @@ impl AppWindow {
         let (update_error_slot, update_error) = update_error.map(|body| OverlaySlot::new(body, None)).unzip();
         let (update_pill_slot, update_pill) = self.render_update_pill(cx).map(|body| OverlaySlot::new(body, None)).unzip();
         let (more_slot, more) = more.map(|body| OverlaySlot::new(body, None)).unzip();
-        // The padding gives the cards' shadows room while keeping their positions.
-        let shadow = px(16.0);
+        // The padding gives the cards' shadows room while keeping their positions:
+        // they are 14 wide and fall 14 lower.
+        let (shadow, under) = (settings::z(16.0), settings::z(28.0));
         // One stack for all that is told in this corner: a layout's own notice
         // (which machine is away) lies under it, and none covers another.
         let bottom = inset + self.floats_in_corner(viewport, inset, gap).max(self.corner_lift);
@@ -6523,7 +6524,7 @@ impl AppWindow {
         let peek = self.overlays.iter().find(|o| o.corner && o.place.is_none());
         let bottom = bottom + peek.map_or(px(0.0), |o| settings::z(o.size.height) + gap);
         windows.push(
-            div().absolute().right(inset).bottom(bottom)
+            div().absolute().right(inset + self.beside_panel(viewport)).bottom(bottom)
                 .max_h((viewport.height - inset - bottom).max(px(0.0)))
                 .flex().flex_col().items_end().gap(gap)
                 .child(canvas({
@@ -6535,7 +6536,7 @@ impl AppWindow {
                 }, |_, _, _, _| {}).absolute().size_full())
                 .children(update_error_slot)
                 .when(!toasts.is_empty(), |layer| layer.child(
-                    div().id(TOAST_STACK_ID).p(shadow).m(-shadow)
+                    div().id(TOAST_STACK_ID).p(shadow).pb(under).m(-shadow).mb(-under)
                         .min_h_0().overflow_y_scroll().track_scroll(&self.toast_scroll)
                         .on_scroll(|_, _, cx| cx.stop_propagation())
                         .flex().flex_col().items_end().gap(gap)
@@ -8677,6 +8678,43 @@ export default class Card extends View {
         settle(cx);
         let capsule = cx.debug_bounds("pane-note").expect("the pane says so");
         assert!(!capsule.intersects(&corner(cx)) && shown(cx).iter().all(|(_, notice)| !capsule.intersects(notice)), "{capsule:?}");
+    }
+
+    #[test]
+    fn the_count_of_alerts_stands_beside_a_panel_that_is_read() {
+        in_own_process("count_beside_panel");
+    }
+
+    #[gpui::test]
+    fn count_beside_panel(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("count_beside_panel") { return; }
+        cx.update(herdr_shell::init);
+        let panel = "import { View, div } from 'gpui-kit'; export default class Panel extends View { render() { return div().size_full(); } }";
+        let (view, cx) = open_window(cx, "panel", panel, json!({ "id": "root", "type": "row", "children": [
+            { "id": "work", "type": "block", "content": { "tab": "active" } },
+            { "id": "side", "type": "block", "size": { "px": 300 }, "content": { "mod": "panel" } }
+        ] }));
+        // Nothing on its way to its place.
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        crate::mods::set_shared("notices.clear".into(), json!({ "panel": 110 }));
+        let settle = |cx: &mut gpui::VisualTestContext| for _ in 0..4 {
+            cx.run_until_parked();
+            cx.update(|window, cx| { window.refresh(); window.simulate_next_frame(cx); window.draw(cx).clear(cx); });
+        };
+        view.update_in(cx, |this, window, cx| {
+            this.open_overlay("alert:t0".into(), json!({ "kind": "toast", "notification": { "state": "needs", "name": "Flaky test" } }), window, cx);
+        });
+        settle(cx);
+        let (width, height) = cx.update(|window, _| { let v = window.viewport_size(); (v.width, v.height) });
+        // Its card is in the corner, over the panel's foot.
+        let card = cx.debug_bounds("overlay-alert:t0").unwrap();
+        assert!(card.right() == width - gpui::px(16.0) && card.bottom() <= height - gpui::px(110.0), "{card:?}");
+        view.update_in(cx, |this, _, cx| { for o in &mut this.overlays { o.toast = super::Toasted::Folded; } cx.notify(); });
+        settle(cx);
+        // Folded, it lies over the terminals, down at the edge.
+        let count = cx.debug_bounds("toasts-more").unwrap();
+        assert_eq!((count.right(), count.bottom()), (width - gpui::px(316.0), height - gpui::px(16.0)));
     }
 
     #[test]

@@ -161,13 +161,37 @@ impl AppWindow {
             .min(viewport.height / 2.0)
     }
 
+    fn alerts_counted(&self) -> bool {
+        self.overlays.iter().any(|o| o.kind == OverlayKind::Toast && o.toast == Toasted::Folded && !self.out_of_reach(o))
+    }
+
+    /// How wide the panel is that the count of waiting alerts stands beside, while
+    /// it is alone in the corner: a mod with a foot of its own (Changes) is read down
+    /// to its last line, so the count lies over the terminals. A card, which is read
+    /// once and as wide as a pane, stays in the corner.
+    pub(super) fn beside_panel(&self, viewport: Size<Pixels>) -> Pixels {
+        let alone = self.alerts_counted() && self.toasts_open.is_none()
+            && !self.overlays.iter().any(|o| (o.kind == OverlayKind::Toast && o.toast != Toasted::Folded) || (o.corner && o.place.is_none()));
+        if !alone { return px(0.0); }
+        let clear = mods::shared("notices.clear").unwrap_or_default();
+        let bounds = self.bounds.borrow();
+        self.visible().1.iter()
+            .filter(|(slot, inst)| clear.get(&inst.name).is_some() && !self.under_page(slot))
+            .filter_map(|(slot, _)| bounds.get(slot))
+            // At the window's right, and not all there is.
+            .filter(|b| b.size.width > px(1.0) && b.right() > viewport.width - settings::z(ui::EDGE) && b.origin.x > viewport.width * 0.25)
+            .map(|b| viewport.width - b.origin.x)
+            .fold(px(0.0), Pixels::max)
+    }
+
     /// How far notices in the lower right corner stand above the edge, so that
     /// none (nor a peek there) covers what must stay in sight there: the line under a pane (it says
     /// how to answer what the notice is about), its Send Esc, and the foot a mod
     /// asked for (`notices.clear`: the Changes panel's Commit).
     pub(super) fn lines_in_corner(&self, viewport: Size<Pixels>, cx: &App) -> Pixels {
         let (inset, gap) = (settings::z(ui::EDGE), settings::z(8.0));
-        let from = viewport.width - inset - settings::z(CORNER_WIDTH);
+        let end = viewport.width - self.beside_panel(viewport);
+        let from = end - inset - settings::z(CORNER_WIDTH);
         let bounds = self.bounds.borrow();
         let (terms, copies) = self.visible();
         let clear = mods::shared("notices.clear").unwrap_or_default();
@@ -186,14 +210,17 @@ impl AppWindow {
         let feet = copies.iter().filter(|(slot, _)| !self.under_page(slot)).filter_map(|(slot, inst)| Some((*bounds.get(slot)?, settings::z(clear.get(&inst.name)?.as_f64()? as f32))));
         let lift = panes.chain(feet)
             // Only what is at the window's foot, under the notices.
-            .filter(|(at, foot)| *foot > px(0.0) && at.bottom() > viewport.height - floor - inset * 2.0 && at.right() > from)
+            .filter(|(at, foot)| *foot > px(0.0) && at.bottom() > viewport.height - floor - inset * 2.0 && at.right() > from && at.origin.x < end)
             .map(|(pane, line)| viewport.height - pane.bottom() + line + gap - inset)
             .fold(stand, Pixels::max);
         // The count of what waits stays there for long: over the row a person types in,
         // never on it. Two panes over each other can each have one in the way.
-        let rows: Vec<_> = terms.iter().filter(|(slot, _)| !self.under_page(slot)).filter_map(|(slot, _)| {
+        // A card is gone or folded in a moment, and lies where the guide has it.
+        // Over a helper's card the count is far from any row at the foot.
+        let counted = self.alerts_counted() && !self.overlays.iter().any(|o| o.corner && o.place.is_none());
+        let rows: Vec<_> = terms.iter().filter(|(slot, _)| counted && !self.under_page(slot)).filter_map(|(slot, _)| {
             let (pane, row) = (*bounds.get(slot)?, self.terms.get(slot)?.view.read(cx).cursor_line()?);
-            (pane.right() > viewport.width - inset - settings::z(PILL.0)).then_some(row)
+            (pane.right() > end - inset - settings::z(PILL.0) && pane.origin.x < end).then_some(row)
         }).collect();
         clear_rows(viewport.height - inset, lift, settings::z(PILL.1), settings::z(4.0), rows)
     }
