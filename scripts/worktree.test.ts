@@ -246,7 +246,7 @@ async function withLinkedCheckout(runTest: (main: string, linked: string) => Pro
   }
 }
 
-type End = { terminal: string; name: string; state: string | null; helper: boolean; runs: boolean; job?: boolean; process: string; command?: string; held?: boolean };
+type End = { terminal: string; name: string; state: string | null; helper: boolean; runs: boolean; job?: boolean; unread?: boolean; process: string; command?: string; held?: boolean };
 function removeDialog(folder: string, { branch, exec = execute, terminals = () => [], ends = () => null, sleep = async () => {} }: {
   branch?: string; ends?: () => End[] | null; exec?: typeof execute; terminals?: () => { address: string; state: string; [more: string]: unknown }[]; sleep?: () => Promise<void>;
 } = {}) {
@@ -261,6 +261,7 @@ function removeDialog(folder: string, { branch, exec = execute, terminals = () =
     run: (command: string, args: { id: string; confirmed: unknown }) => {
       if (command === "space.close") confirmed.push(args.confirmed);
       if (command === "space.close") closedSpaces.push({ id: args.id, checkoutPresent: existsSync(folder) });
+      if (command === "space.close") snapshot([], []);
     },
     closeOverlay: (id: string) => closedOverlays.push(id),
     terminals,
@@ -461,6 +462,37 @@ test.skipIf(process.platform === "win32")("a worktree whose shell runs a loop is
       await dialog.enter();
       expect(existsSync(linked)).toBe(false);
     } finally { shell.stop(); }
+  });
+});
+
+test("an editor that opened in a program already named is named, by what its screen tells where nothing else does", async () => {
+  for (const far of [false, true]) await withLinkedCheckout(async (_main, linked) => {
+    const commit: End = { terminal: "t1", name: "git commit -a", process: "9 git", command: "c1", state: null, helper: false, runs: true };
+    let ends: End[] = [commit];
+    const dialog = removeDialog(linked, { ends: () => ends });
+    await dialog.ready;
+    ends = far ? [{ ...commit, held: true, unread: true }] : [commit, { ...commit, name: "vi COMMIT_EDITMSG", process: "10 vi", command: "c2", job: true, held: true }];
+    await dialog.enter();
+    expect([dialog.closedSpaces, existsSync(linked)]).toEqual([[], true]);
+    expect(dialog.worktree.error).toStartWith(far ? "git commit -a may have an editor or a pager open. Remove again" : "vi COMMIT_EDITMSG is still open. Remove again");
+    await dialog.enter();
+    expect([dialog.worktree.error, existsSync(linked)]).toEqual(["", false]);
+    expect((dialog.confirmed[0] as End[]).filter((end) => end.held).length).toBe(1);
+  });
+});
+
+test("the title keeps the worktree's name while it is removed, though its space is closed first", async () => {
+  await withLinkedCheckout(async (_main, linked) => {
+    const titles: string[] = [];
+    const dialog = removeDialog(linked, { exec: async (...args: Parameters<typeof execute>) => {
+      if (args[1].includes("remove")) titles.push(textOf(dialog.worktree.render({}).node));
+      return execute(...args);
+    } });
+    await dialog.ready;
+    dialog.worktree.render({});
+    await dialog.enter();
+    expect(dialog.closedSpaces.length).toBe(1);
+    expect(titles).toEqual([expect.stringContaining("Remove worktree Worktree?")]);
   });
 });
 

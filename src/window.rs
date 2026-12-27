@@ -711,9 +711,9 @@ pub struct AppWindow {
     closing_terminals: HashMap<String, bool>,
     /// Reads what a shell started (`shell_jobs.rs`); a test says what it finds.
     jobs_of: JobsOf,
-    /// Closes whose shells are being read, and what was found, for the one that runs now.
+    /// Closes whose shells are being read, and what was found of which, for the one that runs now.
     closes_waiting: Vec<(&'static str, Value)>,
-    jobs_read: Option<((&'static str, Value), Jobs)>,
+    jobs_read: Option<((&'static str, Value), Jobs, Option<Vec<Shell>>)>,
     pending_terminals: std::collections::BTreeMap<String, PendingTerminalChange>,
     /// Each machine owns a document; the empty key is this core.
     documents: std::collections::BTreeMap<String, crate::mirror_sync::Slot>,
@@ -3689,7 +3689,7 @@ impl AppWindow {
     /// The terminals of this computer among what ends with these, with the process
     /// each started and the one in front: what a shell in them runs behind that is
     /// read before a close. What was started with a command is a shell once that ended.
-    fn shells_ended(&self, doomed: &[String]) -> Vec<(String, u64, Option<u64>)> {
+    fn shells_ended(&self, doomed: &[String]) -> Vec<Shell> {
         // Under WSL the core's processes aren't this system's.
         if crate::wsl::active().is_some() { return Vec::new(); }
         ended_with(doomed.to_vec(), &self.live).into_iter().filter(|address| !address.contains('/')).filter_map(|address| {
@@ -3704,7 +3704,7 @@ impl AppWindow {
     /// Asking agents come first, then working ones, then whatever else is not such a
     /// shell. `jobs`: what `shells_ended` were found to run; one that isn't there
     /// couldn't be read. None: nobody looked, only the foreground counts.
-    fn ended_by(&self, doomed: Vec<String>, jobs: Option<&Jobs>) -> Option<Vec<Value>> {
+    fn ended_by(&self, doomed: Vec<String>, jobs: Option<&Jobs>, cx: &App) -> Option<Vec<Value>> {
         let mut ended = Vec::new();
         for address in ended_with(doomed, &self.live) {
             let given = self.model.pane_name(&address);
@@ -3713,16 +3713,18 @@ impl AppWindow {
                 ended.push(json!({ "terminal": address, "name": given.unwrap_or_else(|| address.clone()), "state": null, "helper": false, "runs": true }));
                 continue;
             };
-            let prompt = !away && at_prompt(record);
+            let agent = record["program"]["agent"] == true || end_state(record).is_some();
             let read = jobs.map_or(Some(Default::default()), |jobs| jobs.get(&address).cloned().flatten());
             // Behind a program only what isn't part of it; a prompt has nothing in front.
             let rest = resting(record);
             // The core may have told of what is in front only after the jobs were read:
-            // it, and what it is piped to, is one of them then, and named once.
+            // it, and what it is piped to, is one of them then, and named once. An agent, an
+            // editor or a pager has a name of its own there, unless the agent is what is in front.
             let front = record["foreground"]["pid"].as_u64();
-            let fronts = |job: &&crate::shell_jobs::Job| front == Some(job.pid) || !rest && front == Some(job.group);
+            let fronts = |job: &&crate::shell_jobs::Job| front == Some(job.pid) || !rest && front == Some(job.group) && !job.held
+                || agent && !job.behind && crate::programs::is_agent(&job.argv);
             let fronted: Vec<_> = read.iter().flat_map(|found| &found.jobs).filter(fronts).collect();
-            let behind: Vec<Value> = read.iter().flat_map(|found| &found.jobs).filter(|job| !fronts(job) && (rest || job.behind)).map(|job| {
+            let behind: Vec<Value> = read.iter().flat_map(|found| &found.jobs).filter(|job| !fronts(job) && (rest || job.behind || job.held)).map(|job| {
                 let name = typed_command(&job.argv.iter().map(String::as_str).collect::<Vec<_>>());
                 let mut end = json!({ "terminal": address, "name": name, "state": null, "helper": false, "runs": true, "job": true, "process": process(job.pid, name.as_deref()) });
                 // Elsewhere the system tells a job's name alone: `vi a` and `vi b` look the same.
@@ -3736,10 +3738,15 @@ impl AppWindow {
                 }
                 end
             }).collect();
+            let past = fronted.is_empty() && read.as_ref().is_some_and(|found| found.over);
+            // What the core still names is over, and its shell waits for the next command.
+            let back = (past && behind.is_empty() && read.as_ref().is_some_and(|found| found.prompt) && quiet(record)).then(|| at_rest(record));
+            let record = back.as_ref().unwrap_or(record);
+            let prompt = !away && at_prompt(record);
             let idle = prompt && read.is_some();
             // The jobs stand for a shell that does nothing else, and for a program that
             // ended since the core told of it.
-            let over = idle || end_state(record).is_none() && fronted.is_empty() && read.as_ref().is_some_and(|found| found.over);
+            let over = idle || end_state(record).is_none() && past;
             if !over || behind.is_empty() {
                 // What reports a state is an agent, whatever it runs in.
                 let command = running_command(record).filter(|_| !prompt && end_state(record).is_none());
@@ -3750,11 +3757,17 @@ impl AppWindow {
                 let mut end = json!({ "terminal": address, "name": command.clone().unwrap_or_else(|| ending_name(&address, record, given.as_deref())),
                     "state": end_state(record), "helper": helper, "runs": !idle, "process": pid.map(|pid| process(pid, kind)) });
                 if prompt && !idle { end["unread"] = json!(true); }
-                let agent = record["program"]["agent"] == true || end_state(record).is_some();
                 let argv: Vec<String> = record["foreground"]["argv"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
                 if !argv.is_empty() { end["command"] = json!(command_mark(program.filter(|_| agent), &argv)); }
-                let with = if fronted.is_empty() { read.as_ref().is_some_and(|found| found.held) } else { fronted.iter().any(|job| job.held) };
-                if !idle && (agent || with || crate::programs::held(&argv)) { end["held"] = json!(true); }
+                let known = agent || crate::programs::held(&argv);
+                // Where nobody can see what it opened (another machine, WSL, Windows, under
+                // sudo on a Mac), its screen tells that a person sits in something. A shell at
+                // its prompt has all but the screen of its own.
+                let blind = !known && !idle && read.as_ref().is_none_or(|found| found.blind);
+                let (screen, keys, pastes) = self.terms.values().find(|t| blind && t.address == address).map_or((false, false, false), |t| t.view.read(cx).asked_for());
+                let looks = screen || keys && !rest;
+                if known || looks || pastes && !rest { end["held"] = json!(true); }
+                if looks && !crate::programs::only_shows(&argv) { end["unread"] = json!(true); }
                 ended.push(end);
             }
             ended.extend(behind);
@@ -3771,29 +3784,34 @@ impl AppWindow {
         if confirmed.and_then(Value::as_bool) == Some(true) { return false; }
         let close = (command, args);
         let jobs = match self.jobs_read.take() {
-            Some((of, jobs)) if of == close => jobs,
-            _ => {
+            // The core told of another program while they were read, maybe one that is over
+            // by now: once more, about that one.
+            Some((of, jobs, about)) if of == close && about.as_ref().is_none_or(|about| *about == self.shells_ended(&doomed)) => jobs,
+            read => {
                 let shells = self.shells_ended(&doomed);
                 if !shells.is_empty() {
-                    self.read_jobs(close, confirmed.cloned(), shells, window, cx);
+                    let last = read.is_some_and(|(of, ..)| of == close);
+                    self.read_jobs(close, confirmed.cloned(), shells, last, window, cx);
                     return true;
                 }
                 Jobs::new()
             }
         };
-        let Some(ends) = self.ended_by(doomed, Some(&jobs)) else { return false };
+        let Some(ends) = self.ended_by(doomed, Some(&jobs), cx) else { return false };
         if Self::agreed(confirmed, Some(&ends)) { return false; }
         let (title, detail) = words(self, &ends);
         self.confirm_close(&title, &detail, ends, confirmed, close.0, close.1, window, cx);
         true
     }
 
-    /// Reads what these shells run, then runs the command again with the answer.
-    fn read_jobs(&mut self, close: (&'static str, Value), confirmed: Option<Value>, shells: Vec<(String, u64, Option<u64>)>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Reads what these shells run, then runs the command again with the answer. `last`:
+    /// that one counts, whatever the core tells meanwhile.
+    fn read_jobs(&mut self, close: (&'static str, Value), confirmed: Option<Value>, shells: Vec<Shell>, last: bool, window: &mut Window, cx: &mut Context<Self>) {
         // Pressed twice: the first one is on its way.
         if self.closes_waiting.contains(&close) { return; }
         self.closes_waiting.push(close.clone());
         let read = self.jobs_of;
+        let about = (!last).then(|| shells.clone());
         let reading = cx.background_executor().spawn(async move {
             shells.into_iter().map(|(address, pid, front)| (address, read(pid, front))).collect::<Jobs>()
         });
@@ -3812,7 +3830,7 @@ impl AppWindow {
                 };
                 if !there { return; }
                 if let Some(confirmed) = confirmed { args["confirmed"] = confirmed; }
-                this.jobs_read = Some((close, jobs));
+                this.jobs_read = Some((close, jobs, about));
                 this.run(command, args, window, cx);
                 this.jobs_read = None;
             });
@@ -3833,7 +3851,7 @@ impl AppWindow {
             let jobs = cx.background_executor().spawn(async move {
                 shells.into_iter().map(|(address, pid, front)| (address, read(pid, front))).collect::<Jobs>()
             }).await;
-            let _ = this.update(cx, |this, _| reply.try_send(json!(this.ended_by(addresses, Some(&jobs)))));
+            let _ = this.update(cx, |this, cx| reply.try_send(json!(this.ended_by(addresses, Some(&jobs), cx))));
         }).detach();
     }
 
@@ -3842,15 +3860,17 @@ impl AppWindow {
     /// covers those: in the same terminal, the same process (still the program it
     /// was) or another one of the same command, as a loop starts them. Whatever else
     /// would end has to be asked about, as has an agent that works or asks now and
-    /// did not then. Where it was asked before (`again`), the answer covers whatever
-    /// that terminal runs, so that a loop of many commands can be closed too, but for
-    /// an agent, an editor or a pager (`held`): those are always named first.
+    /// did not then, and a program that seems to have opened an editor since. Where it
+    /// was asked before (`again`), the answer covers whatever that terminal runs, so that
+    /// a loop of many commands can be closed too, but for an agent, an editor or a pager
+    /// (`held`): those are always named first.
     fn agreed(confirmed: Option<&Value>, ends: Option<&[Value]>) -> bool {
         match confirmed {
             Some(Value::Array(named)) => ends.unwrap_or_default().iter().filter(|end| end["runs"] == true || interrupted(end)).all(|end| {
                 named.iter().filter(|then| then["terminal"] == end["terminal"]).any(|then| {
                     let same = then["process"] == end["process"] || end["command"].is_string() && then["command"] == end["command"];
-                    same && then["runs"] == true && (!interrupted(end) || interrupted(then)) || then["again"] == true && end["held"] != true
+                    same && then["runs"] == true && (!interrupted(end) || interrupted(then)) && (end["held"] != true || then["held"] == true)
+                        || then["again"] == true && end["held"] != true
                 })
             }),
             confirmed => confirmed.and_then(Value::as_bool) == Some(true),
@@ -3863,7 +3883,7 @@ impl AppWindow {
         let before = before.and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
         let mut named: Vec<Value> = ends.iter().map(|end| {
             let mut named = json!({ "terminal": end["terminal"], "process": end["process"], "state": end["state"], "runs": end["runs"] });
-            if end["command"].is_string() { named["command"] = end["command"].clone(); }
+            for key in ["command", "held"] { if !end[key].is_null() { named[key] = end[key].clone(); } }
             if before.iter().any(|then| then["terminal"] == end["terminal"]) { named["again"] = json!(true); }
             named
         }).collect();
@@ -4197,7 +4217,7 @@ impl AppWindow {
                 let (tabs, addresses) = (p.tabs.len(), p.tabs.iter().flat_map(|c| model::addresses(&c.root)).collect());
                 let doomed = self.close_targets(addresses);
                 if !person {
-                    let ends = self.ended_by(doomed, None);
+                    let ends = self.ended_by(doomed, None, cx);
                     if !Self::agreed(a.get("confirmed"), ends.as_deref()) {
                         return self.fail("space.close ends its terminals: pass confirmed: true");
                     }
@@ -7172,9 +7192,22 @@ fn interrupted(end: &Value) -> bool {
 /// nothing to run. Anything else, or anything not known, is not.
 fn at_prompt(record: &Value) -> bool {
     let own = record["foreground"]["pid"].as_i64().is_some_and(|pid| Some(pid) == record["pid"].as_i64());
-    let quiet = crate::hc::status_word(&record["status"]).as_str().is_none_or(str::is_empty)
-        && record["records"].as_object().is_none_or(|records| records.is_empty());
-    own && quiet && resting(record)
+    own && quiet(record) && resting(record)
+}
+
+/// Whether nothing in it reports a state.
+fn quiet(record: &Value) -> bool {
+    crate::hc::status_word(&record["status"]).as_str().is_none_or(str::is_empty)
+        && record["records"].as_object().is_none_or(|records| records.is_empty())
+}
+
+/// What the core will tell of this terminal once it sees that its shell is back at its prompt.
+fn at_rest(record: &Value) -> Value {
+    let argv: Vec<String> = record["argv"][0].as_str().map(str::to_owned).into_iter().collect();
+    let mut rest = record.clone();
+    rest["foreground"] = json!({ "pid": record["pid"], "name": argv.first(), "argv": argv });
+    rest["program"] = crate::programs::of(None, &argv);
+    rest
 }
 
 /// Whether what has the foreground is a shell given nothing to run, also one
@@ -7222,6 +7255,8 @@ fn typed_command(argv: &[&str]) -> Option<String> {
 /// What the shells a close would end run behind their prompt, by address; None:
 /// it can't be read.
 type Jobs = HashMap<String, Option<crate::shell_jobs::Found>>;
+/// A terminal, the process it started and the one the core says is in front.
+type Shell = (String, u64, Option<u64>);
 type JobsOf = fn(u64, Option<u64>) -> Option<crate::shell_jobs::Found>;
 
 /// How the close question and the kill notice call a terminal: its program,
@@ -10309,7 +10344,7 @@ export default class extends View {
         // Each line is a process of its own, the same one each time it is read.
         fn jobs(pid: u64, lines: &[&str], behind: bool) -> Found {
             let jobs = lines.iter().zip(100..).filter(|_| pid == 70).map(|(line, pid)| Job { pid, argv: line.split(' ').filter(|word| !word.is_empty()).map(str::to_owned).collect(), behind, group: pid, held: line.starts_with("vi") }).collect();
-            Found { jobs, over: false, held: false }
+            Found { jobs, ..Default::default() }
         }
         type Read = super::JobsOf;
         let (view, cx, killed) = close_fixture(cx, &[]);
@@ -10528,6 +10563,161 @@ export default class extends View {
         cx.run_until_parked();
         assert_eq!(names(&asked(&view, cx).unwrap()), ["sleep 105"], "one program is named once");
         shell.close();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_editor_that_opens_in_a_named_program_is_named_and_a_prompt_that_is_back_closes() {
+        in_own_process("close_real_editors");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn close_real_editors(cx: &mut gpui::TestAppContext) {
+        use crate::shell_jobs::tests::Terminal;
+        use serde_json::json;
+        use std::time::{Duration, Instant};
+        if !running_alone("close_real_editors") { return; }
+        let (view, cx, killed) = close_fixture(cx, &[]);
+        let wait = |what: &str, ready: &mut dyn FnMut() -> bool| {
+            let end = Instant::now() + Duration::from_secs(20);
+            while !ready() { assert!(Instant::now() < end, "{what}"); std::thread::sleep(Duration::from_millis(5)); }
+        };
+        // As the core tells it, with what it printed on the tab's screen. `seen`: its processes can be read.
+        let tell = |cx: &mut gpui::VisualTestContext, shell: &Terminal, seen: bool| {
+            let Some((pid, argv, own)) = shell.front() else { return };
+            let record = json!({ "address": "t3", "state": "live", "pid": own, "argv": ["/bin/bash"], "program": crate::programs::of(None, &argv),
+                "foreground": { "pid": pid, "name": argv[0], "argv": argv } });
+            let printed = shell.printed();
+            cx.update(|_, cx| view.update(cx, |this, cx| {
+                this.live.insert("t3".into(), record);
+                this.jobs_of = if seen { crate::shell_jobs::read } else { |_, _| None };
+                if !printed.is_empty() { this.terms["pc"].view.update(cx, |t, cx| t.ingest_test_output(&printed, cx)); }
+            }));
+        };
+        let fresh = |cx: &mut gpui::VisualTestContext| {
+            answer(&view, cx, false);
+            cx.update(|window, cx| view.update(cx, |this, cx| {
+                this.closing_terminals.clear();
+                if this.model.tab("b").is_some() { this.model.remove_tab("b"); }
+                this.sync(window, cx);
+                this.model.add_tab_unselected("s1", crate::model::Tab::new("b", "", "pc", "t3"));
+                this.sync(window, cx);
+            }));
+            let shell = Terminal::shell();
+            wait("no prompt", &mut || shell.at_prompt());
+            shell
+        };
+        let last = |shell: &Terminal, word: &str| shell.front().is_some_and(|(_, argv, _)| argv.last().is_some_and(|last| last == word));
+        let next = |shell: &Terminal| { let pid = shell.front().unwrap().0; unsafe { libc::kill(pid as i32, libc::SIGTERM); } };
+        let tab = json!({ "id": "b" });
+        let gate = std::env::temp_dir().join(format!("herdr-gate-{}", std::process::id()));
+        let _ = std::fs::remove_file(&gate);
+        // Like a commit with a slow hook: one program, and later an editor in it, then another text.
+        let vi = |n: u32| format!(r#"(exec -a vi perl -e '$| = 1; print qq(\e[?1049h\e[?1h); sleep {n}' notes{n})"#);
+        let script = std::env::temp_dir().join(format!("herdr-commit-{}", std::process::id()));
+        std::fs::write(&script, format!("while [ ! -e {} ]; do sleep 0.01; done\n{}\n{}\n", gate.display(), vi(141), vi(142))).unwrap();
+        let commit = script.to_string_lossy().into_owned();
+        let editors = |shell: &Terminal| crate::shell_jobs::read(shell.front().unwrap().2, None).unwrap().jobs.into_iter().filter(|job| job.held).map(|job| (job.pid, job.argv.last().unwrap().clone())).collect::<Vec<_>>();
+        for seen in [true, false] {
+            let mut shell = fresh(cx);
+            shell.say(&format!("bash {commit}"));
+            wait("no script", &mut || last(&shell, &commit));
+            tell(cx, &shell, seen);
+            assert_eq!(names(&press(&view, cx, "tab.close", tab.clone()).unwrap()).len(), 1, "seen: {seen}");
+            std::fs::write(&gate, "").unwrap();
+            wait("no editor", &mut || editors(&shell).iter().any(|(_, text)| text == "notes141"));
+            // Its screen changes a moment after it starts.
+            let mut screen = Vec::new();
+            wait("no screen", &mut || { screen.extend(shell.printed()); String::from_utf8_lossy(&screen).contains("?1h") });
+            cx.update(|_, cx| view.update(cx, |this, cx| this.terms["pc"].view.update(cx, |t, cx| t.ingest_test_output(&screen, cx))));
+            tell(cx, &shell, seen);
+            let asked = answer(&view, cx, true).unwrap_or_else(|| panic!("seen: {seen}: an editor ended unnamed"));
+            let ends = asked["ends"].as_array().unwrap();
+            if seen {
+                assert_eq!(ends.len(), 2);
+                assert!(names(&asked)[1].starts_with("vi ") && names(&asked)[1].contains("sleep 141"), "{asked}");
+                // Another text in the same program is another one.
+                unsafe { libc::kill(editors(&shell)[0].0 as i32, libc::SIGTERM); }
+                wait("no second", &mut || editors(&shell).iter().any(|(_, text)| text == "notes142"));
+                assert!(names(&answer(&view, cx, true).expect("the second text was never named"))[1].contains("sleep 142"));
+            } else {
+                assert_eq!((ends.len(), &ends[0]["held"], &ends[0]["unread"]), (1, &json!(true), &json!(true)), "it says what it may be");
+            }
+            assert!(answer(&view, cx, true).is_none(), "seen: {seen}: all of it was named");
+            for (pid, _) in editors(&shell) { unsafe { libc::kill(pid as i32, libc::SIGKILL); } }
+            shell.close();
+            std::fs::remove_file(&gate).unwrap();
+        }
+
+        // Out of sight, one command after another up to such a program: named on the third.
+        std::fs::write(&gate, "").unwrap();
+        let mut shell = fresh(cx);
+        shell.say(&format!("trap : INT; sleep 151; sleep 152; bash {commit}"));
+        wait("no first", &mut || last(&shell, "151"));
+        tell(cx, &shell, false);
+        assert!(press(&view, cx, "tab.close", tab.clone()).is_some());
+        next(&shell);
+        wait("no second", &mut || last(&shell, "152"));
+        tell(cx, &shell, false);
+        assert_eq!(names(&answer(&view, cx, true).unwrap()), ["sleep 152"]);
+        next(&shell);
+        let mut screen = Vec::new();
+        wait("no editor", &mut || { screen.extend(shell.printed()); last(&shell, &commit) && String::from_utf8_lossy(&screen).contains("?1h") });
+        cx.update(|_, cx| view.update(cx, |this, cx| this.terms["pc"].view.update(cx, |t, cx| t.ingest_test_output(&screen, cx))));
+        tell(cx, &shell, false);
+        assert_eq!(answer(&view, cx, true).expect("an editor may be open there")["ends"][0]["held"], true);
+        for (pid, _) in editors(&shell) { unsafe { libc::kill(pid as i32, libc::SIGKILL); } }
+        shell.close();
+        // A loop there, of commands that never come twice, still takes two answers.
+        let mut shell = fresh(cx);
+        shell.say("n=160; while :; do n=$((n+1)); bash -c 'sleep $0; true' $n; done");
+        wait("no loop", &mut || last(&shell, "161"));
+        tell(cx, &shell, false);
+        assert!(press(&view, cx, "tab.close", tab.clone()).is_some());
+        for (round, asks) in [("162", true), ("163", false)] {
+            // The whole group: the sleep, and the bash that waits for it.
+            unsafe { libc::kill(-(shell.front().unwrap().0 as i32), libc::SIGTERM); }
+            wait("no next round", &mut || last(&shell, round));
+            tell(cx, &shell, false);
+            assert_eq!(answer(&view, cx, true).is_some(), asks, "round {round}");
+        }
+        shell.close();
+
+        // P3: the core still names a command that is over. A prompt closes; a shell that
+        // goes on by itself, or that has a job, asks.
+        for (line, asks) in [("sleep 171", None), ("sleep 171; while :; do :; done", Some("sleep 171")), ("sleep 172 & sleep 171", Some("sleep 172"))] {
+            let mut shell = fresh(cx);
+            shell.say(line);
+            wait("no sleep", &mut || last(&shell, "171"));
+            tell(cx, &shell, true);
+            let before = killed.lock().unwrap().len();
+            next(&shell);
+            wait("not back", &mut || shell.front().is_some_and(|(pid, _, own)| pid == own) && (shell.at_prompt() || line.contains("while")));
+            let asked = press(&view, cx, "tab.close", tab.clone());
+            assert_eq!(asked.as_ref().map(names), asks.map(|name| vec![name]), "{line}");
+            if asks.is_some() { shell.close(); continue; }
+            wait_for(cx, || killed.lock().unwrap().len() == before + 1);
+            shell.close();
+        }
+        // The core tells of a command only while the shell is read, and by then it is over.
+        let mut shell = fresh(cx);
+        tell(cx, &shell, true);
+        shell.say("sleep 173");
+        wait("no sleep", &mut || last(&shell, "173"));
+        let late = shell.front().unwrap();
+        next(&shell);
+        wait("not back", &mut || shell.at_prompt());
+        let before = killed.lock().unwrap().len();
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.run("tab.close", tab.clone(), window, cx);
+            this.live.get_mut("t3").unwrap()["foreground"] = json!({ "pid": late.0, "name": "sleep", "argv": late.1 });
+        }));
+        cx.run_until_parked();
+        assert!(asked(&view, cx).is_none(), "a command that is over is not named");
+        wait_for(cx, || killed.lock().unwrap().len() == before + 1);
+        shell.close();
+        for file in [gate, script] { std::fs::remove_file(file).unwrap(); }
     }
 
     #[test]

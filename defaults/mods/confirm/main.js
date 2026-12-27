@@ -114,7 +114,8 @@ export default class Confirm extends View {
       // A long name gives way, never what it is.
       .child(h_flex().flex_1().min_w(0).text_color(t.foreground)
         .child(div().min_w(0).truncate().child(end.name))
-        .when(Boolean(end.helper), (el) => el.child(div().flex_none().child(", a helper"))))
+        .when(Boolean(end.helper), (el) => el.child(div().flex_none().child(", a helper")))
+        .when(Boolean(end.unread && end.held), (el) => el.child(div().flex_none().child(", maybe an editor or pager"))))
       .when(Boolean(mark), (el) => el.child(mark));
   }
 

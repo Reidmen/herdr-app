@@ -576,12 +576,13 @@ export function setShared(key: string, value: unknown): null;
  *  question lists it: agents that ask first, then working ones, then whatever else runs. null: only
  *  shells at their prompt, so nothing would be asked. `state`: what a close would cut off, a
  *  reason.js state or null. `runs`: false for an idle shell in the list. `helper`: it ends with its
- *  parent. `job`: a program a shell runs behind its prompt (in the background, or stopped).
- *  `unread`: a shell of which something can't be seen from here. `process`: which process it is and
- *  what program, for `confirmed`. `command`: a mark that is the same for each process of one command
- *  line, where that can be told. `held`: it is, or it runs, an agent, an editor or a pager. Pass the
- *  entries as `confirmed` ({terminal, process, command, state, runs}): that covers those processes and
- *  others of the same command there, and anything else that would end is asked about. With `again: true`
+ *  parent. `job`: a program a shell runs behind its prompt (in the background, or stopped), or an
+ *  agent, an editor or a pager that the program in front opened. `unread`: a shell of which something
+ *  can't be seen from here, or with `held` a program that may have an editor or a pager open.
+ *  `process`: which process it is and what program, for `confirmed`. `command`: a mark that is the
+ *  same for each process of one command line, where that can be told. `held`: it is an agent, an
+ *  editor or a pager, or may have one open. Pass the entries as `confirmed` ({terminal, process,
+ *  command, state, runs, held}): that covers those processes and others of the same command there, and anything else that would end is asked about. With `again: true`
  *  (you named that terminal's programs before) an entry covers whatever its terminal runs, except
  *  what is `held` and was not named. */
 export function wouldEnd(target: { space: string } | { tab: string } | { pane: string } | { terminal: string }): Promise<{

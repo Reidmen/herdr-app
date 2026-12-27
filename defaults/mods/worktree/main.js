@@ -19,20 +19,20 @@ function place(s, all = panes()) {
 }
 
 // What a program that ends is doing, for one that would be cut off by it.
-const doing = (end) => end.unread ? "may still run something behind its prompt" : end.state === "working" ? "is still working"
+const doing = (end) => end.unread && end.held ? "may have an editor or a pager open" : end.unread ? "may still run something behind its prompt" : end.state === "working" ? "is still working"
   : end.state === "error" ? "stopped on an error" : end.state ? "waits for your answer" : "is still open";
 // What the close question would name: only what runs.
 const running = (ends) => (ends ?? []).filter((end) => end.runs);
 // Whether `then`, which the person agreed to end, covers `end`, by Herdr's own rule: the
-// same process or the same command in that terminal. Named there a second time, whatever
-// it runs, but for an agent, an editor or a pager.
+// same process or the same command in that terminal, unless it opened an editor since. Named
+// there a second time, whatever it runs, but for an agent, an editor or a pager.
 const covers = (then, end) => then.terminal === end.terminal && (
-  (then.process === end.process || (Boolean(end.command) && then.command === end.command)) && then.runs && (Boolean(then.state) || !end.state)
+  (then.process === end.process || (Boolean(end.command) && then.command === end.command)) && then.runs && (Boolean(then.state) || !end.state) && (Boolean(then.held) || !end.held)
   || Boolean(then.again) && !end.held);
 // What is agreed to by pressing Remove under these, after what was agreed to `before`.
 // As Herdr takes them: what else started since is asked about, not ended.
-const named = (ends, before = []) => [...(ends ?? []).map(({ terminal, process, command, state, runs }) => ({ terminal, process, state, runs,
-  ...(command ? { command } : {}), ...(before.some((then) => then.terminal === terminal) ? { again: true } : {}) })), ...before];
+const named = (ends, before = []) => [...(ends ?? []).map(({ terminal, process, command, state, runs, held }) => ({ terminal, process, state, runs,
+  ...(command ? { command } : {}), ...(held ? { held } : {}), ...(before.some((then) => then.terminal === terminal) ? { again: true } : {}) })), ...before];
 
 // The mod owns this preference; paths belong to the space's machine, not the app.
 async function root(userHome) {
@@ -156,6 +156,7 @@ async function repoOf(folder, on) {
 export default class Worktree extends View {
   init(_props, cx) {
     this.on = this.space()?.machine;
+    this.called = ""; // its space's name
     this.userHome = this.on ? null : home();
     this.opening = props()?.action === "open";
     this.text = props()?.branch ?? "";
@@ -247,7 +248,7 @@ export default class Worktree extends View {
   // Leaving while git is at work: it can't be stopped, so what it leaves is said.
   leave() {
     if (this.busy) {
-      const remove = props()?.action === "remove", name = remove ? this.space()?.name || "the worktree" : this.text.trim();
+      const remove = props()?.action === "remove", name = remove ? this.called || "the worktree" : this.text.trim();
       notify({ title: `Not waiting for ${name}`, body: remove ? "Open worktree shows whether it is still there." : "Git goes on. Once it is made, it is in Open worktree.", level: "warning" });
     }
     this.close();
@@ -437,9 +438,10 @@ export default class Worktree extends View {
     const t = theme();
     if (this.opening) return this.renderOpen(t);
     const remove = props()?.action === "remove";
-    const s = this.space();
+    // The space goes first, the worktree after it.
+    this.called = this.space()?.name || this.called;
     const r = this.repo;
-    const title = remove ? `Remove worktree ${s?.name ?? ""}?` : `New worktree${r ? ` of ${r.name}` : ""}`;
+    const title = remove ? `Remove worktree ${this.called}?` : `New worktree${r ? ` of ${r.name}` : ""}`;
     const detail =
       r === undefined
         ? "Reading the repository…"

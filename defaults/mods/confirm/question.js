@@ -26,7 +26,9 @@ export function question(end, state, machine = "Its machine", act = CLOSING) {
   if (lost(state)) return beyond(machine, state, who);
   // It ended by itself while the question was open.
   if (state === "ended") return `${who} has ended.\n${act.does} ends nothing more.`;
-  // A shell whose jobs can't be seen from here: on another machine.
+  // Where nobody can see what it opened, on another machine say, its screen tells.
+  if (end.unread && end.held) return `${who} may have an editor or a pager open.\n${act.does} ends it.`;
+  // A shell whose jobs can't be seen from here.
   if (end.unread) return `${who} may still run something behind its prompt.\n${act.does} ends it.`;
   const [doing, on] = DOING[state] ?? ["is running", "in"];
   const what = !task ? doing : on ? `${doing} ${on} "${task}"` : `${doing} "${task}"`;

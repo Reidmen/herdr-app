@@ -238,17 +238,40 @@ pub fn agent_name(app: Option<&str>) -> String {
 
 /// Whether this is an agent, an editor or a pager: what a person sits in, which a
 /// close names before it ends it, however often it was asked about its terminal.
-pub fn held(argv: &[String]) -> bool {
-    // Agents the table can't start from a menu, and editors and pagers.
-    const KEYS: &[&str] = &["mastracode", "muse", "command-code", "prime-agent", "vim", "nvim", "hx", "emacs", "nano", "less"];
-    const OTHERS: &[&str] = &["ed", "editor", "emacsclient", "ex", "gvim", "jed", "joe", "kak", "mcedit", "micro", "most", "ne", "pager", "pico",
-        "rvim", "sensible-editor", "sensible-pager", "sudoedit", "vimdiff", "vis", "visudo"];
+pub fn held(argv: &[String]) -> bool { sits_in(argv).is_some() }
+
+pub fn is_agent(argv: &[String]) -> bool { sits_in(argv).as_deref() == Some("agent") }
+
+/// Whether `inner`, which `outer` started, is no program of its own to a person: man's
+/// less, an agent's own agents, the `vim x` of `sudo vim x`. Another text in an editor is.
+pub fn part(outer: &[String], inner: &[String]) -> bool {
+    let kind = sits_in(inner);
+    let texts: Vec<String> = inner.iter().skip(1).filter(|word| !word.starts_with('-')).cloned().collect();
+    kind.is_some() && kind == sits_in(outer) && (matches!(kind.as_deref(), Some("agent" | "pager")) || outer.ends_with(&texts))
+}
+
+/// A program that has the screen to itself and opens no editor.
+pub fn only_shows(argv: &[String]) -> bool {
+    of(None, argv)["key"] == "htop" || argv.first().is_some_and(|first| base(first) == "watch")
+}
+
+/// "agent", "pager" or which editor.
+fn sits_in(argv: &[String]) -> Option<String> {
+    // Agents the table can't start from a menu.
+    const AGENTS: &[&str] = &["mastracode", "muse", "command-code", "prime-agent"];
+    const EDITORS: &[&str] = &["vim", "nvim", "hx", "emacs", "nano"];
+    const PAGERS: &[&str] = &["most", "pager", "sensible-pager"];
+    const OTHERS: &[&str] = &["ed", "editor", "emacsclient", "ex", "gvim", "jed", "joe", "kak", "mcedit", "micro", "ne", "pico",
+        "rvim", "sensible-editor", "sudoedit", "vimdiff", "vis", "visudo"];
     TABLE.with(|t| {
         let t = t.borrow();
         let program = resolve(&t, None, argv);
         let key = program["key"].as_str().unwrap_or_default();
-        program["agent"] == true || KEYS.contains(&key) || t.programs.get(key).is_some_and(|e| !e.run.is_empty())
-            || argv.iter().take(2).any(|word| OTHERS.contains(&base(word)))
+        let word = |list: &[&str]| argv.iter().take(2).map(|word| base(word)).find(|word| list.contains(word)).map(str::to_owned);
+        if program["agent"] == true || AGENTS.contains(&key) || t.programs.get(key).is_some_and(|e| !e.run.is_empty()) { return Some("agent".into()); }
+        if key == "less" || word(PAGERS).is_some() { return Some("pager".into()); }
+        if EDITORS.contains(&key) { return Some(key.into()); }
+        word(OTHERS)
     })
 }
 

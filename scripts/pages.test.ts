@@ -324,6 +324,10 @@ test("the close question names jobs behind a prompt, never cuts what a helper is
   expect([has(name, "truncate"), has(what, "truncate"), has(what, "flex_none")]).toEqual([true, false, true]);
   // A shell of another machine: nobody can say that nothing is behind it.
   expect(words(byId(ask("pane.close", [{ ...job("zsh"), job: undefined, unread: true }]).render(), "body"))).toContain("zsh may still run something behind its prompt.");
+  // One there that asked its screen for what an editor does.
+  const far = { ...job("git commit -a"), job: undefined, unread: true, held: true };
+  expect(words(byId(ask("pane.close", [far]).render(), "body"))).toContain("git commit -a may have an editor or a pager open.\nClosing ends it.");
+  expect(words(byId(ask("tab.close", [far, job("make")]).render(), "end-t1"))).toBe("git commit -a|, maybe an editor or pager");
   const end = ask("terminal.kill", [helper]);
   expect([words(byId(end.render(), "end")), words(byId(end.render(), "body"))]).toEqual(["End it", expect.stringContaining("This ends it.")]);
   expect(end.at).toBe("keep");

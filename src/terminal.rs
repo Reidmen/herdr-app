@@ -1492,6 +1492,13 @@ impl TerminalView {
         self.grid.borrow().vt.text_rows(from, count)
     }
 
+    /// What the program here asked the terminal for, as an editor, a pager or an agent
+    /// does: a screen of its own, the arrows as keys, pasted text marked as such.
+    pub fn asked_for(&self) -> (bool, bool, bool) {
+        let g = self.grid.borrow();
+        (g.vt.alt_screen(), g.vt.cursor_keys(), g.vt.marks_pastes())
+    }
+
     /// History scroll metrics for mods (`panes().scroll`). None on the alternate screen.
     pub fn scroll_metrics(&self) -> Option<ScrollMetrics> {
         let g = self.grid.borrow();
