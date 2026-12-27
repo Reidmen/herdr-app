@@ -31,6 +31,7 @@ export default class Menu {
     if (this.owner) setShared("win98.menu.owner", this.owner);
     // Every open submenu and its parents, so closing one closes what hangs off it.
     const p = props() ?? {};
+    this.id = p.overlay;
     // A top menu starts the list over (menus closed by a click outside leave stale ids).
     setShared("win98.menus", (p.parents ?? []).length ? [...openMenus(), { id: p.overlay, parents: p.parents }] : []);
     // Escape is the app's (it closes the overlay before our key handler
@@ -50,6 +51,12 @@ export default class Menu {
 
   release() {
     if (this.owner && shared("win98.menu.owner") === this.owner) setShared("win98.menu.owner", null);
+  }
+
+  // The Start button is down for as long as its own menu is there: left down, it
+  // would take the next press for one that closes it.
+  closed() {
+    if (shared("win98.start") === this.id) setShared("win98.start", null);
   }
 
   items() {

@@ -64,12 +64,13 @@ export class MenuKeys {
   }
 
   // The rows to draw for `items`: those of the first time, in their order, with
-  // what is said of them now. One that no longer applies is off in its place;
-  // one that came since waits for the next time the menu opens.
+  // what is said of them now, under the lines that were over them. One that no
+  // longer applies is off in its place; one that came since waits for the next
+  // time the menu opens.
   hold(items) {
     this.drawn ??= items.length ? items : null;
     const now = new Map(items.map((item) => [keyOf(item), item]));
-    return (this.drawn ?? []).map((item) => now.get(keyOf(item)) ?? { ...item, off: true, hint: "" });
+    return (this.drawn ?? []).map((item) => ({ ...(now.get(keyOf(item)) ?? { ...item, off: true, hint: "" }), separated: item.separated }));
   }
 
   item(items) {

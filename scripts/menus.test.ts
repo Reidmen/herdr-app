@@ -56,6 +56,16 @@ function paneMenu() {
   return { menu, did, finish: () => { terminals = [{ ...codex, status: "idle", report: { state: "idle" } }]; } };
 }
 
+test("no line of an open menu comes or goes with a row that turns off, so nothing moves", () => {
+  const { menu, finish } = paneMenu();
+  const lines = () => menu.render().kids.map((row: any) => row.kids.length);
+  const before = lines();
+  // One over Send Esc, for it and Close.
+  expect(before.filter((parts: number) => parts > 1).length).toBe(1);
+  finish();
+  expect(lines()).toEqual(before);
+});
+
 test("Enter on Send Esc never closes the pane when the agent finishes first", () => {
   // Before the menu is drawn again, and after.
   for (const redrawn of [false, true]) {
@@ -239,4 +249,24 @@ test("a menu whose row or pane went while it was open says so, does nothing, and
   expect([chosen, closed]).toEqual([0, 0]);
   press(tree, "escape");
   expect(closed).toBe(1);
+});
+
+test("Herdr 98's Start button comes up again whichever way its menu closed", async () => {
+  const store: Record<string, any> = { "win98.start": "o1" };
+  const open = (overlay: string) => {
+    const Win98 = load(["defaults/mods/win98/main.js"], {
+      ...gpui, props: () => ({ role: "menu", overlay, start: true, items: [] }), closeOverlay() {}, layoutOptions: () => ({}), layout: () => null,
+      shared: (k: string) => store[k], setShared: (k: string, v: unknown) => (store[k] = v), theme, window: () => ({}), home: () => "/home/me",
+    }, "Win98");
+    const view = new Win98();
+    view.init(null, { ...cx, bind_keys() {} });
+    return view;
+  };
+  await open("o1").close();
+  expect(store["win98.start"]).toBeNull();
+  // One that was opened since is another menu's.
+  const old = open("o1");
+  store["win98.start"] = "o2";
+  await old.close();
+  expect(store["win98.start"]).toBe("o2");
 });
