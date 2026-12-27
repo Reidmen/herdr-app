@@ -11,8 +11,10 @@ export const FILTERS = [
   ["shells", "Shells", "icons/shell.svg"],
 ];
 
-const nameOf = (pane, tab) => pane.name || (pane.program?.agent ? telling(pane) : "")
-  || (tab.named === false ? pane.program?.name || tab.name : tab.name);
+// A shell is called what its row and its pane's header call it, never its tab's name.
+const nameOf = (pane, tab) => pane.name || (pane.program?.agent
+  ? telling(pane) || (tab.named === false ? pane.program.name || tab.name : tab.name)
+  : pane.program?.name || tab.name);
 
 const matches = (row, f) => !f || [row.name, row.ctx.name, row.w.name, row.program?.name, machineName(row.machine), STATES[row.state]?.word]
   .join(" ").toLowerCase().includes(f);

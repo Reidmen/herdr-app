@@ -23,9 +23,8 @@ export const inputPage = {
     const pairs = [KEY_GROUPS.slice(0, 2), KEY_GROUPS.slice(2)];
     return v_flex().w_full().gap(28)
       .children(pairs.map((pair) => h_flex().w_full().items_start().gap(56).children(pair.map(group))))
-      .child(h_flex().flex_wrap().items_center().gap(12)
-        .child(this.button(t, "st-all-keys", "All keys", () => run("mod.open", { name: "help" }), "secondary", "keyboard"))
-        .child(div().text_size(12.5).text_color(t.dim).child("Change any of them in keys.json.")))
+      .child(h_flex()
+        .child(this.button(t, "st-all-keys", "All keys", () => run("mod.open", { name: "help" }), "secondary", "keyboard")))
       .when(mac, (el) => el.child(this.keyboard(t)));
   },
 };
