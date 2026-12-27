@@ -63,7 +63,7 @@ const settings = Object.assign(new Settings(), { person: {} });
 
 const seg = () => C.segmented(t, "s", [["a", "Changes", "mods/changes/changes.svg"], ["b", "Files", "folder"]], "a", () => {});
 const row = (about?: string) => settings.line(t, "r", { icon: "x.svg", title: "vps", about, value: "now", onClick() {} });
-const toast = (request?: string) => made(load("mods/toast/main.js", "Toast", { props: () => ({ state: "permission", name: "Flaky test", program: claude, request }) })).render();
+const toast = (request?: string) => made(load("mods/toast/main.js", "Toast", { props: () => ({ state: "permission", name: "Flaky test", program: claude, request, place: "lumen-api / agents" }) })).render();
 const question = () => made(load("mods/confirm/main.js", "Confirm", {
   terminals: () => [{ address: "t1", state: "live", program: { ...claude, name: "Codex" }, report: { state: "working" }, labels: {} }],
   props: () => ({ title: "Close this pane?", command: { name: "pane.close" }, ends: [{ terminal: "t1", name: "Codex (Add retry jitter)", state: "working" }] }),
