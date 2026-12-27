@@ -235,6 +235,8 @@ pub struct TerminalView {
     uploads: Vec<Upload>,
     /// How to answer the agent here, or that its machine is away.
     pub line: Option<pane_strip::Line>,
+    /// The line would hide the row the program waits in, so it isn't drawn.
+    line_out: bool,
     /// Something was typed while its machine is away: the line says it wasn't sent.
     pub unsent: bool,
     /// What a mod left over the bottom of this pane.
@@ -390,6 +392,43 @@ impl Grid {
     }
 }
 
+/// The room under the last row of a glimpse, as the guide's card has it.
+const GLIMPSE_FOOT: f32 = 12.0;
+
+/// How far a screen in a pane `height` tall moves up so that what lies `need`
+/// tall over the pane's foot covers no output and no cursor. The grid keeps its
+/// size, so no program is resized or draws itself again. `frame`: the one about
+/// to be painted, in the size it is painted in; `cursor`: where the next output
+/// goes, None while history is on screen. The second answer: whether that row
+/// stays in sight, which it doesn't in a program that fills its screen and waits
+/// at its top.
+fn lift(frame: &vt::Frame, cursor: Option<u16>, cell: Pixels, height: Pixels, need: Pixels) -> (Pixels, bool) {
+    let blank = |row: &[vt::Cell]| row.iter().all(|c| c.text.trim().is_empty() && c.bg.is_none());
+    let written = frame.rows.iter().rposition(|row| !blank(row)).map_or(0, |row| row + 1);
+    // An agent that hides the cursor still waits there.
+    let last = written.max(cursor.map_or(0, |row| usize::from(row) + 1));
+    let (_, pad) = pad();
+    let top = grid_top(height, cell, frame.rows.len());
+    let end = top + cell * last as f32;
+    // The rows keep the padding they have at the pane's edge.
+    let lift = (end + px(pad) - (height - need)).max(px(0.0));
+    (lift, cursor.is_none_or(|row| lift <= top + cell * f32::from(row)))
+}
+
+/// How tall the rows are that a glimpse leaves out, when its first `hidden` px are
+/// out of sight: a row that would be cut is left out whole.
+fn whole_rows(hidden: Pixels, cell: Pixels) -> Pixels {
+    cell * (hidden / cell).ceil().max(0.0)
+}
+
+/// Where a grid's first row starts in a pane `height` tall: rows rarely fill it
+/// exactly, and what is left goes above and below them.
+fn grid_top(height: Pixels, cell: Pixels, rows: usize) -> Pixels {
+    let (_, pad) = pad();
+    let spare = (f32::from(height) - 2.0 * pad - f32::from(cell) * rows as f32).max(0.0);
+    px(pad + (spare / 2.0).floor())
+}
+
 /// A cell in device pixels.
 fn device_cell(cell: Size<Pixels>, scale: f32) -> (u32, u32) {
     let px = |v: Pixels| (f32::from(v) * scale).round().max(1.0) as u32;
@@ -443,6 +482,7 @@ impl TerminalView {
             right_click_to_program: false,
             uploads: Vec::new(),
             line: None,
+            line_out: false,
             unsent: false,
             note: None,
             grid: Rc::new(RefCell::new(Grid {
@@ -1059,10 +1099,22 @@ impl TerminalView {
         self.under_height() + crate::settings::z(if self.note.is_some() { pane_note::ROOM } else { 0.0 })
     }
 
+    /// The top and bottom of the row the next output goes to, where it was drawn last.
+    pub fn cursor_line(&self) -> Option<(Pixels, Pixels)> {
+        let grid = self.grid.borrow();
+        let top = grid.origin.y + grid.cell.height * f32::from(grid.vt.cursor_row()?);
+        Some((top, top + grid.cell.height))
+    }
+
     /// How tall what lies under the terminal's output is.
     pub fn under_height(&self) -> Pixels {
-        let line = self.line.as_ref().map_or(px(0.0), |_| pane_strip::height());
+        let line = self.shown_line().map_or(px(0.0), |_| pane_strip::height());
         line + self.upload().map_or(px(0.0), Upload::height)
+    }
+
+    /// The line under the output, while there is room for it.
+    fn shown_line(&self) -> Option<&pane_strip::Line> {
+        self.line.as_ref().filter(|_| !self.line_out)
     }
 
     /// The upload this pane shows: one that failed waits for an answer, else the last.
@@ -1073,7 +1125,7 @@ impl TerminalView {
 
     /// What lies under the terminal's last output (`under_height` tall).
     fn under(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let line = self.line.as_ref().map(|line| pane_strip::render(line, self.unsent));
+        let line = self.shown_line().map(|line| pane_strip::render(line, self.unsent));
         let card = self.upload().map(|u| u.render(cx.listener(|this, _, _, cx| this.retry_attach(cx)), cx.listener(|this, _, _, cx| this.forget_failed_uploads(cx))));
         let parts: Vec<_> = [line, card].into_iter().flatten().collect();
         if parts.is_empty() {
@@ -1107,25 +1159,6 @@ impl TerminalView {
     pub fn show_glimpse(&mut self, size: Size<Pixels>, shown: Pixels, cx: &mut Context<Self>) {
         self.glimpse = Some((size, shown));
         cx.notify();
-    }
-
-    /// How far the screen moves up so a line `need` tall under it covers no
-    /// output and no cursor: the grid keeps its size, so no program is resized
-    /// or redraws.
-    fn covered(&self, need: Pixels, cell: Size<Pixels>) -> Pixels {
-        let grid = self.grid.borrow();
-        // Where the next output goes; None while history is on screen. An agent
-        // that hides the cursor still waits there.
-        let cursor = grid.vt.cursor_row();
-        let mut free = px(0.0);
-        for row in (0..grid.vt.rows).rev() {
-            let blank = grid.vt.viewport_row(row).is_some_and(|cells| cells.iter().all(|c| c.text.trim().is_empty() && c.bg.is_none()));
-            if !blank || cursor == Some(row) || free >= need {
-                break;
-            }
-            free += cell.height;
-        }
-        (need - free).max(px(0.0))
     }
 
     /// Text as a paste; copied files (Finder, a clipboard manager's image) as
@@ -2969,6 +3002,12 @@ const BAND_CELLS: usize = 4;
 #[cfg(test)]
 mod padding_tests;
 
+/// The ground of a line that has one all along, if it has.
+fn line_ground(row: &[vt::Cell]) -> Option<Rgb> {
+    let ground = row.first()?.bg?;
+    row.iter().all(|cell| cell.bg == Some(ground)).then_some(ground)
+}
+
 fn padding_background(frame: &vt::Frame, previous: Option<Option<Rgb>>) -> Option<Option<Rgb>> {
     let (top, rest) = frame.rows.split_first()?;
     if let Some(previous) = previous {
@@ -3105,14 +3144,13 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     let mut g = grid.borrow_mut();
     let cell = g.cell;
     let metrics = cell_metrics(window);
-    let (pad_x, pad_y) = pad();
-    // Rows rarely fill the height exactly: split what's left above and below.
-    let spare = (f32::from(bounds.size.height) - 2.0 * pad_y - f32::from(cell.height) * g.vt.rows as f32).max(0.0);
+    let (pad_x, _) = pad();
+    let top = grid_top(bounds.size.height, cell.height, usize::from(g.vt.rows));
     let scale = window.scale_factor();
     let frame = frame.unwrap_or_else(|| g.vt.frame());
     let padding = g.padding.as_ref().filter(|_| frame.alt_screen).map(|padding| padding.choice.flatten());
     let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
-    let origin = bounds.origin + point(px(pad_x), px(pad_y + (spare / 2.0).floor()));
+    let origin = bounds.origin + point(px(pad_x), top);
     let origin = point(snap(origin.x), snap(origin.y));
     g.origin = origin;
     let held = g.vt.render_hold_deadline().is_some();
@@ -3148,7 +3186,6 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     let marked = g.marked.clone();
     drop(g);
 
-    window.paint_quad(fill(bounds, hsla(frame.bg).opacity(crate::settings::get().terminal_opacity)));
     let at = |x: usize, y: usize| origin + point(cell.width * x as f32, cell.height * y as f32);
     // Edges round to device pixels, so cells side by side meet without seams.
     let snap_box = |b: Bounds<Pixels>| {
@@ -3194,6 +3231,18 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
                 window.paint_quad(fill(b, color));
             }
         });
+    }
+
+    // Flat draws a line that is one colour from end to end (a diff's) to the pane's
+    // edges, as the guide does.
+    if padding.is_none() && crate::ui::flat() {
+        for (y, row) in frame.rows.iter().enumerate() {
+            let Some(color) = line_ground(row) else { continue };
+            let (from, to) = (at(0, y), at(row.len(), y + 1));
+            for side in [Bounds::from_corners(point(bounds.left(), from.y), point(from.x, to.y)), Bounds::from_corners(point(to.x, from.y), point(bounds.right(), to.y))] {
+                window.paint_quad(fill(snap_box(side), hsla(color)));
+            }
+        }
     }
 
     // Each row's drawing is built once and painted again while the row is the
@@ -3541,9 +3590,11 @@ impl Render for TerminalView {
         let address = self.address.clone();
         let (strips, under) = (self.under(cx), self.under_height());
         let note = self.note.as_ref().map(|note| pane_note::render(note, under, cx.listener(|_, _, _, cx| cx.emit(TerminalEvent::NotePressed))));
-        let hidden = self.glimpse.map_or(px(0.0), |(size, shown)| (size.height - shown).max(px(0.0)));
-        let need = under + crate::settings::z(if note.is_some() { pane_note::ROOM } else { 0.0 }) + hidden;
-        let shift = if need == px(0.0) { px(0.0) } else { self.covered(need, cell) };
+        let glimpse = self.glimpse.is_some();
+        let hidden = self.glimpse.map_or(px(0.0), |(size, shown)| (size.height - shown).max(px(0.0)) + crate::settings::z(GLIMPSE_FOOT) - px(pad().1));
+        let (line, line_out) = (self.line.as_ref().map_or(px(0.0), |_| pane_strip::height()), self.line_out);
+        // What always lies there; the line only where it hides nothing.
+        let need = under - self.shown_line().map_or(px(0.0), |_| line) + crate::settings::z(if note.is_some() { pane_note::ROOM } else { 0.0 }) + hidden;
 
         div()
             .id(SharedString::from(format!("term-{}", self.address)))
@@ -3655,7 +3706,7 @@ impl Render for TerminalView {
                     this.mouse(GHOSTTY_MOUSE_ACTION_MOTION, None, ev.position, ev.modifiers);
                 }
             }))
-            .child(div().absolute().left_0().top(-shift).map(|d| match self.glimpse {
+            .child(div().absolute().left_0().top_0().map(|d| match self.glimpse {
                 Some((size, _)) => d.w(size.width).h(size.height),
                 None => d.size_full(),
             }).child(
@@ -3671,6 +3722,25 @@ impl Render for TerminalView {
                                 let _ = view.update(cx, |_, cx| cx.notify());
                             });
                         }
+                        // Worked out here, once the grid has the size it is painted in: the
+                        // rows of the size before say nothing about these.
+                        let mut frame = grid.frame_for_padding();
+                        let area = bounds;
+                        let mut bounds = bounds;
+                        if need + line > px(0.0) {
+                            let shown = frame.get_or_insert_with(|| grid.vt.frame());
+                            let up = |need| lift(shown, grid.vt.cursor_row(), cell.height, bounds.size.height, need);
+                            let (whole, in_sight) = up(need + line);
+                            // With no room for the line it steps aside: the header says the same.
+                            let no_room = line > px(0.0) && !in_sight;
+                            if no_room != line_out {
+                                let view = fit_view.clone();
+                                window.on_next_frame(move |_, cx| {
+                                    let _ = view.update(cx, |this, cx| { this.line_out = no_room; cx.notify(); });
+                                });
+                            }
+                            bounds.origin.y -= if no_room { up(need).0 } else { whole };
+                        }
                         let mut content = bounds;
                         if foreign {
                             let (pad_x, pad_y) = pad();
@@ -3681,11 +3751,23 @@ impl Render for TerminalView {
                                 content.size.height = (cell.height * f32::from(grid.vt.rows) + px(2.0 * pad_y)).min(bounds.size.height);
                             }
                         }
-                        (grid.frame_for_padding(), content, foreign)
+                        // A glimpse, and a screen that moved up, show whole rows: what is left
+                        // of the height is over the first.
+                        let mut shown = content;
+                        if glimpse || bounds.origin.y < area.origin.y {
+                            let first = bounds.origin.y + grid_top(content.size.height, cell.height, usize::from(grid.vt.rows));
+                            shown.origin.y = first + whole_rows(area.origin.y - first, cell.height);
+                            shown.size.height = content.bottom() - shown.origin.y;
+                        }
+                        (frame.unwrap_or_else(|| grid.vt.frame()), bounds, content, shown, foreign)
                     },
-                    move |bounds, (frame, content, foreign), window, cx| {
-                        window.with_content_mask(Some(ContentMask { bounds: content }), |window| {
-                            paint_grid(content, &grid_paint, focused, frame, window, cx);
+                    move |_, (frame, bounds, content, shown, foreign), window, cx| {
+                        // The ground is the whole pane's; the rows keep to what is shown of them.
+                        if !glimpse {
+                            window.paint_quad(fill(content, hsla(frame.bg).opacity(crate::settings::get().terminal_opacity)));
+                        }
+                        window.with_content_mask(Some(ContentMask { bounds: shown }), |window| {
+                            paint_grid(content, &grid_paint, focused, Some(frame), window, cx);
                         });
                         if foreign {
                             paint_size_hatch(bounds, content, window);
@@ -4459,31 +4541,127 @@ mod tests {
         assert_eq!(menus.get(), 2, "a right one opens the pane's menu");
     }
 
+    #[test]
+    fn only_a_line_of_one_colour_from_end_to_end_reaches_the_panes_edges() {
+        let mut vt = crate::vt::Vt::new(12, 4);
+        // A diff's line, erased to its end in its colour; a prompt's coloured part; text.
+        vt.write(b"\x1b[48;2;57;20;21m19 - a\x1b[K\x1b[0m\r\n\x1b[44m dir \x1b[0m $\r\nplain");
+        let grounds: Vec<_> = vt.frame().rows.iter().map(|row| super::line_ground(row)).collect();
+        assert_eq!(grounds, [Some(crate::vt::Rgb(57, 20, 21)), None, None, None]);
+    }
+
+    /// The guide's card shows three lines, 8 under its head and 12 over its edge.
+    #[test]
+    fn a_glimpse_shows_whole_rows() {
+        use gpui::px;
+        let rows = |hidden: f32, cell: f32| f32::from(super::whole_rows(px(hidden), px(cell)));
+        assert_eq!([rows(0.0, 18.0), rows(1.0, 18.0), rows(18.0, 18.0), rows(29.0, 18.0), rows(-5.0, 18.0)], [0.0, 18.0, 18.0, 36.0, 0.0]);
+        // In the card's 73 px: three rows of 18 are left, and 7 over them.
+        let (shown, foot, screen) = (73.0, super::GLIMPSE_FOOT, 30.0 * 18.0);
+        let hidden = screen + foot - shown;
+        assert_eq!((screen - rows(hidden, 18.0), rows(hidden, 18.0) - hidden), (54.0, 7.0));
+    }
+
+    #[test]
+    fn a_line_under_the_terminal_covers_no_output() {
+        use gpui::px;
+        let (_, pad) = super::pad();
+        // Six rows of 16 in a pane that they fill.
+        let height = px(6.0 * 16.0 + 2.0 * pad);
+        let mut vt = crate::vt::Vt::new(40, 6);
+        let mut lift = |bytes: &[u8]| {
+            vt.write(bytes);
+            let frame = vt.frame();
+            super::lift(&frame, vt.cursor_row(), px(16.0), height, px(32.0))
+        };
+        // Room under the output: the screen stays where it is.
+        assert_eq!(lift(b"one line"), (px(0.0), true));
+        // Output down to the last row: it moves up by the line's height.
+        assert_eq!(lift(b"\r\n2\r\n3\r\n4\r\n5\r\nlast"), (px(32.0), true));
+        // The cursor waits on a blank row under the output: it stays in view.
+        assert_eq!(lift(b"\x1b[2J\x1b[Hone line\x1b[6;1H"), (px(32.0), true));
+        assert_eq!(lift(b"\x1b[5;1H"), (px(16.0), true));
+        // Hidden, it is still where the program waits.
+        assert_eq!(lift(b"\x1b[6;1H\x1b[?25l"), (px(32.0), true));
+        // A program that fills its screen and waits at its top: there is no room for a line.
+        assert_eq!(lift(b"\x1b[?25h\x1b[?1049h\x1b[6;1Hstatus\x1b[1;1H"), (px(32.0), false));
+        assert_eq!(lift(b"\x1b[3;1H"), (px(32.0), true));
+    }
+
+    /// The pane is resized, split, zoomed or given another font while it asks:
+    /// its last row and its cursor stand over the line in the frame that shows it.
     #[gpui::test]
-    fn a_line_under_the_terminal_covers_no_output(cx: &mut gpui::TestAppContext) {
-        use gpui::{AppContext as _, px, size};
-        let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
-        let view = cx.update(|_, cx| cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 6), cx)));
-        let cell = size(px(8.0), px(16.0));
-        view.read_with(cx, |view, _| {
-            // Room under the output: the screen stays where it is.
-            view.grid.borrow_mut().vt.write(b"one line");
-            assert_eq!(view.covered(px(32.0), cell), px(0.0));
-            // Output down to the last row: it moves up by the line's height.
-            view.grid.borrow_mut().vt.write(b"\r\n2\r\n3\r\n4\r\n5\r\nlast");
-            assert_eq!(view.covered(px(32.0), cell), px(32.0));
-            let grid = view.grid.borrow();
-            assert_eq!((grid.vt.cols, grid.vt.rows), (40, 6), "the program is never resized for it");
-            drop(grid);
-            // The cursor waits on a blank row under the output: it stays in view.
-            view.grid.borrow_mut().vt.write(b"\x1b[2J\x1b[Hone line\x1b[6;1H");
-            assert_eq!(view.covered(px(32.0), cell), px(32.0));
-            view.grid.borrow_mut().vt.write(b"\x1b[5;1H");
-            assert_eq!(view.covered(px(32.0), cell), px(16.0));
-            // Hidden, it is still where the program waits.
-            view.grid.borrow_mut().vt.write(b"\x1b[6;1H\x1b[?25l");
-            assert_eq!(view.covered(px(32.0), cell), px(32.0));
+    fn a_line_covers_no_output_in_the_first_frame_of_a_new_size(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+
+        struct Root(Entity<super::TerminalView>);
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.0.clone())
+            }
+        }
+
+        cx.update(gpui_base::init);
+        let (root, cx) = cx.add_window_view(|_, cx| Root(cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 6), cx))));
+        let view = root.read_with(cx, |root, _| root.0.clone());
+        view.update(cx, |view, cx| {
+            view.line = Some(crate::pane_strip::Line::Asking(crate::model::Kind::Permission));
+            cx.notify();
         });
+        // The last row with something on it, or the cursor's, ends over the line.
+        let clear = |cx: &mut VisualTestContext, what: &str| {
+            let line = cx.debug_bounds("under-terminal").unwrap().top();
+            view.read_with(cx, |view, _| {
+                let grid = view.grid.borrow();
+                let written = (0..grid.vt.rows).rev().find(|r| grid.vt.viewport_row(*r).unwrap().iter().any(|c| !c.text.trim().is_empty())).unwrap();
+                let last = written.max(grid.vt.cursor_row().unwrap());
+                let end = grid.origin.y + grid.cell.height * f32::from(last + 1);
+                assert!(end <= line, "{what}: row {last} of {} ends at {end:?}, the line starts at {line:?}", grid.vt.rows);
+                let cursor = grid.origin.y + grid.cell.height * f32::from(grid.vt.cursor_row().unwrap());
+                assert!(cursor >= px(0.0), "{what}: the cursor is in sight");
+            });
+        };
+        let write = |cx: &mut VisualTestContext, bytes: &[u8]| {
+            view.update(cx, |view, cx| { view.grid.borrow_mut().vt.write(bytes); cx.notify(); });
+            cx.run_until_parked();
+        };
+        let next = |cx: &mut VisualTestContext| for _ in 0..2 {
+            cx.update(|window, cx| { window.simulate_next_frame(cx); window.draw(cx).clear(cx); });
+            cx.run_until_parked();
+        };
+        cx.simulate_resize(size(px(600.0), px(640.0)));
+        write(cx, "output\r\n".repeat(24).as_bytes());
+        write(cx, b"  3. No\r\nEsc to cancel");
+        clear(cx, "room under it");
+        // A smaller window, a split, a zoomed pane given back: fewer rows, all of them full.
+        for (width, height) in [(600.0, 420.0), (300.0, 420.0), (300.0, 260.0), (600.0, 640.0), (600.0, 200.0)] {
+            cx.simulate_resize(size(px(width), px(height)));
+            clear(cx, &format!("{width} x {height}"));
+        }
+        // Another text size: the same pane, other rows.
+        let before = crate::settings::get();
+        for terminal_size in [22.0, 9.0, 17.0] {
+            crate::settings::set(crate::settings::Settings { font_size: terminal_size, ..(*before).clone() });
+            view.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            clear(cx, &format!("text of {terminal_size}"));
+        }
+        crate::settings::set((*before).clone());
+        // A program with the screen to itself, down to its last row.
+        write(cx, b"\x1b[?1049h\x1b[2J\x1b[999;1Hstatus line");
+        clear(cx, "a program's own screen");
+        for height in [520.0, 180.0, 400.0] {
+            cx.simulate_resize(size(px(600.0), px(height)));
+            write(cx, b"\x1b[2J\x1b[999;1Hstatus line");
+            clear(cx, &format!("its own screen, {height}"));
+        }
+        // It waits at its top: the line steps aside, and is back when there is room.
+        write(cx, b"\x1b[H");
+        next(cx);
+        assert!(cx.debug_bounds("under-terminal").is_none(), "no room for the line");
+        write(cx, b"\x1b[999;1H");
+        next(cx);
+        clear(cx, "room again");
     }
 
     #[gpui::test]
@@ -5913,6 +6091,12 @@ mod tests {
     }
 
     #[test]
+    fn a_title_is_plain_text() {
+        assert_eq!(super::shown_title("\u{2839} Run \u{202e}gpj.exe\u{7}\u{200b}"), "Run gpj.exe");
+        assert_eq!(super::shown_title(&"a".repeat(100_000)).chars().count(), crate::model::MESSAGE_MAX);
+    }
+
+    #[test]
     fn a_titles_spinner_is_not_part_of_it() {
         use super::shown_title;
         assert_eq!(shown_title("\u{2733} Fix the tests"), "Fix the tests", "Claude Code's");
@@ -6046,12 +6230,6 @@ mod tests {
         let cell = size(px(10.0), px(20.0));
         let mut scrolled = point(0.0, 0.0);
         for (delta, expected) in [
-    #[test]
-    fn a_title_is_plain_text() {
-        assert_eq!(super::shown_title("\u{2839} Run \u{202e}gpj.exe\u{7}\u{200b}"), "Run gpj.exe");
-        assert_eq!(super::shown_title(&"a".repeat(100_000)).chars().count(), crate::model::MESSAGE_MAX);
-    }
-
             (point(10.0, 0.0), b"\x1b[<66;2;2M".as_slice()),
             (point(-10.0, 0.0), b"\x1b[<67;2;2M".as_slice()),
             (point(0.0, 20.0), b"\x1b[<64;2;2M".as_slice()),
