@@ -256,7 +256,7 @@ the shelf is closed. The list and each open shelf end on a whole row. The tab ro
 New) with Changes at the right; while its panel is open and files changed, that
 button reads "2 files +24 -6" (lines of new, untracked files not counted), and New gives up its word for that. In a narrow
 window whole tabs go behind a count, and the project keeps eight letters; where that leaves the
-shown tab no name, New goes, then the counts, then the project, never Changes. Git counts the changes only while that panel is open.
+shown tab no name, New goes, then the counts, then the project, never Changes. Git is asked what changed only while Changes or Files is on screen.
 Pane headers leave out folder and branch, no pane is dimmed (`veil` is Card's),
 and call an agent what its row does (`name.js`): the pane's name, else what
 its title says, else the tab's name, else the program. An unnamed tab, the

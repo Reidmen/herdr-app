@@ -3,7 +3,7 @@
 // panel draws it itself. Both carry copies of shared/panel-head.js.
 import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { layoutOptions, run, setShared, settings, shared } from "herdr";
+import { layout, layoutOptions, run, setShared, settings, shared } from "herdr";
 import { segmented } from "./controls.js";
 
 const VIEWS = [["changes", "Changes", "mods/changes/changes.svg"], ["files", "Files", "folder"]];
@@ -11,6 +11,21 @@ const NOTES = { changes: "working tree" };
 
 // Whether the bar above has the head already.
 export const inBar = () => layoutOptions()?.style === "flat";
+
+// Whether a panel's mod is on screen, for one whose timers run on while it is
+// closed or behind the other: it reads nothing then. One the layout doesn't hold
+// (a tab of its own) is.
+export function inSight(mod, root = layout?.()) {
+  const held = [];
+  const walk = (node, shown) => {
+    if (!node) return;
+    const here = shown && !node.hidden;
+    if (node.content?.mod === mod) held.push(here);
+    for (const child of node.children ?? []) walk(child, here && (node.type !== "stack" || !node.active || node.active === child.id));
+  };
+  walk(root, true);
+  return !held.length || held.includes(true);
+}
 
 // How wide the panel is drawn, which its layout node says only once it was
 // dragged: the panel tells it, so the head over it is as wide, also while dragging.

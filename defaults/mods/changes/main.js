@@ -6,7 +6,7 @@ import { v_flex, h_flex, InputState, Scrollbar, VirtualListScrollHandle, v_virtu
 import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, shared, setShared, window, props, machines, notify, run } from "herdr";
 import { alpha, pill } from "./button.js";
 import { field, nothing } from "./controls.js";
-import { inBar, panelHead, tellWidth } from "./panel-head.js";
+import { inBar, inSight, panelHead, tellWidth } from "./panel-head.js";
 import { LOST, STATES, elapsed, linkOf, stateMark } from "./reason.js";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
@@ -146,7 +146,8 @@ export default class Changes extends View {
     this.input.on("submit", (_e, cx) => this.commit(cx));
     this.input.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
     this.input.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
-    this.refresh(cx);
+    // Drawn, it reads the folder it is drawn for.
+    if (inSight("changes")) this.refresh(cx);
     cx.timer.every(500, cx => { if (this.busySince()) cx.notify(); this.refreshIfDue(cx); });
   }
 
@@ -161,6 +162,9 @@ export default class Changes extends View {
     this.windowActive = active;
     if (!context) return;
     if (this.busySince()) return;
+    // Closed, git is left alone; what changed is read at once when it opens.
+    if (!inSight("changes")) { context.closed = true; return; }
+    if (context.closed) { context.closed = false; context.catchUp = true; }
     // A machine that is back is read at once.
     const away = Boolean(awayOf(context.on));
     if (context.away && !away) context.catchUp = true;
@@ -379,14 +383,14 @@ export default class Changes extends View {
         // What was written meanwhile is the next commit's.
         if ((drafts()[repo] ?? "").trim() === message) keepDraft(repo, "");
         if (this.repo === repo && this.message.trim() === message) this.show("");
-        if (here()) {
+        if (here() && inSight("changes")) {
           const done = this.committed = { repo, subject };
           cx.timer.after(COMMITTED, (cx) => { if (this.committed === done) { this.committed = null; cx.notify(); } });
         } else notify({ title: `Committed in ${folder}`, body: subject, level: "success" });
       } catch (e) {
         this.failed.set(repo, `Commit failed: ${said(e)}`);
-        // Another folder is on screen by now: said where it is seen, with its folder.
-        if (!here()) notify({ title: `Commit failed in ${folder}`, body: said(e).split("\n", 1)[0], level: "error" });
+        // Another folder is on screen by now, or the panel is closed: said where it is seen, with its folder.
+        if (!here() || !inSight("changes")) notify({ title: `Commit failed in ${folder}`, body: said(e).split("\n", 1)[0], level: "error" });
       } finally {
         this.commits.delete(context.key);
         if (here()) this.refresh(cx, true);

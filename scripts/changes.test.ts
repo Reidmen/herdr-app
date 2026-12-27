@@ -525,3 +525,55 @@ test("a click in Changes leaves the keyboard with the terminal, and Esc there gi
   }
   expect(ran).toEqual([["pane.focus", {}], ["pane.focus", {}]]);
 });
+
+test("closed, or behind the other panel, Changes and Files leave git alone, and read at once when they open", async () => {
+  const at: any = { hidden: true, active: "changes" };
+  const layout = () => ({ type: "row", children: [{ id: "panel", type: "column", hidden: at.hidden, children: [{ id: "panel-body", type: "stack", active: at.active,
+    children: ["files", "changes"].map((mod) => ({ id: mod, type: "block", content: { mod } })) }] }] });
+  const h = await panel({}, {}, true, 50, { ...drawing, layout });
+  const later = async () => { await h.wait(60_000); await h.poll(); };
+  await later();
+  expect(h.asked).toEqual([]);
+  at.hidden = false;
+  h.view.render(h.cx);
+  await settled();
+  await h.wait(50);
+  expect([h.asked.length, h.paths()]).toEqual([1, ["a.txt"]]);
+  at.hidden = true;
+  await later();
+  await later();
+  expect(h.asked.length).toBe(1);
+  // An edit meanwhile is not looked at before somebody can see it, and then without waiting for its turn.
+  at.hidden = false;
+  h.view.render(h.cx);
+  await settled();
+  await h.wait(50);
+  expect(h.asked.length).toBe(2);
+  // Files in its place: Changes rests.
+  at.active = "files";
+  h.files.render(h.cx);
+  await settled();
+  await h.wait(50);
+  const before = h.asked.length;
+  h.files.refreshIfDue = () => {};
+  await later();
+  expect(h.asked.length).toBe(before);
+});
+
+test("a commit that ends behind a closed panel is told in a notice", async () => {
+  const at = { hidden: false }, notices: any[] = [];
+  let plain: any, end!: (r: unknown) => void;
+  const h = await panel({}, {}, false, 50, { ...drawing, notify: (n: any) => notices.push(n.title), layout: () => ({ hidden: at.hidden, content: { mod: "changes" } }),
+    exec: (command: string, args: string[], options: any) => (args[0] === "add" ? Promise.resolve({ code: 0 }) : args[0] === "commit" ? new Promise((done) => { end = done; }) : plain(command, args, options)) }, (e: unknown) => { plain = e; });
+  for (const [code, title] of [[1, "Commit failed in repo-a"], [0, "Committed in repo-a"]] as const) {
+    at.hidden = false;
+    h.view.message = "one";
+    h.view.commit(h.cx);
+    await settled();
+    at.hidden = true;
+    end({ code, stdout: "", stderr: "lint" });
+    await settled();
+    await h.wait(50);
+    expect(notices.splice(0)).toEqual([title]);
+  }
+});

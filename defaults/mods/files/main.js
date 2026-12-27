@@ -3,7 +3,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
 import { circle } from "./button.js";
 import { nothing } from "./controls.js";
-import { inBar, panelHead, tellWidth } from "./panel-head.js";
+import { inBar, inSight, panelHead, tellWidth } from "./panel-head.js";
 import { LOST, STATES, linkOf } from "./reason.js";
 import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, shared, machines, window, props } from "herdr";
 
@@ -91,7 +91,8 @@ export default class Files extends View {
   init(_props, cx) {
     this.saved = new Map();
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
-    this.refresh(cx);
+    // Drawn, it reads the folder it is drawn for.
+    if (inSight("files")) this.refresh(cx);
     cx.timer.every(500, cx => this.refreshIfDue(cx));
   }
 
@@ -100,6 +101,9 @@ export default class Files extends View {
     const refocused = active && this.windowActive === false;
     this.windowActive = active;
     if (!context) return;
+    // Closed, git is left alone; what changed is read at once when it opens.
+    if (!inSight("files")) { context.closed = true; return; }
+    if (context.closed) { context.closed = false; context.catchUp = true; }
     if (refocused && (context.dirtyAt || !context.watch)) context.catchUp = true;
     if (!active || this.loading) return;
     const now = Date.now();
