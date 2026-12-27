@@ -244,6 +244,7 @@ pub(crate) fn first_look(dark: bool) -> settings::Settings {
     settings::Settings::compose(&person, &projected.as_ref().map_or(&chrome, |p| &p.tree).look, dark)
 }
 
+/// The clicks on a layout (layout_sync.rs), none if unreadable.
 fn read_state(name: &str) -> layout_sync::State {
     std::fs::read_to_string(state_path(name)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
@@ -261,7 +262,6 @@ pub(crate) fn aside(path: &std::path::Path, tag: &str) -> PathBuf {
 }
 
 /// Writes through a temporary file and a rename, so a reader never sees half
-/// The clicks on a layout (layout_sync.rs), none if unreadable.
 /// a file. Says whether it worked.
 fn write_atomic(path: &std::path::Path, text: &str) -> bool {
     match crate::persist::write_atomic(path, text) {
@@ -2815,6 +2815,10 @@ impl AppWindow {
             if let Some(title) = obj.get("title").and_then(Value::as_str).map(crate::terminal::shown_title) {
                 obj.insert("title".into(), title.into());
             }
+            // An agent can name its helpers.
+            if let Some(name) = obj.get("name").and_then(Value::as_str).map(|n| model::plain(n, model::MESSAGE_MAX)) {
+                obj.insert("name".into(), name.into());
+            }
             if let Some(a) = obj.get("address").and_then(Value::as_str) {
                 live.insert(a.to_owned(), Value::Object(obj.clone()));
             }
@@ -2892,10 +2896,6 @@ impl AppWindow {
             self.publish(cx);
         }
     }
-            // An agent can name its helpers.
-            if let Some(name) = obj.get("name").and_then(Value::as_str).map(|n| model::plain(n, model::MESSAGE_MAX)) {
-                obj.insert("name".into(), name.into());
-            }
 
     /// Takes down a terminal's alert, in the window or in the system.
     fn withdraw_alert(&mut self, addr: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -8403,6 +8403,26 @@ export default class Counts extends View {
         in_own_process("notice_stack");
     }
 
+    /// What a mod draws in a row or a tooltip is the listing's word for it.
+    #[gpui::test]
+    fn what_an_agent_calls_itself_is_plain_text_in_a_listing(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        let empty = "import { div } from 'gpui-kit'; export default () => div();";
+        let (view, cx) = open_window(cx, "plain-names", empty, json!({ "id": "root", "type": "column", "children": [
+            { "id": "work", "type": "block", "content": { "tab": "active" } }
+        ] }));
+        view.update_in(cx, |this, window, cx| {
+            this.terminals_listed(json!({ "terminals": [{
+                "address": "t0", "state": "live", "name": "\u{202e}check\u{200b}er", "title": "\u{2839} Fix\u{7} it",
+                "status": { "state": "working", "app": format!("my\u{202e}agent{}", "x".repeat(5000)) }
+            }] }), window, cx);
+            let t = &this.live["t0"];
+            assert_eq!((&t["name"], &t["title"]), (&json!("checker"), &json!("Fix it")));
+            let program = t["program"]["name"].as_str().unwrap();
+            assert!(program.starts_with("myagentx") && program.chars().count() == crate::model::MESSAGE_MAX, "{program}");
+        });
+    }
+
     #[gpui::test]
     fn notice_stack(cx: &mut gpui::TestAppContext) {
         use gpui::{Bounds, Pixels, VisualTestContext, px};
@@ -8425,26 +8445,6 @@ export default class Card extends View {
         };
         let listed = |n: usize| json!({ "terminals": (0..n).map(|i| json!({
             "address": format!("t{i}"), "state": "live", "name": format!("agent {i}"), "status": { "state": "error", "msg": "relation exists" }
-    /// What a mod draws in a row or a tooltip is the listing's word for it.
-    #[gpui::test]
-    fn what_an_agent_calls_itself_is_plain_text_in_a_listing(cx: &mut gpui::TestAppContext) {
-        use serde_json::json;
-        let empty = "import { div } from 'gpui-kit'; export default () => div();";
-        let (view, cx) = open_window(cx, "plain-names", empty, json!({ "id": "root", "type": "column", "children": [
-            { "id": "work", "type": "block", "content": { "tab": "active" } }
-        ] }));
-        view.update_in(cx, |this, window, cx| {
-            this.terminals_listed(json!({ "terminals": [{
-                "address": "t0", "state": "live", "name": "\u{202e}check\u{200b}er", "title": "\u{2839} Fix\u{7} it",
-                "status": { "state": "working", "app": format!("my\u{202e}agent{}", "x".repeat(5000)) }
-            }] }), window, cx);
-            let t = &this.live["t0"];
-            assert_eq!((&t["name"], &t["title"]), (&json!("checker"), &json!("Fix it")));
-            let program = t["program"]["name"].as_str().unwrap();
-            assert!(program.starts_with("myagentx") && program.chars().count() == crate::model::MESSAGE_MAX, "{program}");
-        });
-    }
-
         })).collect::<Vec<Value>>() });
         view.update_in(cx, |this, window, cx| {
             this.window_active = false;
