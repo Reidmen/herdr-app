@@ -17,6 +17,10 @@ pub struct Job {
     pub argv: Vec<String>,
     /// Not a part of the program in front. Always true where that can't be told.
     pub behind: bool,
+    /// The process group it is in: a program's own, or that of a pipe it is part of.
+    pub group: u64,
+    /// It, or what runs with it, is an agent, an editor or a pager (`git commit`'s vi).
+    pub held: bool,
 }
 
 /// What was read of a terminal.
@@ -25,6 +29,8 @@ pub struct Found {
     pub jobs: Vec<Job>,
     /// What the core still names as in front has ended.
     pub over: bool,
+    /// What runs with it is an agent, an editor or a pager.
+    pub held: bool,
 }
 
 enum Look {
@@ -74,15 +80,21 @@ pub fn read(pid: u64, told: Option<u64>) -> Option<Found> {
             if line.contains(&child) { continue; }
             match system::look(child) {
                 Look::Gone => {}
-                Look::Hidden => jobs.push(Job { pid: child, argv: Vec::new(), behind: true }),
+                Look::Hidden => jobs.push(Job { pid: child, argv: Vec::new(), behind: true, group: child, held: false }),
                 Look::At(at) if at.over || at.session.is_some() && own.session.is_some() && at.session != own.session => {}
-                Look::At(at) => jobs.push(Job { pid: child, argv: at.argv, behind: at.group != group }),
+                Look::At(at) => jobs.push(Job { pid: child, behind: at.group != group, group: at.group, held: crate::programs::held(&at.argv) || held(at.group), argv: at.argv }),
             }
         }
     }
     jobs.sort_by_key(|job| job.pid);
     jobs.dedup_by_key(|job| job.pid);
-    Some(Found { jobs, over })
+    Some(Found { jobs, over, held: held(group) })
+}
+
+/// Whether an agent, an editor or a pager is in this process group. One that reads
+/// keys has to be in the group in front, whatever started it.
+fn held(group: u64) -> bool {
+    system::group(group).into_iter().any(|pid| matches!(system::look(pid), Look::At(at) if !at.over && crate::programs::held(&at.argv)))
 }
 
 /// The processes that started `pid`, up to and with `top`; none if `top` didn't.
@@ -131,6 +143,12 @@ mod system {
         found.sort_unstable();
         found.dedup();
         Some(found)
+    }
+
+    pub fn group(group: u64) -> Vec<u64> {
+        let number = |entry: std::fs::DirEntry| entry.file_name().to_str().and_then(|name| name.parse::<u64>().ok());
+        std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(number)
+            .filter(|pid| line(*pid).and_then(|(_, rest)| rest.get(2)?.parse().ok()) == Some(group)).collect()
     }
 
     /// The name, and the fields after it.
@@ -184,6 +202,18 @@ mod system {
         })
     }
 
+    /// `PROC_PGRP_ONLY` of `sys/proc_info.h`.
+    const IN_GROUP: u32 = 2;
+
+    pub fn group(group: u64) -> Vec<u64> {
+        let Ok(group) = u32::try_from(group) else { return Vec::new() };
+        let mut pids = vec![0 as libc::pid_t; 1024];
+        // This one says how many bytes it filled.
+        let bytes = unsafe { libc::proc_listpids(IN_GROUP, group, pids.as_mut_ptr().cast(), std::mem::size_of_val(pids.as_slice()) as i32) };
+        pids.truncate(usize::try_from(bytes).unwrap_or(0) / std::mem::size_of::<libc::pid_t>());
+        pids.into_iter().filter_map(|pid| u64::try_from(pid).ok()).filter(|pid| *pid > 0).collect()
+    }
+
     pub fn children(pid: u64) -> Option<Vec<u64>> {
         let pid = i32::try_from(pid).ok()?;
         let mut room = 64;
@@ -230,6 +260,8 @@ mod system {
         Some(table()?.into_iter().filter(|(at, parent, name)| *parent == pid && *at != pid && !name.eq_ignore_ascii_case("conhost.exe")).map(|(at, ..)| at).collect())
     }
 
+    pub fn group(group: u64) -> Vec<u64> { vec![group] }
+
     /// Every process, the one that started it and its name; None unless all were read.
     fn table() -> Option<Vec<(u64, u64, String)>> {
         let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
@@ -253,16 +285,17 @@ mod system {
 mod system {
     pub fn look(_pid: u64) -> super::Look { super::Look::Hidden }
     pub fn children(_pid: u64) -> Option<Vec<u64>> { None }
+    pub fn group(_group: u64) -> Vec<u64> { Vec::new() }
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(crate) mod tests {
     use super::{Job, Look, read, system};
     use std::io::{Read as _, Write as _};
     use std::time::{Duration, Instant};
 
     /// An interactive shell in a terminal of its own, as the core starts one.
-    struct Terminal { master: std::fs::File, pid: libc::pid_t }
+    pub(crate) struct Terminal { master: std::fs::File, pid: libc::pid_t }
 
     impl Terminal {
         fn new(argv: &[&str]) -> Self {
@@ -283,9 +316,17 @@ mod tests {
             Self { master, pid }
         }
 
-        fn shell() -> Self { Self::new(&["/bin/bash", "--norc", "--noprofile", "-i"]) }
+        pub(crate) fn shell() -> Self { Self::new(&["/bin/bash", "--norc", "--noprofile", "-i"]) }
 
-        fn say(&mut self, line: &str) { self.master.write_all(format!("{line}\n").as_bytes()).unwrap(); }
+        pub(crate) fn say(&mut self, line: &str) { self.master.write_all(format!("{line}\n").as_bytes()).unwrap(); }
+
+        /// What has its foreground, as the core tells it: the process, its command and the shell's own.
+        #[cfg(target_os = "linux")]
+        pub(crate) fn front(&self) -> Option<(u64, Vec<String>, u64)> {
+            let Look::At(own) = system::look(self.pid as u64) else { return None };
+            let Look::At(at) = system::look(own.front?) else { return None };
+            (!at.over).then_some((own.front?, at.argv, self.pid as u64))
+        }
 
         fn read(&self, told: Option<u64>) -> Vec<Job> { read(self.pid as u64, told).unwrap().jobs }
 
@@ -304,7 +345,7 @@ mod tests {
         fn last_words<'a>(&self, jobs: &'a [Job]) -> Vec<&'a str> { jobs.iter().map(|job| job.argv.last().map_or("", String::as_str)).collect() }
 
         /// As the core ends one: a hangup, then the terminal is gone.
-        fn close(self) {
+        pub(crate) fn close(self) {
             unsafe { libc::kill(self.pid, libc::SIGHUP); }
             let mut status = 0;
             unsafe { libc::waitpid(self.pid, &mut status, 0); }
@@ -387,6 +428,28 @@ mod tests {
         assert!(!read(shell.pid as u64, Some(front)).unwrap().over);
         shell.close();
         for job in three { unsafe { libc::kill(job.pid as i32, libc::SIGKILL); } }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_editor_is_known_by_its_command_and_in_what_started_it() {
+        let words = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        for line in ["vi notes", "/usr/bin/nvim", "sudo vim /etc/hosts", "less log", "man ls", "claude", "node /usr/bin/codex", "/usr/bin/editor x", "sudoedit x"] { assert!(crate::programs::held(&words(line)), "{line}"); }
+        for line in ["sleep 1", "date", "git pull", "make", "python3 -m http.server", "-zsh", "watch -n1 date"] { assert!(!crate::programs::held(&words(line)), "{line}"); }
+        let mut shell = Terminal::shell();
+        shell.until(None, &[]);
+        // As `git commit` has its editor: with it in front, and named by neither.
+        shell.say("bash -c '(exec -a vi perl -e \"sleep 100\"); true' -- commit");
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let front = shell.front().filter(|(_, argv, _)| argv.last().is_some_and(|word| word == "commit"));
+            if front.is_some_and(|(pid, _, own)| read(own, Some(pid)).unwrap().held) { break; }
+            assert!(Instant::now() < end, "{:?}", shell.front());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Not told yet, it is one of the shell's jobs.
+        assert!(shell.read(None).iter().all(|job| job.held && job.behind));
+        shell.close();
     }
 
     #[test]

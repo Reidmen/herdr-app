@@ -23,10 +23,16 @@ const doing = (end) => end.unread ? "may still run something behind its prompt" 
   : end.state === "error" ? "stopped on an error" : end.state ? "waits for your answer" : "is still open";
 // What the close question would name: only what runs.
 const running = (ends) => (ends ?? []).filter((end) => end.runs);
-// The same process in the same terminal, still the program it was.
-const same = (a, b) => a.terminal === b.terminal && a.process === b.process;
-// As Herdr takes them: what started since is asked about, not ended.
-const named = (ends) => (ends ?? []).map(({ terminal, process, state, runs }) => ({ terminal, process, state, runs }));
+// Whether `then`, which the person agreed to end, covers `end`, by Herdr's own rule: the
+// same process or the same command in that terminal. Named there a second time, whatever
+// it runs, but for an agent, an editor or a pager.
+const covers = (then, end) => then.terminal === end.terminal && (
+  (then.process === end.process || (Boolean(end.command) && then.command === end.command)) && then.runs && (Boolean(then.state) || !end.state)
+  || Boolean(then.again) && !end.held);
+// What is agreed to by pressing Remove under these, after what was agreed to `before`.
+// As Herdr takes them: what else started since is asked about, not ended.
+const named = (ends, before = []) => [...(ends ?? []).map(({ terminal, process, command, state, runs }) => ({ terminal, process, state, runs,
+  ...(command ? { command } : {}), ...(before.some((then) => then.terminal === terminal) ? { again: true } : {}) })), ...before];
 
 // The mod owns this preference; paths belong to the space's machine, not the app.
 async function root(userHome) {
@@ -294,8 +300,8 @@ export default class Worktree extends View {
 
   async remove(cx) {
     const s = this.space();
-    // What the dialog named when it was confirmed.
-    const known = this.ends;
+    // What the dialog named when it was confirmed, now and before.
+    const known = named(this.ends, this.agreed);
     const status = await git(this.repo.top, ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain"], this.on);
     if (!status.ok) return status.err || "git status failed.";
     // git refuses a worktree with submodules unless forced, because their
@@ -314,15 +320,16 @@ export default class Worktree extends View {
     if (lock) return lock === "locked" ? "This worktree is locked." : `This worktree is locked: ${lock.slice(7)}`;
 
     const now = s?.id ? await wouldEnd({ space: s.id }) : null;
-    const others = running(now).filter((end) => !running(known).some((then) => same(then, end) && (then.state || !end.state)));
+    const others = running(now).filter((end) => !known.some((then) => covers(then, end)));
     if (others.length) {
       this.ends = now;
+      this.agreed = known;
       return `${others.map((end) => `${end.name} ${doing(end)}`).join(". ")}. Remove again ends ${others.length > 1 ? "them" : "it"} and removes the worktree.`;
     }
     if (s?.id) {
       const tabs = new Set(s.tabs.map((tab) => tab.id));
       this.closingTerminals = new Set(panes().filter((p) => p.terminal && tabs.has(p.tab)).map((p) => p.terminal));
-      run("space.close", { id: s.id, confirmed: named(now) });
+      run("space.close", { id: s.id, confirmed: known });
     }
     // Closing the space queues the kills. Wait for its programs to stop writing.
     const deadline = Date.now() + 10_000;

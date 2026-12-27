@@ -932,10 +932,14 @@ The main ones:
   outlives the close and isn't asked about. `confirmed: true`
   skips the question (only pass it when your own UI already asked and named what
   ends: `wouldEnd({space | tab | pane | terminal})` in `herdr` lists it). The
-  question itself passes `confirmed: [{terminal, process, state, runs}]`, what it named,
-  and the answer covers exactly those processes: an agent that started working or
-  asking since, or any program that started since, also one after another in the same
-  terminal, brings the question back with the new list. A shell's jobs are read off the UI thread, so such a close
+  question itself passes `confirmed: [{terminal, process, command, state, runs, again}]`, what it named,
+  and the answer covers those programs: the same process, or another one of the same
+  command in the same terminal (a loop's next round). An agent that started working or
+  asking since, or any other program that started since, also one after another in the same
+  terminal, brings the question back with the new list. That second answer (`again: true`
+  for each terminal that was asked about before) covers whatever runs in those terminals
+  by then, so two answers close any loop, except an agent, an editor or a pager that was not
+  named (`held: true` in `wouldEnd`): those are always named first. A shell's jobs are read off the UI thread, so such a close
   comes a moment after `run` returns. A mod's `close()` ends its own terminals
   unasked. A `confirm` mod of your own runs `command.args` unchanged. `herdr-app do` is never asked, except that `space.close`,
   and closing a space's last tab, need `--confirmed true`. A terminal that
@@ -1649,13 +1653,13 @@ All of it is in `herdr.d.ts`. In short:
   over the row a cursor is in, beside a panel that asked for its foot (below), and dims with the window under a dialog, and a page ends
   above them. For your own mod's foot, set shared `"notices.clear"` to `{ ...others, "<mod>": px }`
   (the Changes panel does, for Commit and why one failed); it counts while the mod is in sight.
+  A layout's floating notice there that stays until something is done sets shared `"notices.stays"` to
+  `{ ...others, "<mod>": true }` (a machine that is offline does; "connected" does not): Herdr keeps it
+  over the row the focused pane's cursor is in.
   Tab reaches the buttons of a notice, a click leaves the keyboard in the terminal, and Esc gives it back.
 - Pages (`kind: "page"`): a screen in the window, not a dialog on it: Settings, Keys and Connect a
   machine are pages. It takes the place of the whole window, or of the layout node named by
   `over` (`"work"`: all of Herdr's layout but the sidebar), and holds the keyboard. One shows at a
-  A layout's floating notice there that stays until something is done sets shared `"notices.stays"` to
-  `{ ...others, "<mod>": true }` (a machine that is offline does; "connected" does not): Herdr keeps it
-  over the row the focused pane's cursor is in.
   time. Esc leaves it, and so does any command that shows a terminal, tab or space, unless told
   `"focus": false`. Say `"overlay": { "kind": "page", "over": "work" }` in `mod.json` and it opens
   as one from anywhere. A page that steps back on Esc first takes `on_action("overlay.close")`.

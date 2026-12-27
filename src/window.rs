@@ -3717,9 +3717,17 @@ impl AppWindow {
             let read = jobs.map_or(Some(Default::default()), |jobs| jobs.get(&address).cloned().flatten());
             // Behind a program only what isn't part of it; a prompt has nothing in front.
             let rest = resting(record);
-            let behind: Vec<Value> = read.iter().flat_map(|found| &found.jobs).filter(|job| rest || job.behind).map(|job| {
+            // The core may have told of what is in front only after the jobs were read:
+            // it, and what it is piped to, is one of them then, and named once.
+            let front = record["foreground"]["pid"].as_u64();
+            let fronts = |job: &&crate::shell_jobs::Job| front == Some(job.pid) || !rest && front == Some(job.group);
+            let fronted: Vec<_> = read.iter().flat_map(|found| &found.jobs).filter(fronts).collect();
+            let behind: Vec<Value> = read.iter().flat_map(|found| &found.jobs).filter(|job| !fronts(job) && (rest || job.behind)).map(|job| {
                 let name = typed_command(&job.argv.iter().map(String::as_str).collect::<Vec<_>>());
                 let mut end = json!({ "terminal": address, "name": name, "state": null, "helper": false, "runs": true, "job": true, "process": process(job.pid, name.as_deref()) });
+                // Elsewhere the system tells a job's name alone: `vi a` and `vi b` look the same.
+                if cfg!(target_os = "linux") && name.is_some() { end["command"] = json!(command_mark(None, &job.argv)); }
+                if job.held { end["held"] = json!(true); }
                 if name.is_none() {
                     // It is there and may not be looked at: its shell stands for it.
                     let shell = record["argv"][0].as_str().and_then(|first| typed_command(&[first.trim_start_matches('-')]));
@@ -3731,7 +3739,7 @@ impl AppWindow {
             let idle = prompt && read.is_some();
             // The jobs stand for a shell that does nothing else, and for a program that
             // ended since the core told of it.
-            let over = idle || end_state(record).is_none() && read.is_some_and(|found| found.over);
+            let over = idle || end_state(record).is_none() && fronted.is_empty() && read.as_ref().is_some_and(|found| found.over);
             if !over || behind.is_empty() {
                 // What reports a state is an agent, whatever it runs in.
                 let command = running_command(record).filter(|_| !prompt && end_state(record).is_none());
@@ -3742,6 +3750,11 @@ impl AppWindow {
                 let mut end = json!({ "terminal": address, "name": command.clone().unwrap_or_else(|| ending_name(&address, record, given.as_deref())),
                     "state": end_state(record), "helper": helper, "runs": !idle, "process": pid.map(|pid| process(pid, kind)) });
                 if prompt && !idle { end["unread"] = json!(true); }
+                let agent = record["program"]["agent"] == true || end_state(record).is_some();
+                let argv: Vec<String> = record["foreground"]["argv"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+                if !argv.is_empty() { end["command"] = json!(command_mark(program.filter(|_| agent), &argv)); }
+                let with = if fronted.is_empty() { read.as_ref().is_some_and(|found| found.held) } else { fronted.iter().any(|job| job.held) };
+                if !idle && (agent || with || crate::programs::held(&argv)) { end["held"] = json!(true); }
                 ended.push(end);
             }
             ended.extend(behind);
@@ -3771,7 +3784,7 @@ impl AppWindow {
         let Some(ends) = self.ended_by(doomed, Some(&jobs)) else { return false };
         if Self::agreed(confirmed, Some(&ends)) { return false; }
         let (title, detail) = words(self, &ends);
-        self.confirm_close(&title, &detail, ends, close.0, close.1, window, cx);
+        self.confirm_close(&title, &detail, ends, confirmed, close.0, close.1, window, cx);
         true
     }
 
@@ -3826,25 +3839,36 @@ impl AppWindow {
 
     /// Whether the person already agreed to end these. `confirmed: true` agrees to
     /// anything. The close question sends the programs it named instead, and that
-    /// covers those alone: the same process in the same terminal, still the program
-    /// it was. Whatever else would end has to be asked about, as has an agent that
-    /// works or asks now and did not then.
+    /// covers those: in the same terminal, the same process (still the program it
+    /// was) or another one of the same command, as a loop starts them. Whatever else
+    /// would end has to be asked about, as has an agent that works or asks now and
+    /// did not then. Where it was asked before (`again`), the answer covers whatever
+    /// that terminal runs, so that a loop of many commands can be closed too, but for
+    /// an agent, an editor or a pager (`held`): those are always named first.
     fn agreed(confirmed: Option<&Value>, ends: Option<&[Value]>) -> bool {
         match confirmed {
             Some(Value::Array(named)) => ends.unwrap_or_default().iter().filter(|end| end["runs"] == true || interrupted(end)).all(|end| {
-                named.iter().any(|then| then["terminal"] == end["terminal"] && then["process"] == end["process"] && then["runs"] == true
-                    && (!interrupted(end) || interrupted(then)))
+                named.iter().filter(|then| then["terminal"] == end["terminal"]).any(|then| {
+                    let same = then["process"] == end["process"] || end["command"].is_string() && then["command"] == end["command"];
+                    same && then["runs"] == true && (!interrupted(end) || interrupted(then)) || then["again"] == true && end["held"] != true
+                })
             }),
             confirmed => confirmed.and_then(Value::as_bool) == Some(true),
         }
     }
 
-    /// The close question. Confirming runs `command` for the programs it named;
-    /// keeping runs nothing.
-    fn confirm_close(&mut self, title: &str, detail: &str, ends: Vec<Value>, command: &str, mut args: Value, window: &mut Window, cx: &mut Context<Self>) {
-        args["confirmed"] = ends.iter().map(|end| {
-            json!({ "terminal": end["terminal"], "process": end["process"], "state": end["state"], "runs": end["runs"] })
+    /// The close question. Confirming runs `command` for the programs it named, and
+    /// for those named `before`, which the person agreed to already; keeping runs nothing.
+    fn confirm_close(&mut self, title: &str, detail: &str, ends: Vec<Value>, before: Option<&Value>, command: &str, mut args: Value, window: &mut Window, cx: &mut Context<Self>) {
+        let before = before.and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        let mut named: Vec<Value> = ends.iter().map(|end| {
+            let mut named = json!({ "terminal": end["terminal"], "process": end["process"], "state": end["state"], "runs": end["runs"] });
+            if end["command"].is_string() { named["command"] = end["command"].clone(); }
+            if before.iter().any(|then| then["terminal"] == end["terminal"]) { named["again"] = json!(true); }
+            named
         }).collect();
+        named.extend(before.iter().cloned());
+        args["confirmed"] = named.into();
         // One at a time: asking again replaces the open question.
         self.close_overlay("close-confirm", window, cx);
         let spec = json!({ "mod": "confirm", "kind": "dialog", "width": 380,
@@ -7169,6 +7193,15 @@ fn process(pid: u64, command: Option<&str>) -> String {
     format!("{pid} {}", command.and_then(|command| command.split(' ').next()).unwrap_or_default())
 }
 
+/// Tells one whole command line from another, whichever process runs it: the same
+/// for as long as the app runs. `agent`: what an agent is called, whatever runs it.
+fn command_mark(agent: Option<&str>, argv: &[String]) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut mark = std::hash::DefaultHasher::new();
+    (agent, argv).hash(&mut mark);
+    format!("{:016x}", mark.finish())
+}
+
 /// A plain program as the person would type it, "npm run dev": the close question
 /// names it by that, and an agent by its name.
 fn running_command(record: &Value) -> Option<String> {
@@ -7365,6 +7398,7 @@ impl Render for AppWindow {
         crate::terminal::next_frame();
         window.set_rem_size(px(settings::ui_font_size()));
         self.corner_lift = self.lines_in_corner(window.viewport_size(), px(0.0), cx);
+        self.stay_lifts = self.staying(cx);
         self.notices_at = self.notices_from(window.viewport_size(), cx);
         // A terminal the person clicked into becomes the focused pane.
         let clicked = self
@@ -7398,7 +7432,6 @@ impl Render for AppWindow {
             self.refresh_snapshot_mods(cx);
         }
         // On these platforms GPUI keeps the last in-window position after pointer exit.
-        self.stay_lifts = self.staying(cx);
         // On macOS is_window_hovered reports keyboard focus.
         self.divider_window_hovered = !cfg!(any(target_os = "linux", target_os = "windows", target_os = "freebsd"))
             || window.is_window_hovered();
@@ -8843,6 +8876,7 @@ export default class Card extends View {
                 if let Some(capsule) = capsule { keep.push(("Send Esc", capsule)); }
                 let row = view.update(cx, |this, cx| this.terms["pa"].view.read(cx).cursor_line()).unwrap();
                 let row = Bounds::from_corners(point(pane.left(), row.0), point(pane.right(), row.1));
+                if stays { keep.push(("the row", row)); }
                 let mut drawn = Vec::new();
                 if notice { drawn.push(("the notice", view.update(cx, |this, _| this.bounds.borrow()[&super::floats::slot("corner")]))); }
                 if let Some(card) = cx.debug_bounds("overlay-alert:v3").filter(|_| told) { drawn.push(("the card", card)); }
@@ -8877,7 +8911,6 @@ export default class Card extends View {
     /// Alone: the kit's setting is one for the whole process.
     #[test]
     fn mods_ligatures() {
-                if stays { keep.push(("the row", row)); }
         use crate::settings::{self, Settings};
         use gpui::Styled as _;
         if !running_alone("mods_ligatures") { return; }
@@ -10275,8 +10308,8 @@ export default class extends View {
         if !running_alone("close_by_one_rule") { return; }
         // Each line is a process of its own, the same one each time it is read.
         fn jobs(pid: u64, lines: &[&str], behind: bool) -> Found {
-            let jobs = lines.iter().zip(100..).filter(|_| pid == 70).map(|(line, pid)| Job { pid, argv: line.split(' ').filter(|word| !word.is_empty()).map(str::to_owned).collect(), behind }).collect();
-            Found { jobs, over: false }
+            let jobs = lines.iter().zip(100..).filter(|_| pid == 70).map(|(line, pid)| Job { pid, argv: line.split(' ').filter(|word| !word.is_empty()).map(str::to_owned).collect(), behind, group: pid, held: line.starts_with("vi") }).collect();
+            Found { jobs, over: false, held: false }
         }
         type Read = super::JobsOf;
         let (view, cx, killed) = close_fixture(cx, &[]);
@@ -10342,18 +10375,18 @@ export default class extends View {
         assert!(press(&view, cx, "tab.close", json!({ "id": "b" })).is_some());
         cx.update(|_, cx| view.update(cx, |this, _| this.jobs_of = |pid, _| Some(jobs(pid, &["sleep 1000", "vi notes.md", "make"], true))));
         assert_eq!(names(&answer(&view, cx, true).expect("make was never named")), ["sleep 1000", "vi notes.md", "make"]);
-        // The same words, another process.
-        cx.update(|_, cx| view.update(cx, |this, _| this.jobs_of = |pid, _| Some(Found { jobs: jobs(pid, &["sleep 1000", "vi notes.md", "make"], true).jobs.into_iter().map(|job| Job { pid: job.pid + 1000, ..job }).collect(), over: false })));
-        assert_eq!(names(&answer(&view, cx, true).expect("they are others")), ["sleep 1000", "vi notes.md", "make"]);
+        // Asked again: whatever runs there by now, but for an editor that was not named.
+        cx.update(|_, cx| view.update(cx, |this, _| this.jobs_of = |pid, _| Some(jobs(pid, &["sleep 1", "vi notes.md", "vi other.md"], true))));
+        assert_eq!(names(&answer(&view, cx, true).expect("the other text was never named")), ["sleep 1", "vi notes.md", "vi other.md"]);
 
-        // What is in front is covered as the process it was: not the next one in the
-        // same terminal, nor what it turned into, nor a second one of the same name.
+        // What is in front is covered as the command it was: not the next one in the
+        // same terminal, nor what it turned into, nor the same program on another file.
         let front = |pid: u64, argv: &[&str]| { let mut r = shell.clone(); r["foreground"] = json!({ "pid": pid, "name": argv[0], "argv": argv }); r };
         let put = |cx: &mut gpui::VisualTestContext, record: serde_json::Value, jobs: Read| cx.update(|_, cx| view.update(cx, |this, _| { this.live.insert("t3".into(), record); this.jobs_of = jobs; }));
         for (what, then, now) in [
             ("the next in a chain", front(9, &["sleep", "4"]), front(10, &["vi", "notes"])),
             ("exec", front(9, &["bash", "run.sh"]), front(9, &["vi", "notes"])),
-            ("opened again", front(9, &["vi", "notes"]), front(10, &["vi", "notes"])),
+            ("another file", front(9, &["vi", "todo"]), front(10, &["vi", "notes"])),
         ] {
             answer(&view, cx, false);
             put(cx, then, nothing);
@@ -10368,6 +10401,8 @@ export default class extends View {
         assert_eq!(names(&press(&view, cx, "tab.close", json!({ "id": "b" })).unwrap()), ["sleep 4"]);
         put(cx, front(9, &["sleep", "4"]), |pid, _| Some(jobs(pid, &["vi notes"], true)));
         assert_eq!(names(&answer(&view, cx, true).expect("vi was never named")), ["sleep 4", "vi notes"]);
+        answer(&view, cx, false);
+        assert!(press(&view, cx, "tab.close", json!({ "id": "b" })).is_some());
         put(cx, front(9, &["sleep", "4"]), |pid, _| Some(Found { over: true, ..jobs(pid, &["vi notes"], true) }));
         assert_eq!(names(&answer(&view, cx, false).or_else(|| press(&view, cx, "tab.close", json!({ "id": "b" }))).unwrap()), ["vi notes"], "what ended is not named");
         // Stopped and brought back, it is the one that was named.
@@ -10389,6 +10424,109 @@ export default class extends View {
         assert!(asked(&view, cx).is_some());
         assert!(answer(&view, cx, true).is_none());
         assert!(cx.update(|_, cx| view.read_with(cx, |this, _| this.model.tab("b").is_none() && this.overlays.is_empty())));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_loop_can_be_closed_in_two_answers_and_no_editor_ends_unnamed() {
+        in_own_process("close_real_loops");
+    }
+
+    /// Real shells in real terminals, and what the core would tell of them.
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn close_real_loops(cx: &mut gpui::TestAppContext) {
+        use crate::shell_jobs::tests::Terminal;
+        use serde_json::json;
+        use std::time::{Duration, Instant};
+        if !running_alone("close_real_loops") { return; }
+        let (view, cx, _) = close_fixture(cx, &[]);
+        let tell = |cx: &mut gpui::VisualTestContext, shell: &Terminal| {
+            let Some((pid, argv, own)) = shell.front() else { return false };
+            let record = json!({ "address": "t3", "state": "live", "pid": own, "argv": ["/bin/bash"], "program": crate::programs::of(None, &argv),
+                "foreground": { "pid": pid, "name": argv[0], "argv": argv } });
+            cx.update(|_, cx| view.update(cx, |this, _| { this.live.insert("t3".into(), record); this.jobs_of = crate::shell_jobs::read; }));
+            pid != own
+        };
+        let until = |cx: &mut gpui::VisualTestContext, shell: &Terminal, last: &str| {
+            let end = Instant::now() + Duration::from_secs(20);
+            while !(shell.front().is_some_and(|(_, argv, _)| argv.last().is_some_and(|word| word.ends_with(last))) && tell(cx, shell)) {
+                assert!(Instant::now() < end, "no {last:?} in front: {:?}", shell.front());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let ways = [("pane.close", json!({ "pane": "pc" })), ("tab.close", json!({ "id": "b" })), ("space.close", json!({ "id": "s1" })), ("terminal.kill", json!({ "terminal": "t3" }))];
+        let make = std::env::temp_dir().join(format!("herdr-loop-{}.mk", std::process::id()));
+        std::fs::write(&make, "all:\n\t@while :; do ls >/dev/null; sleep 0.03; sleep 0.04; done\n").unwrap();
+        for (line, last, most) in [
+            ("while :; do date; sleep 0.3; done".to_owned(), "0.3", 1),
+            ("while :; do sleep 0.21; sleep 0.22; sleep 0.23; done".into(), "0.21", 2),
+            // A server that comes back whenever it goes.
+            ("while :; do perl -e 'select(undef, undef, undef, 0.3)' serve; done".into(), "serve", 1),
+            (format!("make -f {}", make.display()), ".mk", 1),
+        ] {
+            for (way, args) in &ways {
+                let mut shell = Terminal::shell();
+                shell.say(&line);
+                until(cx, &shell, last);
+                let before = shell.front().unwrap().0;
+                let mut open = press(&view, cx, way, args.clone());
+                assert!(open.is_some(), "{line}: {way} ended it unasked");
+                let mut answers = 0;
+                while open.is_some() {
+                    answers += 1;
+                    assert!(answers <= most, "{line}: {way} asks again: {:?}", names(&open.unwrap()));
+                    // Another round of the loop, or another command in it.
+                    let end = Instant::now() + Duration::from_secs(20);
+                    while !last.ends_with(".mk") && shell.front().is_none_or(|(pid, argv, own)| pid == before || pid == own || most == 2 && argv.last().is_some_and(|word| word == last))
+                        || !tell(cx, &shell) { assert!(Instant::now() < end); std::thread::sleep(Duration::from_millis(2)); }
+                    open = answer(&view, cx, true);
+                }
+                shell.close();
+                // The next one gets what this one closed.
+                cx.update(|window, cx| view.update(cx, |this, cx| {
+                    this.closing_terminals.clear();
+                    if this.model.space("s1").is_none() { this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "", "pa", "t1")); }
+                    if this.model.tab("b").is_none() { this.model.add_tab_unselected("s1", crate::model::Tab::new("b", "", "pc", "t3")); }
+                    this.sync(window, cx);
+                }));
+            }
+        }
+        std::fs::remove_file(&make).unwrap();
+
+        // One command after another, up to an editor: it is named, however often it was asked before.
+        let mut shell = Terminal::shell();
+        shell.say("trap : INT; sleep 101; sleep 102; (exec -a vi perl -e 'sleep 103' notes); (exec -a vi perl -e 'sleep 104' notes)");
+        let tab = json!({ "id": "b" });
+        until(cx, &shell, "101");
+        assert_eq!(names(&press(&view, cx, "tab.close", tab.clone()).unwrap()), ["sleep 101"]);
+        let next = |shell: &Terminal| unsafe { libc::kill(shell.front().unwrap().0 as i32, libc::SIGTERM); };
+        next(&shell);
+        until(cx, &shell, "102");
+        assert_eq!(names(&answer(&view, cx, true).expect("the next command was never named")), ["sleep 102"]);
+        next(&shell);
+        let end = Instant::now() + Duration::from_secs(20);
+        while !shell.front().is_some_and(|(_, argv, _)| argv[0] == "vi" && argv.iter().any(|word| word.contains("103"))) || !tell(cx, &shell) { assert!(Instant::now() < end); std::thread::sleep(Duration::from_millis(5)); }
+        let vi = shell.front().unwrap().0;
+        assert_eq!(names(&answer(&view, cx, true).expect("an editor is always named")).len(), 1);
+        assert!(unsafe { libc::kill(vi as i32, 0) } == 0 && cx.update(|_, cx| view.read_with(cx, |this, _| this.model.tab("b").is_some())));
+        // Named, it ends; another one would be asked about.
+        assert!(answer(&view, cx, true).is_none());
+        shell.close();
+
+        // N2: the core tells of a program only once the shell's jobs are being read.
+        cx.update(|_, cx| view.update(cx, |this, _| this.model.add_tab_unselected("s1", crate::model::Tab::new("b", "", "pc", "t3"))));
+        let mut shell = Terminal::shell();
+        let end = Instant::now() + Duration::from_secs(20);
+        while shell.front().is_none_or(|(pid, _, own)| pid != own) { assert!(Instant::now() < end); std::thread::sleep(Duration::from_millis(5)); }
+        tell(cx, &shell);
+        shell.say("sleep 105 | cat");
+        while shell.front().is_none_or(|(_, argv, _)| argv.last().is_none_or(|word| word != "105")) { assert!(Instant::now() < end); std::thread::sleep(Duration::from_millis(5)); }
+        cx.update(|window, cx| view.update(cx, |this, cx| this.run("tab.close", tab, window, cx)));
+        assert!(tell(cx, &shell));
+        cx.run_until_parked();
+        assert_eq!(names(&asked(&view, cx).unwrap()), ["sleep 105"], "one program is named once");
+        shell.close();
     }
 
     #[test]
@@ -10544,7 +10682,7 @@ export default class extends View {
         let asked = press(&view, cx, "pane.close", pane.clone()).expect("closing a working agent asks");
         assert_eq!(asked["title"], "Close this pane?");
         assert_eq!(asked["detail"], "Claude Code is still working. Closing ends it.");
-        assert_eq!(asked["ends"], json!([{ "terminal": "t1", "name": "Claude Code", "state": "working", "helper": false, "runs": true, "process": "7 Claude" }]));
+        assert_eq!(asked["ends"], json!([{ "terminal": "t1", "name": "Claude Code", "state": "working", "helper": false, "runs": true, "process": "7 Claude", "command": super::command_mark(Some("Claude Code"), &["/bin/zsh".into()]), "held": true }]));
         assert!(shown(cx, "t1"), "nothing ends before the answer");
         rename(cx, Some("retry fix"));
         assert_eq!(names(&press(&view, cx, "pane.close", pane.clone()).unwrap()), ["Claude Code (retry fix)"]);
@@ -10597,13 +10735,13 @@ export default class extends View {
         let (view, cx, _) = close_fixture(cx, &[("t3", helper), ("t4", outlives)]);
         let asked = press(&view, cx, "pane.close", json!({ "pane": "pa" })).expect("the helper in another tab ends too");
         assert_eq!(asked["ends"], json!([
-            { "terminal": "t3", "name": "Codex (review)", "state": "working", "helper": true, "runs": true, "process": "7 Codex" },
-            { "terminal": "t1", "name": "zsh", "state": null, "helper": false, "runs": false, "process": "7 zsh" },
+            { "terminal": "t3", "name": "Codex (review)", "state": "working", "helper": true, "runs": true, "process": "7 Codex", "command": super::command_mark(Some("Codex"), &["/bin/zsh".into()]), "held": true },
+            { "terminal": "t1", "name": "zsh", "state": null, "helper": false, "runs": false, "process": "7 zsh", "command": super::command_mark(None, &["/bin/zsh".into()]) },
         ]));
         assert_eq!(asked["detail"], "Codex (review) is still working. zsh is running. Closing ends them all.");
 
         let asked = press(&view, cx, "pane.close", json!({ "pane": "pc" })).expect("the helper's own pane asks");
-        assert_eq!(asked["ends"], json!([{ "terminal": "t3", "name": "Codex (review)", "state": "working", "helper": true, "runs": true, "process": "7 Codex" }]));
+        assert_eq!(asked["ends"], json!([{ "terminal": "t3", "name": "Codex (review)", "state": "working", "helper": true, "runs": true, "process": "7 Codex", "command": super::command_mark(Some("Codex"), &["/bin/zsh".into()]), "held": true }]));
     }
 
     #[gpui::test]
@@ -10827,6 +10965,39 @@ export default class extends View {
     }
 
     #[test]
+    fn a_second_click_on_start_closes_its_menu() {
+        in_own_process("click_on_start");
+    }
+
+    #[gpui::test]
+    fn click_on_start(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("click_on_start") { return; }
+        let (view, cx) = open_window(cx, "unused", "", json!({ "id": "root", "type": "column", "children": [
+            { "id": "main", "type": "block", "content": { "tab": "active" } },
+            { "id": "bar", "type": "block", "size": { "px": 28 }, "content": { "mod": "win98", "props": { "role": "taskbar" } } } ] }));
+        cx.simulate_resize(gpui::size(gpui::px(1000.0), gpui::px(800.0)));
+        let pass = |cx: &mut gpui::VisualTestContext| for _ in 0..12 {
+            cx.executor().advance_clock(std::time::Duration::from_millis(50));
+            cx.update(|window, cx| { window.simulate_next_frame(cx); window.draw(cx).clear(cx); });
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        };
+        pass(cx);
+        // Its boot screen.
+        cx.update(|window, cx| view.update(cx, |this, cx| for id in this.overlays.iter().map(|o| o.id.clone()).collect::<Vec<_>>() { this.close_overlay(&id, window, cx); }));
+        pass(cx);
+        let mut click = |x: f32, y: f32| {
+            cx.simulate_click(gpui::point(gpui::px(x), gpui::px(y)), gpui::Modifiers::none());
+            pass(cx);
+            cx.update(|_, cx| view.read_with(cx, |this, _| this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Popup).count()))
+        };
+        assert_eq!([(); 5].map(|_| click(25.0, 787.0)), [1, 0, 1, 0, 1]);
+        // Closed by a click beside it, the next one on Start opens it.
+        assert_eq!((click(700.0, 200.0), click(25.0, 787.0), click(25.0, 787.0)), (0, 1, 0));
+    }
+
+    #[test]
     fn an_alert_follows_its_request() {
         in_own_process("alerts_follow_requests");
     }
@@ -10973,39 +11144,6 @@ export default class extends View {
     #[gpui::test]
     fn why_away(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-    #[test]
-    fn a_second_click_on_start_closes_its_menu() {
-        in_own_process("click_on_start");
-    }
-
-    #[gpui::test]
-    fn click_on_start(cx: &mut gpui::TestAppContext) {
-        use serde_json::json;
-        if !running_alone("click_on_start") { return; }
-        let (view, cx) = open_window(cx, "unused", "", json!({ "id": "root", "type": "column", "children": [
-            { "id": "main", "type": "block", "content": { "tab": "active" } },
-            { "id": "bar", "type": "block", "size": { "px": 28 }, "content": { "mod": "win98", "props": { "role": "taskbar" } } } ] }));
-        cx.simulate_resize(gpui::size(gpui::px(1000.0), gpui::px(800.0)));
-        let pass = |cx: &mut gpui::VisualTestContext| for _ in 0..12 {
-            cx.executor().advance_clock(std::time::Duration::from_millis(50));
-            cx.update(|window, cx| { window.simulate_next_frame(cx); window.draw(cx).clear(cx); });
-            cx.run_until_parked();
-            std::thread::sleep(std::time::Duration::from_millis(15));
-        };
-        pass(cx);
-        // Its boot screen.
-        cx.update(|window, cx| view.update(cx, |this, cx| for id in this.overlays.iter().map(|o| o.id.clone()).collect::<Vec<_>>() { this.close_overlay(&id, window, cx); }));
-        pass(cx);
-        let mut click = |x: f32, y: f32| {
-            cx.simulate_click(gpui::point(gpui::px(x), gpui::px(y)), gpui::Modifiers::none());
-            pass(cx);
-            cx.update(|_, cx| view.read_with(cx, |this, _| this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Popup).count()))
-        };
-        assert_eq!([(); 5].map(|_| click(25.0, 787.0)), [1, 0, 1, 0, 1]);
-        // Closed by a click beside it, the next one on Start opens it.
-        assert_eq!((click(700.0, 200.0), click(25.0, 787.0), click(25.0, 787.0)), (0, 1, 0));
-    }
-
         if !running_alone("why_away") { return; }
         let (view, cx) = open_window(cx, "unused", "", json!({ "id": "root", "type": "block", "content": { "tab": "active" } }));
         view.update(cx, |this, _| {

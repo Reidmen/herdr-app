@@ -246,7 +246,7 @@ async function withLinkedCheckout(runTest: (main: string, linked: string) => Pro
   }
 }
 
-type End = { terminal: string; name: string; state: string | null; helper: boolean; runs: boolean; job?: boolean; process: string };
+type End = { terminal: string; name: string; state: string | null; helper: boolean; runs: boolean; job?: boolean; process: string; command?: string; held?: boolean };
 function removeDialog(folder: string, { branch, exec = execute, terminals = () => [], ends = () => null, sleep = async () => {} }: {
   branch?: string; ends?: () => End[] | null; exec?: typeof execute; terminals?: () => { address: string; state: string; [more: string]: unknown }[]; sleep?: () => Promise<void>;
 } = {}) {
@@ -393,13 +393,71 @@ test("remove names every program it ends, and asks again about one it did not na
     expect(dialog.worktree.error).toBe("Claude Code (review) waits for your answer. make is still open. Remove again ends them and removes the worktree.");
     expect(shown()).toContain("make is still open: it ends.");
     await dialog.enter();
-    // Herdr hears what was named, never a bare yes: what starts now is asked about.
-    expect(dialog.confirmed).toEqual([[
-      { terminal: "t1", process: "1 Codex", state: "working", runs: true }, { terminal: "t2", process: "2 Claude", state: "question", runs: true },
+    // Herdr hears what was named, never a bare yes: this time (again: each of these
+    // terminals was named before too), and the first.
+    const first = [
+      { terminal: "t1", process: "1 Codex", state: "working", runs: true }, { terminal: "t2", process: "2 Claude", state: null, runs: true },
       { terminal: "t3", process: "3 python3", state: null, runs: true }, { terminal: "t3", process: "4 sleep", state: null, runs: true },
-      { terminal: "t4", process: "5 zsh", state: null, runs: false }, { terminal: "t4", process: "6 make", state: null, runs: true },
+      { terminal: "t4", process: "5 zsh", state: null, runs: false },
+    ];
+    expect(dialog.confirmed).toEqual([[
+      ...first.map((end) => ({ ...end, state: end.terminal === "t2" ? "question" : end.state, again: true })),
+      { terminal: "t4", process: "6 make", state: null, runs: true, again: true }, ...first,
     ]]);
     expect(existsSync(linked)).toBe(false);
+  });
+});
+
+// What a real shell runs right now, as Herdr lists it.
+function loop(line: string) {
+  const shell = Bun.spawn(["bash", "-c", line], { stdout: "ignore", stderr: "ignore" });
+  const front = () => {
+    const listed = Bun.spawnSync(["ps", "-A", "-o", "pid=,ppid=,args="]).stdout.toString().split("\n").map((row) => row.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/));
+    const [, pid, , command] = listed.find((row) => row && Number(row[2]) === shell.pid) ?? [];
+    return pid ? { pid, command } : null;
+  };
+  const ends = (): End[] => {
+    for (;;) {
+      const now = front();
+      if (now) return [{ terminal: "t1", name: now.command, process: `${now.pid} ${now.command.split(" ")[0]}`, command: now.command, state: null, helper: false, runs: true, ...(now.command.startsWith("vi") ? { held: true } : {}) }];
+    }
+  };
+  const until = async (test: (command: string, pid: string) => boolean) => { for (;;) { const now = front(); if (now && test(now.command, now.pid)) return now; await Bun.sleep(5); } };
+  return { ends, until, stop: () => { const now = front(); shell.kill(9); if (now) try { process.kill(Number(now.pid)); } catch {} } };
+}
+
+test.skipIf(process.platform === "win32")("a worktree whose shell runs a loop is removed in one answer, or two where the commands differ, and an editor is always named", async () => {
+  for (const [line, answers] of [["while :; do sleep 0.3; done", 1], ["while :; do sleep 0.21; sleep 0.22; sleep 0.23; done", 2]] as const) {
+    await withLinkedCheckout(async (_main, linked) => {
+      const shell = loop(line);
+      try {
+        const dialog = removeDialog(linked, { ends: shell.ends });
+        await dialog.ready;
+        for (let answer = 1; answer <= answers; answer++) {
+          expect(existsSync(linked), `${line}: ${answer}`).toBe(true);
+          const [named] = dialog.worktree.ends;
+          // Another round, and in the second loop another command.
+          await shell.until((command, pid) => pid !== named.process.split(" ")[0] && (answers === 1 || command !== named.name));
+          await dialog.enter();
+        }
+        expect([dialog.worktree.error, existsSync(linked)], line).toEqual(["", false]);
+      } finally { shell.stop(); }
+    });
+  }
+  await withLinkedCheckout(async (_main, linked) => {
+    const shell = loop("sleep 1.01; sleep 1.02; (exec -a vi perl -e 'sleep 103')");
+    try {
+      const dialog = removeDialog(linked, { ends: shell.ends });
+      await dialog.ready;
+      for (const next of ["1.02", "103"]) {
+        await shell.until((command) => command.includes(next));
+        await dialog.enter();
+        expect([dialog.closedSpaces, existsSync(linked)], next).toEqual([[], true]);
+        expect(dialog.worktree.error).toContain("is still open. Remove again ends it");
+      }
+      await dialog.enter();
+      expect(existsSync(linked)).toBe(false);
+    } finally { shell.stop(); }
   });
 });
 

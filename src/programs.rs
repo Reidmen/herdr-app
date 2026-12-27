@@ -236,6 +236,22 @@ pub fn agent_name(app: Option<&str>) -> String {
     }
 }
 
+/// Whether this is an agent, an editor or a pager: what a person sits in, which a
+/// close names before it ends it, however often it was asked about its terminal.
+pub fn held(argv: &[String]) -> bool {
+    // Agents the table can't start from a menu, and editors and pagers.
+    const KEYS: &[&str] = &["mastracode", "muse", "command-code", "prime-agent", "vim", "nvim", "hx", "emacs", "nano", "less"];
+    const OTHERS: &[&str] = &["ed", "editor", "emacsclient", "ex", "gvim", "jed", "joe", "kak", "mcedit", "micro", "most", "ne", "pager", "pico",
+        "rvim", "sensible-editor", "sensible-pager", "sudoedit", "vimdiff", "vis", "visudo"];
+    TABLE.with(|t| {
+        let t = t.borrow();
+        let program = resolve(&t, None, argv);
+        let key = program["key"].as_str().unwrap_or_default();
+        program["agent"] == true || KEYS.contains(&key) || t.programs.get(key).is_some_and(|e| !e.run.is_empty())
+            || argv.iter().take(2).any(|word| OTHERS.contains(&base(word)))
+    })
+}
+
 fn base(s: &str) -> &str {
     let s = s.rsplit(['/', '\\']).next().unwrap_or(s);
     let s = s.trim_start_matches('-');
