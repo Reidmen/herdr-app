@@ -41,9 +41,10 @@ const HANDLE: f32 = 6.0;
 const PEEK: (f32, f32, f32) = (380.0, 111.0, 36.0);
 const PEEK_SCREEN: &str = "ovterminal-peek/screen";
 /// How long after a key that closed or chose something the same key keeps out of a
-/// terminal, and how soon a held one comes again.
+/// terminal. Some systems tell a held key as let go and pressed, over and over:
+/// that comes sooner than any finger.
 const ANSWERED: Duration = Duration::from_millis(500);
-const REPEATS: Duration = Duration::from_millis(120);
+const REPEATS: Duration = Duration::from_millis(30);
 /// The longest wait of a system before a held key comes again; without one the key
 /// was let go where nobody heard it.
 const HELD: Duration = Duration::from_secs(2);
@@ -51,10 +52,30 @@ const HELD: Duration = Duration::from_secs(2);
 /// See `answered_twice`.
 struct Answered {
     key: String,
-    /// Until when the same key doesn't reach a terminal.
+    /// Until when another press of the same key doesn't reach a terminal.
     until: Instant,
-    /// Not let go yet, and when it came last.
-    held: Option<Instant>,
+    /// When the press that answered came last (a held key comes again), and when
+    /// the key was let go since.
+    last: Instant,
+    up: Option<Instant>,
+}
+
+impl Answered {
+    fn new(key: &str, now: Instant) -> Self {
+        Self { key: key.to_owned(), until: now + ANSWERED, last: now, up: None }
+    }
+
+    /// Whether this press of the key is one too many: the one that answered, still
+    /// held down, or another within half a second of it. Nothing but the first
+    /// press sets that time, so no later one is ever kept for long.
+    fn holds(&mut self, now: Instant) -> bool {
+        let held = match self.up {
+            None => now - self.last < HELD,
+            Some(up) => now - up < REPEATS,
+        };
+        if held { (self.last, self.up) = (now, None); }
+        held || now < self.until
+    }
 }
 
 // The three native buttons plus their trailing breathing room (also used by the tabs mod).
@@ -2140,7 +2161,8 @@ impl AppWindow {
     /// Whether an Escape or Enter is one too many: something over the terminal (a
     /// dialog, a menu, a page, the sidebar) just answered to that key, and pressed
     /// twice, or held down, it would go on to the program below, where it cancels or
-    /// allows what an agent asks. Any other key between them ends that.
+    /// allows what an agent asks. Any other key or a click between them ends that, as
+    /// does the first press that reaches the program: from then on each one does.
     fn answered_twice(&mut self, key: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if key.modifiers.modified() || !matches!(key.key.as_str(), "escape" | "enter") {
             self.answered = None;
@@ -2153,20 +2175,16 @@ impl AppWindow {
         // helper in it goes on. Show is the way to its keys.
         if program && key.key == "escape" && holder.is_some_and(|(slot, _)| slot == PEEK_SCREEN) {
             self.close_overlay("terminal-peek", window, cx);
-            self.answered = Some(Answered { key: key.key.clone(), until: now + ANSWERED, held: Some(now) });
+            self.answered = Some(Answered::new(&key.key, now));
             return true;
         }
         if !program {
-            self.answered = Some(Answered { key: key.key.clone(), until: now + ANSWERED, held: Some(now) });
+            self.answered = Some(Answered::new(&key.key, now));
             return false;
         }
-        match &mut self.answered {
-            Some(was) if was.key == key.key && (now < was.until || was.held.is_some_and(|at| now - at < HELD)) => {
-                was.held = was.held.map(|_| now);
-                true
-            }
-            _ => false,
-        }
+        let keep = self.answered.as_mut().is_some_and(|was| was.key == key.key && was.holds(now));
+        if !keep { self.answered = None; }
+        keep
     }
 
     /// The keyboard never ends up nowhere. When what had it leaves the screen (a
@@ -5585,6 +5603,8 @@ impl AppWindow {
         let active = window.is_window_active();
         if active != self.window_active {
             self.window_active = active;
+            // Keys let go elsewhere are not heard here.
+            self.answered = None;
             if active {
                 self.sync(window, cx);
             } else {
@@ -7447,12 +7467,14 @@ impl Render for AppWindow {
             }))
             .capture_key_up(cx.listener(|this, ev: &gpui::KeyUpEvent, _, _| {
                 if let Some(was) = this.answered.as_mut().filter(|was| was.key == ev.keystroke.key) {
-                    was.held = None;
-                    // Some systems tell a held key as let go and pressed, over and over.
-                    was.until = was.until.max(Instant::now() + REPEATS);
+                    was.up = Some(Instant::now());
                 }
             }))
-            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, _| this.pointer = ev.position))
+            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, _| {
+                this.pointer = ev.position;
+                // Clicked into the terminal: the next key is meant for it.
+                if let Some(was) = &mut this.answered { was.until = Instant::now(); }
+            }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 this.drag_window(ev, window);
                 if this.drag.is_none() {
@@ -11550,35 +11572,87 @@ export default class Probe extends View {
         let is_open = |cx: &mut gpui::VisualTestContext, id: &str| cx.update(|_, cx| view.read_with(cx, |this, _| this.overlays.iter().any(|o| o.id == id)));
         let press = |cx: &mut gpui::VisualTestContext, keys: &str| { cx.simulate_keystrokes(keys); settle(cx); };
 
-        press(cx, "escape");
-        assert!(reached(cx, "pa"), "with nothing over it, Escape is the program's");
-        for key in ["escape", "enter"] {
+        // A finger's press: down and, unless it is held, up again.
+        let down = |cx: &mut gpui::VisualTestContext, key: &str| press(cx, key);
+        let up = |cx: &mut gpui::VisualTestContext, key: &str| {
+            let keystroke = gpui::Keystroke { key: key.to_owned(), ..Default::default() };
+            cx.update(|window, cx| window.dispatch_event(gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }), cx));
+        };
+        let tap = |cx: &mut gpui::VisualTestContext, key: &str| { down(cx, key); up(cx, key); };
+        // Lets time go by without waiting for it.
+        let later = |cx: &mut gpui::VisualTestContext, ms: u64| cx.update(|_, cx| view.update(cx, |this, _| {
+            let by = std::time::Duration::from_millis(ms);
+            if let Some(was) = &mut this.answered { (was.until, was.last, was.up) = (was.until - by, was.last - by, was.up.map(|up| up - by)); }
+        }));
+        let close = |cx: &mut gpui::VisualTestContext, key: &str| {
             open(cx, "dialog");
-            press(cx, key);
+            down(cx, key);
+            // The probe has no use for Enter: what it chose closes it.
             if key == "enter" { cx.update(|window, cx| view.update(cx, |this, cx| this.close_overlay("over", window, cx))); settle(cx); }
             assert!(!is_open(cx, "over"));
-            press(cx, key);
+        };
+
+        tap(cx, "escape");
+        assert!(reached(cx, "pa"), "with nothing over it, Escape is the program's");
+        for key in ["escape", "enter"] {
+            close(cx, key);
+            up(cx, key);
+            later(cx, 100);
+            tap(cx, key);
             assert!(!reached(cx, "pa"), "{key} pressed twice went on to the program");
-            // Held down longer than that, until it is let go.
-            let later = |cx: &mut gpui::VisualTestContext, held: bool| cx.update(|_, cx| view.update(cx, |this, _| {
-                let was = this.answered.as_mut().unwrap();
-                was.until = std::time::Instant::now() - std::time::Duration::from_millis(1);
-                was.held = held.then(std::time::Instant::now);
-            }));
-            later(cx, true);
-            press(cx, key);
-            assert!(!reached(cx, "pa"), "{key} held down went on to the program");
-            later(cx, false);
-            press(cx, key);
-            assert!(reached(cx, "pa"), "{key} pressed again later is the program's");
+            // That one is over with the half second, however late it came.
+            later(cx, 150);
+            tap(cx, key);
+            assert!(!reached(cx, "pa"), "{key}: a third one within the half second");
+            later(cx, 300);
+            for n in 1..=4 {
+                tap(cx, key);
+                assert!(reached(cx, "pa"), "{key}: press {n} after that is the program's");
+                later(cx, 70);
+            }
+
+            // Long after a dialog closed, pressed fast.
+            close(cx, key);
+            up(cx, key);
+            later(cx, 20_000);
+            for n in 1..=3 {
+                tap(cx, key);
+                assert!(reached(cx, "pa"), "{key}: press {n} long after a dialog is the program's");
+                later(cx, 70);
+            }
+
+            // The press that closed it, held down: until it is let go, also where
+            // a system tells that as let go and pressed again.
+            close(cx, key);
+            for repeat in 0..40 {
+                later(cx, 40);
+                if repeat % 2 == 1 { up(cx, key); }
+                down(cx, key);
+                assert!(!reached(cx, "pa"), "{key} held down went on to the program");
+            }
+            up(cx, key);
+            later(cx, 70);
+            down(cx, key);
+            assert!(reached(cx, "pa"), "{key} pressed again is the program's");
+            // And held there it comes again and again.
+            for _ in 0..3 { later(cx, 40); down(cx, key); assert!(reached(cx, "pa"), "{key} held in the program"); }
+            up(cx, key);
+
+            // Another key, or a click, says that the person is in the terminal again.
+            close(cx, key);
+            up(cx, key);
+            tap(cx, "a");
+            assert!(reached(cx, "pa"));
+            tap(cx, key);
+            assert!(reached(cx, "pa"), "{key} after another key");
+            close(cx, key);
+            up(cx, key);
+            later(cx, 40);
+            cx.simulate_mouse_down(gpui::point(gpui::px(200.0), gpui::px(200.0)), gpui::MouseButton::Left, gpui::Modifiers::default());
+            settle(cx);
+            tap(cx, key);
+            assert!(reached(cx, "pa"), "{key} after a click into the terminal");
         }
-        // Something else typed in between: the person is in the terminal again.
-        open(cx, "dialog");
-        press(cx, "escape");
-        press(cx, "a");
-        assert!(reached(cx, "pa"));
-        press(cx, "escape");
-        assert!(reached(cx, "pa"));
 
         // The helper's card, clicked into: Escape closes it and the helper goes on.
         cx.update(|window, cx| view.update(cx, |this, cx| {
