@@ -149,7 +149,7 @@ export default class Tabs extends View {
   tabWidth(tab, lead, only, state) {
     const name = label(tab, lead);
     if (this.said.get(tab.id) === name && this.widths.has(tab.id)) return this.widths.get(tab.id);
-    return PAD + (only ? 0 : ICON) + Math.min(LONGEST, wordWidth(name)) + (!only && state ? ICON : 0) + (tab.zoomed ? ICON : 0);
+    return PAD + (only ? 0 : ICON) + Math.min(LONGEST, wordWidth(name)) + (!only && state ? ICON : 0);
   }
 
   // What changed, while its panel is open. A side with nothing isn't told.
@@ -434,7 +434,6 @@ export default class Tabs extends View {
           })
           .when(!only, el => el.child(svg("mods/workspace-chrome/app-window.svg").size(16).flex_none().text_color(c.active ? t.foreground : t.dim)))
           .child(div().min_w(0).max_w(LONGEST).truncate().child(name))
-          .when(Boolean(c.zoomed), el => el.child(svg("mods/pane/zoom.svg").size(16).flex_none().text_color(t.accent)))
           .when(!only && Boolean(state), el => el.child(this.tabMark(t, c.id, state)));
       }
       // The tab at the strip's end says in what is left of it that it goes on; one

@@ -197,6 +197,19 @@ test("flat joins the project and its tabs into a breadcrumb", () => {
   expect(find(tabs("card", ["agents"]), "sheet-crumb")).toBeUndefined();
 });
 
+test("a zoomed pane is told once in flat, by its header; card's tab has its mark too", () => {
+  const space = (zoomed: boolean) => [{ id: "s1", name: "lumen-api", active: true, tabs: ["agents", "docs"].map((name, i) => ({ id: `t${i}`, name, named: true, active: i === 0, zoomed })) }];
+  const drawn = (style: string, zoomed: boolean) => icons(find(tabs(style, [], null, space(zoomed)), "tab-t0"));
+  expect(drawn("flat", true)).toEqual(["app-window"]);
+  expect(drawn("card", true)).toEqual(["zoom", "x"]);
+  expect(drawn("card", false)).toEqual(["x"]);
+  // Nor has the bar kept room for it: a tab goes as late as without it.
+  for (let width = 300; width < 700; width += 10) {
+    const bar = (zoomed: boolean) => ["tab-t0", "tab-t1", "tab-new", "more-right"].map((id) => Boolean(find(tabs("flat", [], null, space(zoomed), { width }), id)));
+    expect(bar(true), String(width)).toEqual(bar(false));
+  }
+});
+
 test("with no space open flat offers nothing that has nothing to act on", () => {
   // The bar is only the window's own then, and Card keeps its New tab.
   const bar = tabs("flat", [], null, []);
@@ -321,10 +334,10 @@ test("totals count files from status and lines from numstat", () => {
 });
 
 test("the flat pane header leaves folder and branch to the breadcrumb", () => {
-  const head = (style: string) => {
+  const head = (style: string, zoomed = false) => {
     const Pane = load("sheet-pane/main.js", "Pane", {
-      ...elements, Button: { new: (id: string) => el("button").id(id) }, View: class {}, props: () => ({ pane: "p" }), theme: () => ({}), home: () => "/home/x",
-      panes: () => [{ pane: "p", terminal: "t", tab: "1", cwd: "/home/x/lumen", branch: "main", program: { name: "bash", shell: true } }],
+      ...elements, Button: { new: (id: string) => el("button").id(id) }, View: class {}, props: () => ({ pane: "p" }), theme: () => ({ accent: "#0000ff" }), home: () => "/home/x",
+      panes: () => [{ pane: "p", terminal: "t", tab: "1", cwd: "/home/x/lumen", branch: "main", zoomed, program: { name: "bash", shell: true } }],
       layoutOptions: () => ({ style }), watch: () => null, reader: () => () => ({ state: null }),
       agents: () => [], terminals: () => [], machines: () => [], shared: () => null,
     });
@@ -332,6 +345,9 @@ test("the flat pane header leaves folder and branch to the breadcrumb", () => {
   };
   expect(head("card")).toEqual(["bash", "~/lumen · main"]);
   expect(head("flat")).toEqual(["bash"]);
+  // Both say that panes are hidden, and the chip brings them back.
+  expect(head("flat", true)).toEqual(["bash", "Zoomed · 1 panes"]);
+  expect(head("card", true)).toContain("Zoomed · 1 panes");
 });
 
 test("a header's mark is the text's colour in flat, and only greyer when another pane has the focus", () => {
