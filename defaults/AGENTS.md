@@ -251,7 +251,7 @@ matters most, the machine, the branch and one count, spaces without an
 agent fold under Empty spaces, and only a machine that needs a hand gets a
 header, which stays in sight while the shelf is closed. The tab row is a breadcrumb (project, then the tab or tabs, then
 New) with Changes at the right; while its panel is open and files changed, that
-button reads "2 files +24 -6" (lines of new, untracked files not counted). In a narrow
+button reads "2 files +24 -6" (lines of new, untracked files not counted), and New gives up its word for that. In a narrow
 window whole tabs go behind a count, and the project keeps eight letters; where that leaves the
 shown tab no name, New goes, then the counts, then the project, never Changes. Git counts the changes only while that panel is open.
 Pane headers leave out folder and branch,

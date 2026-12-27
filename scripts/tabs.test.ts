@@ -259,6 +259,20 @@ test("closing and moving tabs keeps overflow counts and popup targets tied to ea
   expect(sheet.overlays.at(-1)).toEqual(["d", "c"]);
 });
 
+test("the tab at the strip's end goes on in an ellipsis, in what is left of it, and keeps its width for the count", () => {
+  const sheet = sheetTabs(["a", "b", "c"]);
+  const size = (root: Element, id: string, width: number) => (root.findById(`tab-slot-${id}`)!.calls.on_size_change[0] as any)({ width }, sheet.cx);
+  const root = sheet.render();
+  for (const [id, width] of [["a", 90], ["b", 196], ["c", 60]] as const) size(root, id, width);
+  const at = (width: number) => { Object.assign(sheet.viewport, { x: 0, width }); sheet.measureOnce(); size(sheet.render(), "a", 90); sheet.measureOnce(); return sheet.render(); };
+  const cut = at(200);
+  expect([cut.findById("tab-b")!.calls.max_w, cut.findById("tab-slot-b")!.calls.w]).toEqual([[110], [196]]);
+  expect(cut.findById("tab-a")!.calls.max_w).toBeUndefined();
+  // No letter fits: it is only counted.
+  expect(at(120).findById("tab-b")!.calls.opacity).toEqual([0]);
+  expect(at(400).findById("tab-b")!.calls.max_w).toBeUndefined();
+});
+
 test("an empty or collapsed strip leaves no retry timer and measures again when laid out", () => {
   const sheet = sheetTabs([]);
   const resize = (root: Element, width: number) => {

@@ -213,6 +213,12 @@ test("with no space open flat offers nothing that has nothing to act on", () => 
   expect(shelf({}, [])).toEqual([]);
   expect(shelf({ spaces: true }, [])).toEqual([]);
 });
+  // At the guide's own width (F18: 502 beside an open panel) New gives up its word for them.
+  const tight = tabs("flat", ["agents", "docs"], some, null, { open: true, width: 807 - 306 });
+  expect(texts(find(tight, "panel-changes"))).toEqual(["2 files", "+24", "-6"]);
+  expect([texts(find(tight, "tab-new")), texts(find(tight, "tab-t1"))]).toEqual([[], ["docs"]]);
+  // A tab or a letter never goes for them.
+  expect(texts(find(tabs("flat", ["agents", "docs"], some, null, { open: true, width: 400 }), "panel-changes"))).toEqual([]);
 
 test("Changes is a round button while its panel is closed, and how much changed while it is open", () => {
   const button = (open: boolean, changes: unknown) => find(tabs("flat", ["a"], changes, null, { open, width: 1000 }), "panel-changes");

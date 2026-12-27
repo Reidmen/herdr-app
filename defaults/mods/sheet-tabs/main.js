@@ -68,6 +68,10 @@ function savedPanels() {
   return {};
 }
 
+// A tab's padding, its icon and room for a few letters.
+const PART = 74;
+const filesOf = files => `${files} ${files === 1 ? "file" : "files"}`;
+
 export default class Tabs extends View {
   init(_props, cx) {
     // Opened as the popup listing tabs scrolled out of view.
@@ -149,12 +153,29 @@ export default class Tabs extends View {
   }
 
   // What changed, while its panel is open. A side with nothing isn't told.
+  // How wide the totals are: as drawn last, else by their letters.
+  pillWidth({ files, add, del }) {
+    if (this.pill?.said === `${files} ${add} ${del}`) return this.pill.width;
+    const counts = [add && `+${add}`, del && `-${del}`].filter(Boolean);
+    return 43 + wordWidth(filesOf(files)) * 0.93 + counts.reduce((sum, n) => sum + n.length * 7.8 + 8, 0);
+  }
+
+  crumbWidth(space) {
+    return this.crumb && this.crumb.name === space?.name ? this.crumb.width : ICON + Math.min(200, wordWidth(space?.name ?? ""));
+  }
+
   totalsPill(t, { files, add, del }, toggle) {
-    const label = `${files} ${files === 1 ? "file" : "files"}`;
+    const label = filesOf(files);
     const said = `Changes: ${label}, ${add} added, ${del} removed`;
     return h_flex().id("panel-changes").h(28).pl(9).pr(12).gap(6).flex_none().items_center().rounded(14).cursor_pointer()
       .tab_index(0).focus_ring(t.ring).active(s => s.opacity(0.7)).bg(t.control ?? t.raised).hover(s => s.bg(t.control_hover ?? t.raised))
       .text_size(12.5).text_color(t.foreground).role("button").accessibility_label(said).tooltip(said).on_click(toggle)
+      .on_size_change((size, cx) => {
+        const width = size.width / settings().zoom, drawn = `${files} ${add} ${del}`;
+        if (this.pill?.said === drawn && this.pill.width === width) return;
+        this.pill = { said: drawn, width };
+        cx.notify();
+      })
       .child(svg("mods/changes/changes.svg").size(16).flex_none())
       .child(div().font_semibold().child(label))
       .child(h_flex().gap(8).font_family(mono()).text_size(13).font_medium()
@@ -168,25 +189,31 @@ export default class Tabs extends View {
     this.measuring = cx.timer.after(30, cx => {
       this.measuring = null;
       // Size observers schedule a fresh measurement when the strip gets space.
-      const next = this.hidden(), key = e => `${e.left}|${e.right}`;
+      const next = this.hidden(), key = e => `${e.left}|${e.right}|${e.cut?.id}|${e.cut?.width}`;
       if (key(next) !== key(this.edges)) { this.edges = next; cx.notify(); }
     });
   }
 
-  // Tabs at least partly scrolled out of view on each side, nearest first.
+  // Tabs at least partly scrolled out of view on each side, nearest first. cut:
+  // the one the strip's end goes through, and how much of it is in view.
   hidden() {
-    const off = this.scroll.offset().x, view = this.scroll.viewport_size().width;
+    const zoom = settings().zoom ?? 1;
+    const off = this.scroll.offset().x / zoom, view = this.scroll.viewport_size().width / zoom;
     const left = [], right = [];
+    let cut = null;
     if (view <= 0) return { left, right };
     let x = 0;
     for (const { id } of this.shown) {
       const w = this.widths.get(id);
       if (w === undefined) return this.edges;
       if (x < off - 1) left.unshift(id);
-      else if (x + w > off + view + 1) right.push(id);
+      else if (x + w > off + view + 1) {
+        if (x < off + view) cut = { id, width: Math.floor(off + view - x) };
+        right.push(id);
+      }
       x += w;
     }
-    return { left, right };
+    return { left, right, cut };
   }
 
   savePanel(space, value) {
@@ -357,12 +384,14 @@ export default class Tabs extends View {
     const onBar = shownPanel(findNode(root, "panel"), findNode(root, "panel-body")) ? 0 : captions;
     const room = right => rowWidth - start - 14 - (sidebar?.hidden ? 38 : 0) - onBar - right - 8;
     const lay = right => fit({ room: room(right), active, word: 7 + wordWidth("New"),
-      project: this.crumb && this.crumb.name === space?.name ? this.crumb.width : ICON + Math.min(200, wordWidth(space?.name ?? "")),
+      project: this.crumbWidth(space),
       plain: PAD + Math.min(LONGEST, wordWidth(shown[active] ? label(shown[active], leadOf(shown[active])) : "")),
       tabs: shown.map(c => this.tabWidth(c, leadOf(c), shown.length === 1, stateOfTab(c.id, allPanes))) });
-    // The totals go before a tab or the project loses a letter.
-    const wide = isFlat ? lay(150) : null;
-    const roomy = Boolean(wide) && wide.said && wide.to - wide.from === shown.length - 1;
+    // The totals go before a tab or the project loses a letter; New's word goes before them.
+    const wide = isFlat && this.changes?.files ? lay(this.pillWidth(this.changes)) : null;
+    const roomy = Boolean(wide) && wide.add && wide.to - wide.from === shown.length - 1
+      && (active < 0 || wide.active >= this.tabWidth(shown[active], leadOf(shown[active]), shown.length === 1, stateOfTab(selected, allPanes)))
+      && wide.project >= this.crumbWidth(space);
     const plan = roomy ? wide : isFlat ? lay(32) : null;
     const item = (c, i) => {
       const lead = allPanes.find(p => p.tab === c.id && p.program?.agent) ?? allPanes.find(p => p.tab === c.id);
@@ -408,7 +437,11 @@ export default class Tabs extends View {
           .when(Boolean(c.zoomed), el => el.child(svg("mods/pane/zoom.svg").size(16).flex_none().text_color(t.accent)))
           .when(!only && Boolean(state), el => el.child(this.tabMark(t, c.id, state)));
       }
+      // The tab at the strip's end says in what is left of it that it goes on; one
+      // with no room for a letter is only counted.
+      const part = !c.active && this.edges.cut?.id === c.id ? this.edges.cut.width : null;
       const tab = handles(h_flex().id(`tab-${c.id}`).h(TAB_HEIGHT).px(squeeze ? 4 : 13).gap(squeeze ? 4 : 7).rounded_t(9).items_center().flex_none().text_size(12.5)
+        .when(part !== null, el => el.max_w(part).when(part < PART, tab => tab.opacity(0)))
         .when(c.active, el => el.bg(sheetColor ?? t.background).font_medium()
           .when(Number.isFinite(tabWidth), tab => tab.max_w(Math.max(0, tabWidth - (compact ? 0 : 18))).tooltip(name)))
         .when(!programSheet, el => el.hover(s => s.bg(t.hover)))
@@ -423,6 +456,7 @@ export default class Tabs extends View {
           .accessibility_label("Close tab").tooltip("Close tab")
           .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run("tab.close", { id: c.id }); }).child(svg("mods/workspace-chrome/x.svg").size(16))));
       return slot(h_flex().id(`tab-slot-${c.id}`).relative().h(TAB_HEIGHT).items_start().flex_none()
+        .when(part !== null, el => el.w(this.widths.get(c.id)))
         .when(c.active && !compact, el => el.px(9)))
         .child(tab)
         .when(c.active && !compact, el => el.child(foot("left").left(0)))
@@ -541,7 +575,7 @@ export default class Tabs extends View {
           .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } this.measure(cx); })
           .children(shown.map(item)))
         .when(hiddenLeft.length > 0, el => el.child(fade("left")))
-        .when(hiddenRight.length > 0, el => el.child(fade("right"))))
+        .when(hiddenRight.length > 0 && !this.edges.cut, el => el.child(fade("right"))))
       .when(hiddenRight.length > 0, el => el.child(more("right", hiddenRight)))
       .child(div().h(TAB_HEIGHT).self_end().flex_none().flex().items_center()
         .child(caption("tab-new", svg("mods/workspace-chrome/plus.svg").size(16), "New tab", () => run("mod.open", { name: "new-menu" }))))
