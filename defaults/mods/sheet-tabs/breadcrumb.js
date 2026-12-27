@@ -11,7 +11,8 @@ export const wordWidth = (text) => [...text].reduce((sum, c) => sum + (NARROW.te
 
 export const ICON = 23; // an icon and its gap
 export const PAD = 17; // what lies between two tabs, half on each side
-export const LONGEST = 170; // a tab's words; the project's may be 200
+export const LONGEST = 170; // a tab's words
+export const PROJECT = 200; // the project's
 export const COUNT = 44; // "‹ 12" with its margin
 const SLASH = 22, NEW = 17 + ICON;
 export const LEAST = ICON + 8 * 8;
@@ -45,5 +46,7 @@ export function fit({ room, project, tabs, active, word, plain = tabs[Math.max(0
   const spend = (width) => width <= left && ((left -= width), true);
   const crumb = spend(SLASH + Math.min(project, LEAST)) ? Math.min(project, LEAST) : 0;
   const counted = spend(counts(at, at)), add = crumb > 0 && counted && spend(NEW);
-  return { said: false, add, counts: counted, bare: true, project: crumb, from: at, to: at, active: least + left };
+  // What is left is the tab's for its whole name, then the project's.
+  const more = crumb > 0 ? Math.min(project - crumb, Math.max(0, left - Math.max(0, plain - least))) : 0;
+  return { said: false, add, counts: counted, bare: true, project: crumb + more, from: at, to: at, active: least + left - more };
 }

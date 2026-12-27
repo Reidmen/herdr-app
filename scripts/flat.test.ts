@@ -169,7 +169,8 @@ test("only that a machine's agents stop with the connection is said under the sh
   expect(shelf({}, remote, "unreachable", { keeps_running_after_logout: false }).length).toBe(1);
 });
 
-function tabs(style: string, names: string[], changes: unknown = null, spaceList: any[] | null = null, { open = false, width = 0 } = {}) {
+const tabsView = (project: string, names: string[]) => tabs("flat", names, null, [{ id: "s1", name: project, active: true, tabs: names.map((name, i) => ({ id: `t${i}`, name, named: true, active: i === 0 })) }], { view: true });
+function tabs(style: string, names: string[], changes: unknown = null, spaceList: any[] | null = null, { open = false, width = 0, view: only = false } = {}) {
   const Tabs = load("sheet-tabs/main.js", "Tabs", {
     ...elements, View: class {}, Keeper: class { count() {} }, ScrollHandle: { new: () => ({ scroll_to_item() {}, offset: () => ({ x: 0 }), viewport_size: () => ({ width: 0 }) }) },
     PathBuilder: { fill: () => el("path") }, Background: { linear_gradient: () => null }, Button: { new: (id: string) => el("button").id(id) },
@@ -182,6 +183,7 @@ function tabs(style: string, names: string[], changes: unknown = null, spaceList
   view.init({}, { timer: { every() {} } });
   view.changes = changes;
   if (width) view.rowWidth = width;
+  if (only) return view;
   return view.render({ timer: { after: () => ({ cancel() {} }) } });
 }
 
@@ -261,6 +263,40 @@ test("a narrow bar gives up New's word, then whole tabs, then the tab on screen'
   expect(find(tabs("flat", ["agents", "docs"], null, null, { width: 848 }), "more-right")).toBeUndefined();
 });
 
+test("a name is cut only where the bar has no room for it, whatever its letters were taken for", () => {
+  // What a word of 14 px really takes is up to 30% more or less than by its letters.
+  const { wordWidth, ICON, PAD } = load("sheet-tabs/breadcrumb.js", "{ wordWidth, ICON, PAD }", {});
+  for (const wider of [0.7, 1, 1.3]) for (const project of ["wt-ab", "prompts", "x", "a project whose name is very long"]) for (const names of [["agents", "docs"], ["log"], ["a tab that says a lot of itself", "b", "release notes"]]) {
+    const view = tabsView(project, names);
+    const real = (text: string, most: number) => Math.min(most, wordWidth(text) * wider);
+    for (let width = 1311; width >= 180; width -= 47) {
+      view.rowWidth = width;
+      // Drawn, told how wide each part came out, and drawn again, until nothing moves.
+      let bar: any, again = true;
+      for (let frame = 0; frame < 6 && again; frame++) {
+        again = false;
+        bar = view.render({ timer: { after: () => ({ cancel() {} }) } });
+        const drawn = (id: string, own: number) => {
+          const part = find(bar, id);
+          if (part) call(part, "on_size_change")[0]({ width: Math.min(own, call(part, "max_w")?.[0] ?? Infinity) }, { notify: () => (again = true) });
+        };
+        drawn("sheet-crumb", ICON + real(project, 200));
+        names.forEach((name, i) => drawn(`tab-t${i}`, PAD + (names.length > 1 ? ICON : 0) + real(name, 170)));
+      }
+      const said = `${project} ${names} ${width} ${wider}`;
+      expect(again, `${said}: it never settles`).toBe(false);
+      const crumb = find(bar, "sheet-crumb"), own = ICON + real(project, 200);
+      const whole = Boolean(crumb) && (call(crumb, "max_w")?.[0] ?? Infinity) >= own;
+      // 18 before it; a slash, New alone and Changes after it; 14 and 8 at the end.
+      const all = own + 22 + 40 + names.reduce((sum, name) => sum + PAD + (names.length > 1 ? ICON : 0) + real(name, 170), 0);
+      if (all <= width - 18 - 14 - 32 - 8) {
+        expect(whole, said).toBe(true);
+        names.forEach((_name, i) => expect(call(find(bar, `tab-t${i}`), "max_w"), said).toBeUndefined());
+      }
+    }
+  }
+});
+
 test("in the narrowest bar the tab on screen keeps its name: New goes, then the counts, then the project", () => {
   const { fit, NAMED } = load("sheet-tabs/breadcrumb.js", "{ fit, NAMED }", {});
   const bar = { project: 87, tabs: [140, 160, 150, 90], active: 1, word: 35, plain: 137 };
@@ -272,6 +308,12 @@ test("in the narrowest bar the tab on screen keeps its name: New goes, then the 
     expect(drawn(plan), String(room)).toBeLessThanOrEqual(room);
     const parts = [plan.add && "new", plan.counts && "counts", plan.project && "project"].filter(Boolean).join();
     if (kept.at(-1) !== parts) kept.push(parts);
+  }
+  // No part is cut while another has room it doesn't need.
+  for (let room = 104; room < 400; room++) for (const plain of [66, 137, 187]) for (const project of [50, 90, 200]) {
+    const plan = fit({ ...bar, project, plain, room });
+    if (plan.bare && plan.project) expect(plan.project === project || plan.active <= plain, `${room} ${plain} ${project}`).toBe(true);
+    if (plan.bare) expect(drawn(plan), String(room)).toBeLessThanOrEqual(room);
   }
   expect(kept[0]).toBe("new,counts,project");
   expect(kept.at(-1)).toBe("");

@@ -3,7 +3,7 @@ import { Button, h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, focused, agents, terminals, machines, checking, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, layoutOptions, settings } from "herdr";
 import { STATES, away, reader, stateMark, tabState } from "./reason.js";
 import { circle } from "./button.js";
-import { ICON, LONGEST, PAD, fit, wordWidth } from "./breadcrumb.js";
+import { ICON, LONGEST, PAD, PROJECT, fit, wordWidth } from "./breadcrumb.js";
 import { FIT, MenuKeys, keyOf, menuPanel, mono, under } from "./menu-panel.js";
 import { panelHead, panelWidth } from "./panel-head.js";
 import { Keeper } from "./keeper.js";
@@ -145,7 +145,9 @@ export default class Tabs extends View {
       .child(stateMark(t, state, { word: null, ink }));
   }
 
-  // How wide a tab of Flat's bar is: as it was drawn, or about that before.
+  // How wide a tab of Flat's bar is: as it was drawn, or about that before. What
+  // has the room it asked for is drawn as wide as it is, never held to a guess, so
+  // it tells its own width; so does one held to more than it needs.
   tabWidth(tab, lead, only, state) {
     const name = label(tab, lead);
     if (this.said.get(tab.id) === name && this.widths.has(tab.id)) return this.widths.get(tab.id);
@@ -161,7 +163,7 @@ export default class Tabs extends View {
   }
 
   crumbWidth(space) {
-    return this.crumb && this.crumb.name === space?.name ? this.crumb.width : ICON + Math.min(200, wordWidth(space?.name ?? ""));
+    return this.crumb && this.crumb.name === space?.name ? this.crumb.width : ICON + Math.min(PROJECT, wordWidth(space?.name ?? ""));
   }
 
   totalsPill(t, { files, add, del }, toggle) {
@@ -393,6 +395,7 @@ export default class Tabs extends View {
       && (active < 0 || wide.active >= this.tabWidth(shown[active], leadOf(shown[active]), shown.length === 1, stateOfTab(selected, allPanes)))
       && wide.project >= this.crumbWidth(space);
     const plan = roomy ? wide : isFlat ? lay(32) : null;
+    const held = isFlat && plan.project < this.crumbWidth(space);
     const item = (c, i) => {
       const lead = allPanes.find(p => p.tab === c.id && p.program?.agent) ?? allPanes.find(p => p.tab === c.id);
       const program = lead?.program;
@@ -422,12 +425,12 @@ export default class Tabs extends View {
         const only = shown.length === 1 || plan.bare;
         const cut = plan.bare ? plan.active : c.active && plan.active < this.tabWidth(c, lead, only, state) ? plan.active : null;
         return handles(h_flex().id(`tab-${c.id}`).h(32).px(PAD / 2).gap(7).items_center().text_size(14)
-          .when(cut === null, el => el.flex_none()).when(cut !== null, el => (plan.bare ? el.max_w(cut) : el.w(cut)).min_w(0).flex_none())
+          .when(cut === null, el => el.flex_none()).when(cut !== null, el => el.max_w(cut).min_w(0).flex_none())
           .cursor_pointer().when(c.active, el => el.font_medium()).text_color(c.active ? t.foreground : t.dim).tooltip(plan.project ? name : `${space.name} / ${name}`))
           // Its own width, so the bar knows what fits; never the width it was cut to.
           .on_size_change((size, cx) => {
             const width = size.width / settings().zoom;
-            if (cut !== null || this.widths.get(c.id) === width) return;
+            if (plan.bare || (cut !== null && width > cut - 1) || this.widths.get(c.id) === width) return;
             this.widths.set(c.id, width);
             this.said.set(c.id, name);
             cx.notify();
@@ -518,16 +521,16 @@ export default class Tabs extends View {
         .on_mouse_up("left", () => { this.pressed = null; })
         .on_scroll_wheel(e => this.wheel(e))
         .when(Boolean(sidebar?.hidden), el => el.child(round("restore-sidebar", "sidebar", "Show sidebar", toggleSidebar).mr(6)))
-        .when(plan.project > 0 && Boolean(space), el => el.child(h_flex().id("sheet-crumb").flex_none().max_w(Math.ceil(plan.project)).gap(7).items_center()
+        .when(plan.project > 0 && Boolean(space), el => el.child(h_flex().id("sheet-crumb").flex_none().when(held, el => el.max_w(plan.project)).gap(7).items_center()
           .text_size(14).text_color(t.dim).tooltip(space.name)
           .on_size_change((size, cx) => {
             const width = size.width / settings().zoom;
-            if (width >= Math.ceil(plan.project) || (this.crumb?.name === space.name && this.crumb.width === width)) return;
+            if ((held && width > plan.project - 1) || (this.crumb?.name === space.name && this.crumb.width === width)) return;
             this.crumb = { name: space.name, width };
             cx.notify();
           })
           .child(svg("mods/workspace-chrome/folder.svg").size(16).flex_none().text_color(t.dim))
-          .child(div().min_w(0).truncate().child(space.name)))
+          .child(div().min_w(0).max_w(PROJECT).truncate().child(space.name)))
           .child(div().flex_none().pl(9).text_size(14).text_color(t.dim).opacity(0.7).child("/")))
         .when(plan.counts && plan.from > 0, el => el.child(more("left", shown.slice(0, plan.from).map(tab => tab.id).reverse()).self_center().ml(6)))
         .child(h_flex().id("tab-strip").flex_initial().min_w(0).h_full().items_center().overflow_hidden()
