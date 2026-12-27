@@ -3,7 +3,7 @@
 // written to: only Commit changes the repository.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, shared, setShared, window, props, machines, notify } from "herdr";
+import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, shared, setShared, window, props, machines, notify, run } from "herdr";
 import { alpha, pill } from "./button.js";
 import { field, nothing } from "./controls.js";
 import { inBar, panelHead, tellWidth } from "./panel-head.js";
@@ -346,9 +346,10 @@ export default class Changes extends View {
     cx.notify();
   }
 
-  // The arrows walk the files, Enter or Space folds one.
+  // The arrows walk the files, Enter or Space folds one. Esc goes back to the pane
+  // the person was in, also from the message.
   key(e, cx) {
-    if (e.key === "escape" && this.typing) { this.typing = false; this.handle.focus(); }
+    if (e.key === "escape") run("pane.focus", {});
     else if (this.typing || !this.files.length) return;
     else if (e.key === "down" || e.key === "up") {
       const from = this.files.findIndex((f) => f.path === this.at), last = this.files.length - 1;
@@ -437,6 +438,8 @@ export default class Changes extends View {
       .when(!bare, el => el.rounded(10).border_1().border_color(t.border))
       .when(bare, el => el.on_size_change(tellWidth))
       .track_focus(this.handle).tab_index(0)
+      // A click folds a file and leaves the keyboard with the terminal; the message takes it itself.
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_mouse_down("right", (_e, cx) => cx.stop_propagation())
       .on_key_down((e, cx) => this.key(e, cx))
       .when(!bare || !inBar(), el => el.child(panelHead(t, "changes")))
       .child(div().id("changes-area").flex_1().min_h(0).relative()
@@ -452,7 +455,7 @@ export default class Changes extends View {
             (i) => (this.rows[i]?.kind === "file" ? `file:${this.rows[i].file.path}` : `line:${i}`),
             (range) => this.rows.slice(range.start, range.end).map((row) => (row.kind === "file" ? this.fileRow(row, t, size) : this.diffRow(row, t, size, line))))
             .size_full().when(Boolean(this.list), (list) => list.track_scroll(this.list))
-            .on_item_click((name, cx) => { if (name.startsWith("file:")) { this.handle.focus(); this.fold(name.slice(5), cx); } }))
+            .on_item_click((name, cx) => { if (name.startsWith("file:")) this.fold(name.slice(5), cx); }))
           .child(Scrollbar.vertical("changes-list").mode("hover").absolute().inset_0()))
         .when(!this.files.length, el => el.child(why === null && !away ? div().p(24).text_center().text_size(14).text_color(t.muted).child("Loading changes…")
           : nothing(t, "changes-none", none))))

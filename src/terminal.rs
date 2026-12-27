@@ -235,6 +235,8 @@ pub struct TerminalView {
     uploads: Vec<Upload>,
     /// How to answer the agent here, or that its machine is away.
     pub line: Option<pane_strip::Line>,
+    /// Something was typed while its machine is away: the line says it wasn't sent.
+    pub unsent: bool,
     /// What a mod left over the bottom of this pane.
     pub note: Option<pane_note::Note>,
     grid: Rc<RefCell<Grid>>,
@@ -441,6 +443,7 @@ impl TerminalView {
             right_click_to_program: false,
             uploads: Vec::new(),
             line: None,
+            unsent: false,
             note: None,
             grid: Rc::new(RefCell::new(Grid {
                 padding: None,
@@ -1070,7 +1073,7 @@ impl TerminalView {
 
     /// What lies under the terminal's last output (`under_height` tall).
     fn under(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let line = self.line.as_ref().map(pane_strip::render);
+        let line = self.line.as_ref().map(|line| pane_strip::render(line, self.unsent));
         let card = self.upload().map(|u| u.render(cx.listener(|this, _, _, cx| this.retry_attach(cx)), cx.listener(|this, _, _, cx| this.forget_failed_uploads(cx))));
         let parts: Vec<_> = [line, card].into_iter().flatten().collect();
         if parts.is_empty() {
@@ -1132,6 +1135,7 @@ impl TerminalView {
         if let Some(paths) = copied_files(&item) {
             self.dropped(paths, cx);
         } else if let Some(text) = item.text() {
+            if self.holds_input(cx) { return; }
             let bytes = self.grid.borrow().vt.paste_bytes(&text);
             self.send(&bytes);
         } else if item.entries().iter().any(|e| matches!(e, ClipboardEntry::Image(_))) {
@@ -1146,7 +1150,7 @@ impl TerminalView {
         }
         let text = if cfg!(windows) { cx.read_from_clipboard().and_then(|c| c.text()) } else { None };
         let bytes = paste_image_fallback(&mut self.grid.borrow_mut().vt, text.as_deref());
-        if let Some(bytes) = bytes {
+        if let Some(bytes) = bytes && !self.holds_input(cx) {
             self.send(&bytes);
         }
     }
@@ -1381,6 +1385,17 @@ impl TerminalView {
         }
     }
 
+    /// Whether what is typed can't reach the program now: its machine is away.
+    /// The first key says so under the pane; none is kept to be sent later.
+    fn holds_input(&mut self, cx: &mut Context<Self>) -> bool {
+        let away = matches!(self.line, Some(pane_strip::Line::Away { .. }));
+        if away && !self.unsent {
+            self.unsent = true;
+            cx.notify();
+        }
+        away
+    }
+
     fn send_key_event(&mut self, ev: &KeyDownEvent, force_alt: bool, cx: &mut Context<Self>) -> bool {
         let k = &ev.keystroke;
         // Typing clears a selection, as in Herdr.
@@ -1389,7 +1404,7 @@ impl TerminalView {
         }
         let bytes = key_bytes_with_alt_override(&mut self.grid.borrow_mut().vt, ev, force_alt);
         if let Some(bytes) = bytes {
-            self.send(&bytes);
+            if !self.holds_input(cx) { self.send(&bytes); }
             return true;
         }
         false
@@ -3434,7 +3449,7 @@ impl EntityInputHandler for TerminalView {
         // be a way around that (see `key_down`); with the terminal focused,
         // input methods type into the program as usual.
         if !self.find_field_focused(window, cx) {
-            self.send(text.as_bytes());
+            if !self.holds_input(cx) { self.send(text.as_bytes()); }
         }
         cx.notify();
     }
@@ -3625,7 +3640,7 @@ impl Render for TerminalView {
                     #[cfg(target_os = "linux")]
                     if let Some(text) = _cx.read_from_primary().and_then(|item| item.text()).filter(|text| !text.is_empty()) {
                         let bytes = this.grid.borrow().vt.paste_bytes(&text);
-                        this.send(&bytes);
+                        if !this.holds_input(_cx) { this.send(&bytes); }
                     }
                     #[cfg(target_os = "windows")]
                     this.paste(_cx);

@@ -131,9 +131,18 @@ fn lead(line: &Line, flat: bool) -> Option<Lead> {
 
 /// The line's words after its lead, the whole sentence first and then what is
 /// left of it in a narrower pane. No sentence is ever cut in the middle.
-fn wordings(line: &Line, flat: bool, now_ms: u64) -> Vec<Vec<Part>> {
+fn wordings(line: &Line, flat: bool, unsent: bool, now_ms: u64) -> Vec<Vec<Part>> {
     let text = |t: &str| Part::Text(t.to_owned());
     match line {
+        // What was just typed matters more than since when.
+        Line::Away { machine, state, .. } if unsent => {
+            let why = match state {
+                AwayState::Offline => "is offline",
+                AwayState::Reconnecting => "is reconnecting",
+                AwayState::KeyRefused => "needs a login",
+            };
+            vec![vec![Part::Text(format!("{machine} {why}, keys are not sent"))], vec![text("Keys are not sent")]]
+        }
         Line::Asking(Kind::Permission) => {
             let keys = || vec![Part::Key("1"), Part::Key("Enter"), text("or"), Part::Key("Esc")];
             let whole = [vec![text("Type")], keys(), vec![text("here to answer.")]].concat();
@@ -200,7 +209,8 @@ pub fn glyph(path: impl Into<gpui::SharedString>, tint: &str) -> Svg {
     svg().path(path).flex_none().size(z(measures().glyph)).text_color(ink(tint))
 }
 
-pub fn render(line: &Line) -> AnyElement {
+/// unsent: something was typed that the line has to say wasn't sent.
+pub fn render(line: &Line, unsent: bool) -> AnyElement {
     let m = measures();
     let flat = ui::flat();
     let lead = || {
@@ -229,7 +239,7 @@ pub fn render(line: &Line) -> AnyElement {
                 .child(key),
         })).into_any_element()
     };
-    let rows = wordings(line, flat, crate::model::now_ms()).into_iter().enumerate()
+    let rows = wordings(line, flat, unsent, crate::model::now_ms()).into_iter().enumerate()
         .map(|(i, parts)| div().debug_selector(move || format!("pane-line-{i}")).child(row(parts)).into_any_element()).collect();
     bar().debug_selector(|| "pane-line".to_owned()).child(Fitting { rows, shown: 0 }).into_any_element()
 }
@@ -319,7 +329,7 @@ mod tests {
     /// What the line says in a pane with room for all of it, and in ever narrower ones.
     fn said(line: &Line, flat: bool, now: u64) -> Vec<String> {
         let word = lead(line, flat).and_then(|lead| lead.word);
-        wordings(line, flat, now).into_iter().map(|parts| {
+        wordings(line, flat, false, now).into_iter().map(|parts| {
             let parts = parts.iter().map(|p| match p {
                 Part::Text(t) => t.clone(),
                 Part::Key(k) => format!("[{k}]"),
@@ -342,6 +352,20 @@ mod tests {
         for line in [Kind::Permission, Kind::Question, Kind::SignIn, Kind::NeedsYou].into_iter().flat_map(said) {
             assert!(!line.contains("Yes") && !line.contains("No ,") && !line.contains("Allow"), "{line}");
         }
+    }
+
+    #[test]
+    fn a_pane_that_is_away_says_that_what_is_typed_goes_nowhere() {
+        for (state, why) in [(AwayState::Offline, "is offline"), (AwayState::Reconnecting, "is reconnecting"), (AwayState::KeyRefused, "needs a login")] {
+            let line = Line::Away { machine: "laptop".into(), state, since_ms: 0 };
+            for flat in [true, false] {
+                let words = |unsent| wordings(&line, flat, unsent, 0);
+                assert_eq!(words(true), [vec![Part::Text(format!("laptop {why}, keys are not sent"))], vec![Part::Text("Keys are not sent".into())]]);
+                assert_ne!(words(false), words(true));
+            }
+        }
+        // An answer goes where it is typed.
+        assert_eq!(wordings(&Line::Asking(Kind::Permission), true, true, 0), wordings(&Line::Asking(Kind::Permission), true, false, 0));
     }
 
     /// Every icon a line leads with is one the app ships.
@@ -382,7 +406,7 @@ mod tests {
         struct Pane(f32, Line);
         impl Render for Pane {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div().w(px(self.0)).child(render(&self.1))
+                div().w(px(self.0)).child(render(&self.1, false))
             }
         }
         cx.update(gpui_base::init);

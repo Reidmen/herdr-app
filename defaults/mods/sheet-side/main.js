@@ -5,6 +5,7 @@ import { AgentList, callers, flat, groupedBySpace } from "./agents.js";
 import { SidebarMenu, icon } from "./menus.js";
 import { circle } from "./button.js";
 import { machineName } from "./here.js";
+import { back } from "./list-keys.js";
 import { FIT, under } from "./menu-panel.js";
 import { shortcut } from "./shortcut.js";
 import { SpaceList } from "./spaces.js";
@@ -60,11 +61,13 @@ export default class SheetSide extends View {
     else this.handle.focus();
   }
 
-  // The keys of a part with buttons: the arrows leave it for the list beside it.
+  // The keys of a part with buttons: the arrows leave it for the list beside it,
+  // Esc for the pane the person was in.
   leave(e, cx) {
-    const to = { down: "down", up: "up", right: "right", escape: "right" }[e.key];
+    const to = { down: "down", up: "up", right: "right", escape: "back" }[e.key];
     if (!to || e.modifiers?.alt || e.modifiers?.control || e.modifiers?.platform) return;
-    run("pane.go", { direction: to });
+    if (to === "back") back();
+    else run("pane.go", { direction: to });
     cx.stop_propagation();
   }
 
@@ -160,7 +163,7 @@ export default class SheetSide extends View {
       .relative().when(Boolean(app.ready || (app.available && !(mode === "auto" && app.downloading))), el => el.child(div().absolute().top(3).right(3).size(5).rounded_full().bg(t.accent)));
     if (narrow) return h_flex().size_full().items_center().justify_center()
       // Every machine is drawn as a computer, so on the rail another one is its name.
-      .on_key_down((e, cx) => this.leave(e, cx)).child(h_flex().id("sheet-machines").track_focus(this.handle).tab_index(0).focus_ring(t.ring, -2).w(22).h(26).flex_none().items_center().justify_center().rounded(7)
+      .on_key_down((e, cx) => this.leave(e, cx)).child(h_flex().id("sheet-machines").track_focus(this.handle).tab_index(0).focus_ring(t.ring, -2).on_mouse_down("left", (_e, cx) => cx.stop_propagation()).w(22).h(26).flex_none().items_center().justify_center().rounded(7)
         .text_size(10).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer()
         .accessibility_label(label).tooltip(label).on_click(openMachines)
         .child(machine ? div().min_w(0).truncate().child(machine) : icon("monitor", 16)))
@@ -168,7 +171,7 @@ export default class SheetSide extends View {
 
     // A hairline like the one over Agents: a long list ends here instead of running into the footer.
     return h_flex().size_full().px(8).items_center().justify_between().border_t(1).border_color(t.border).on_key_down((e, cx) => this.leave(e, cx))
-      .child(h_flex().id("sheet-machines").track_focus(this.handle).tab_index(0).focus_ring(t.ring, -2).h(28).min_w(0).px(8).gap(9).items_center().rounded(7)
+      .child(h_flex().id("sheet-machines").track_focus(this.handle).tab_index(0).focus_ring(t.ring, -2).on_mouse_down("left", (_e, cx) => cx.stop_propagation()).h(28).min_w(0).px(8).gap(9).items_center().rounded(7)
         .text_size(12.5).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().on_click(openMachines)
         .child(icon("monitor", 16))
         .child(div().min_w(0).truncate().child(label)).child(icon("chevron-down", 16)))

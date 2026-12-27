@@ -258,7 +258,8 @@ and call an agent what its row does (`name.js`): the pane's name, else what
 its title says, else the tab's name, else the program. An unnamed tab, the
 alert and the close question use the pane's name too. The lists take the keyboard: `pane.go` left from the leftmost pane goes there, the
 arrows, Home and End move, Enter opens, right and left open and close a shelf,
-Shift F10 opens the row's menu, and Esc or right goes back. Every menu, and New
+Shift F10 opens the row's menu, and Esc goes back to the pane you were in (`pane.focus` with
+no pane). A click on a shelf, a helper or a row never takes the keyboard from the terminal. Every menu, and New
 (a centered sheet), moves with the arrows, Home, End and Enter too. Pane gaps sets the space between split panes
 (off, 4, 8 or 12), and Sidebar button chooses whether the button folds
 the sidebar to a rail or hides it. Space marks shows each space as a
@@ -885,7 +886,8 @@ The main ones:
   such tabs go last in their space, in the order made. `focus` is a boolean.
 - Panes: `pane.split {direction: "right" | "down", pane?, argv? | mod?, props?}` (a new
   terminal, or a mod pane), `pane.close {pane?, confirmed?}`,
-  `pane.zoom {pane?}`, `pane.focus {pane | terminal}`, `pane.go {direction}`,
+  `pane.zoom {pane?}`, `pane.focus {pane | terminal}` (neither: the keyboard back to
+  the pane the person was in), `pane.go {direction}`,
   `pane.swap {pane?, direction | target}`, `pane.rename {pane?, name}` ("": unnamed
   again; `panes()[i].name`, kept with its tab), `pane.resize {direction, pane?, px?}` (moves
   the nearest border along that axis by px, default 40, as a drag would; a keyboard
@@ -940,7 +942,8 @@ The main ones:
   `terminal.kill {terminal, confirmed?}` (ends the sub-agent tree, stopping at children with a
   pane or `herdr.space` label; core still applies parent-lifetime rules; a person is asked as for a close),
   `terminal.keep {terminal, place?}`, `terminal.park {terminal}`,
-  `terminal.peek {terminal}` (its last lines in a card at the lower right),
+  `terminal.peek {terminal}` (its last lines in a card at the lower right; clicked into, it
+  takes what is typed, and Esc closes it without reaching the program),
   `terminal.show {terminal?, pane?}`, `terminal.search` (screen and scrollback;
   find bar state stays with that terminal), `terminal.select_all {terminal?}` (selects the whole
   screen and scrollback for copying; only the alternate screen in vim and similar apps;
@@ -1606,7 +1609,9 @@ All of it is in `herdr.d.ts`. In short:
 - Act: `run(command, args)`.
 - Overlays: `openOverlay({ mod, props, kind: "dialog" | "popup" | "window" | "page", width, height, at, frame })`
   returns an id; the mod gets `props().overlay` and closes itself with
-  `closeOverlay(id)`; Esc closes the top dialog or popup. `frame: "none"`
+  `closeOverlay(id)`; Esc closes the top dialog or popup, and the keyboard goes back to
+  what had it (a field, another window, else the pane). An Esc or Enter that something over a
+  terminal took doesn't reach the terminal when it is pressed again within half a second, or held. `frame: "none"`
   drops Herdr's border, corners and shadow so the mod draws its own.
   `paneNote(terminal, { text, icon, action: { icon, label } })` leaves a small
   note over the bottom of a terminal's pane and resolves `"pressed"` or

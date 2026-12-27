@@ -649,3 +649,17 @@ test("the arrows walk the listed hosts from the field, each brought into view, a
   press("down"); press("up");
   expect(s.view.at).toBeNull();
 });
+
+test("Escape after a refusal goes back to the host too, and only then out of the page", async () => {
+  const s = slow();
+  await s.settle();
+  s.view.add("vps", s.cx);
+  await s.settle();
+  s.answers[0]({ code: 1, stderr: JSON.stringify({ error: { kind: "unreachable", message: "no route" } }) });
+  await s.settle();
+  expect([s.view.step, s.view.state.vps]).toEqual(["checks", "failed"]);
+  s.view.key({ key: "escape" }, s.cx);
+  expect([s.view.step, s.view.typed, s.closed]).toEqual(["host", "vps", []]);
+  s.view.key({ key: "escape" }, s.cx);
+  expect(s.closed).toHaveLength(1);
+});

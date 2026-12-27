@@ -261,6 +261,8 @@ export default class Files extends View {
       const path = prefix ? `${prefix}/${entry.name}` : entry.name, open = this.folders.has(path), mark = this.marks[under(this.root, path)];
       out.push(h_flex().id(`file-${path}`).h(32).flex_none().pl(8 + depth * 18).pr(8).gap(7).items_center().rounded(9).cursor_pointer().hover(s => s.bg(t.raised))
         .role("tree_item").accessibility_label(entry.name).tab_index(0).focus_ring(t.ring, -3)
+        // A click opens it and leaves the keyboard with the terminal.
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click((_e, cx) => entry.dir ? this.toggle(path, cx) : this.show(path, cx))
         .child(entry.dir ? svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(16).flex_none().text_color(t.dim) : div().w(16).flex_none())
         .child(svg(`mods/workspace-chrome/${entry.dir ? "folder" : "file-text"}.svg`).size(16).flex_none().text_color(t.muted))

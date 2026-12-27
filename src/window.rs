@@ -39,6 +39,23 @@ const HEADER_HEIGHT: f32 = 30.0;
 const HANDLE: f32 = 6.0;
 /// The card that shows a helper without a pane: its width, height and header.
 const PEEK: (f32, f32, f32) = (380.0, 111.0, 36.0);
+const PEEK_SCREEN: &str = "ovterminal-peek/screen";
+/// How long after a key that closed or chose something the same key keeps out of a
+/// terminal, and how soon a held one comes again.
+const ANSWERED: Duration = Duration::from_millis(500);
+const REPEATS: Duration = Duration::from_millis(120);
+/// The longest wait of a system before a held key comes again; without one the key
+/// was let go where nobody heard it.
+const HELD: Duration = Duration::from_secs(2);
+
+/// See `answered_twice`.
+struct Answered {
+    key: String,
+    /// Until when the same key doesn't reach a terminal.
+    until: Instant,
+    /// Not let go yet, and when it came last.
+    held: Option<Instant>,
+}
 
 // The three native buttons plus their trailing breathing room (also used by the tabs mod).
 const TRAFFIC_LIGHT_WIDTH: f32 = 64.0;
@@ -452,6 +469,9 @@ struct Overlay {
     /// A notice of something that failed: it leaves only once somebody saw it.
     failed: bool,
     focus: FocusHandle,
+    /// What had the keyboard when it opened, when that was no pane: a field that is
+    /// being written in, another window. It gets it back.
+    back: Option<FocusHandle>,
     /// Blocks instead of one mod (terminals too), ids prefixed with the overlay's.
     layout: Option<Node>,
     /// `at: "top"`: centered, this far below the window's top.
@@ -703,6 +723,10 @@ pub struct AppWindow {
     _tasks: Vec<Task<()>>,
     /// Gives the keyboard back when what had it leaves the screen (`restore_focus`).
     _focus_lost: Option<Subscription>,
+    /// Sees Escape and Enter before anything else does (`answered_twice`).
+    _answers: Option<Subscription>,
+    /// The Escape or Enter that something over a terminal took last.
+    answered: Option<Answered>,
     /// Remembers where the window is (`place.rs`); the write waiting to settle.
     _place: Option<Subscription>,
     place_write: Option<Task<()>>,
@@ -831,11 +855,18 @@ impl AppWindow {
             focus: cx.focus_handle(),
             _tasks: Vec::new(),
             _focus_lost: None,
+            _answers: None,
+            answered: None,
             _place: None,
             place_write: None,
             _visibility: None,
         };
         w._focus_lost = Some(cx.on_focus_lost(window, |this, window, cx| this.restore_focus(window, cx)));
+        let (this, here) = (cx.weak_entity(), window.window_handle());
+        w._answers = Some(cx.intercept_keystrokes(move |ev, window, cx| {
+            if window.window_handle() != here { return; }
+            if this.update(cx, |this, cx| this.answered_twice(&ev.keystroke, window, cx)).unwrap_or(false) { cx.stop_propagation(); }
+        }));
         w._place = Some(cx.observe_window_bounds(window, |this, window, cx| {
             if let Some(t) = crate::place::changed(window, cx) {
                 this.place_write = Some(t);
@@ -2101,6 +2132,38 @@ impl AppWindow {
         changed
     }
 
+    /// Whether an Escape or Enter is one too many: something over the terminal (a
+    /// dialog, a menu, a page, the sidebar) just answered to that key, and pressed
+    /// twice, or held down, it would go on to the program below, where it cancels or
+    /// allows what an agent asks. Any other key between them ends that.
+    fn answered_twice(&mut self, key: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if key.modifiers.modified() || !matches!(key.key.as_str(), "escape" | "enter") {
+            self.answered = None;
+            return false;
+        }
+        let now = Instant::now();
+        let holder = self.terms.iter().find(|(_, t)| t.view.read(cx).owns_keyboard_focus(window, cx));
+        let program = holder.is_some_and(|(_, t)| t.focus.is_focused(window));
+        // The card over the work closes on Escape as everything over it does: the
+        // helper in it goes on. Show is the way to its keys.
+        if program && key.key == "escape" && holder.is_some_and(|(slot, _)| slot == PEEK_SCREEN) {
+            self.close_overlay("terminal-peek", window, cx);
+            self.answered = Some(Answered { key: key.key.clone(), until: now + ANSWERED, held: Some(now) });
+            return true;
+        }
+        if !program {
+            self.answered = Some(Answered { key: key.key.clone(), until: now + ANSWERED, held: Some(now) });
+            return false;
+        }
+        match &mut self.answered {
+            Some(was) if was.key == key.key && (now < was.until || was.held.is_some_and(|at| now - at < HELD)) => {
+                was.held = was.held.map(|_| now);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// The keyboard never ends up nowhere. When what had it leaves the screen (a
     /// mod hidden but kept alive, a closed pane, a hidden mod focusing itself on a
     /// reload), it goes to the top dialog, else the shown agent or focused pane,
@@ -2678,6 +2741,7 @@ impl AppWindow {
             if v.line != line && matches!(line, Some(pane_strip::Line::Asking(_))) {
                 v.forget_failed_uploads(cx);
             }
+            if !matches!(line, Some(pane_strip::Line::Away { .. })) { v.unsent = false; }
             if v.line != line || v.note != note {
                 (v.line, v.note) = (line, note);
                 cx.notify();
@@ -4247,7 +4311,16 @@ impl AppWindow {
                     cx.notify();
                     return;
                 }
-                let pane = Self::owned(a, "pane").or_else(|| Self::arg(a, "terminal").and_then(|t| self.model.pane_of(t)));
+                let named = Self::arg(a, "pane").is_some() || Self::arg(a, "terminal").is_some();
+                // Neither: back to the pane that had the keyboard before a mod took it.
+                if !named && terminal_block(self.shown_chrome(), self.focused_pane.as_deref()).is_some() {
+                    self.focused_block = None;
+                    if let Some(f) = self.focused_pane.as_deref().and_then(|p| self.pane_focus(p, cx)) { f.focus(window, cx); }
+                    self.publish(cx);
+                    cx.notify();
+                    return;
+                }
+                let pane = Self::owned(a, "pane").or_else(|| Self::arg(a, "terminal").and_then(|t| self.model.pane_of(t))).or_else(|| (!named).then(|| self.model.focused_pane()).flatten());
                 let Some(p) = pane.filter(|p| self.model.tab_of(p).is_some()) else { return self.fail("no such pane") };
                 self.focused_block = None;
                 self.model.focus_pane(&p);
@@ -4999,6 +5072,8 @@ impl AppWindow {
         if kind == OverlayKind::Page {
             self.leave_pages(window, cx);
         }
+        let back = window.focused(cx).filter(|had| kind.modal_keys() && *had != self.focus && self.focused_block.is_none()
+            && !self.terms.iter().any(|(pane, t)| t.focus == *had && self.model.tab_of(pane.trim_end_matches(SWAP)).is_some()));
         // The frame takes the keyboard first, so a mod that focuses itself while loading wins.
         let focus = cx.focus_handle();
         if kind.modal_keys() {
@@ -5027,6 +5102,7 @@ impl AppWindow {
             failed,
             expires: leaves.then(|| Instant::now() + stays),
             focus,
+            back,
             layout,
             top,
             corner: kind == OverlayKind::Window && spec.get("at").and_then(Value::as_str) == Some("corner"),
@@ -5093,7 +5169,7 @@ impl AppWindow {
         // The card shows the last lines of a full screen: a program given one of
         // three rows would draw itself again for them, and stay that way.
         let viewport = window.viewport_size();
-        if let Some(term) = self.terms.get("ovterminal-peek/screen") {
+        if let Some(term) = self.terms.get(PEEK_SCREEN) {
             let screen = size(viewport.width * 0.8, viewport.height * 0.8);
             term.view.update(cx, |view, cx| view.show_glimpse(screen, settings::z(height - header - 2.0), cx));
         }
@@ -5274,7 +5350,11 @@ impl AppWindow {
             // window in the background had none to give back (one that had it:
             // `restore_focus` runs on its own when its focus goes).
             if o.kind.modal_keys() {
-                self.restore_focus(window, cx);
+                // Not on screen any more: `restore_focus` runs when that is seen.
+                match o.back {
+                    Some(back) => back.focus(window, cx),
+                    None => self.restore_focus(window, cx),
+                }
             }
             cx.notify();
         }
@@ -7335,6 +7415,24 @@ impl Render for AppWindow {
                     } else if cx.stop_active_drag(window) {
                         cx.stop_propagation();
                     }
+                }
+            }))
+            // Escape that nothing here had a use for, in a mod of the layout or a
+            // window over it: back to the pane the person was in.
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                let typing = this.terms.values().any(|t| t.view.read(cx).owns_keyboard_focus(window, cx));
+                let pane = this.model.focused_pane().filter(|p| this.model.address_of(p).is_some());
+                if ev.keystroke.key == "escape" && !ev.keystroke.modifiers.modified() && !typing && pane.is_some()
+                    && !this.overlays.iter().any(|o| o.kind.modal_keys())
+                {
+                    this.run("pane.focus", json!({}), window, cx);
+                }
+            }))
+            .capture_key_up(cx.listener(|this, ev: &gpui::KeyUpEvent, _, _| {
+                if let Some(was) = this.answered.as_mut().filter(|was| was.key == ev.keystroke.key) {
+                    was.held = None;
+                    // Some systems tell a held key as let go and pressed, over and over.
+                    was.until = was.until.max(Instant::now() + REPEATS);
                 }
             }))
             .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, _| this.pointer = ev.position))
@@ -11106,6 +11204,118 @@ export default class extends View {
         cx.run_until_parked();
         assert_eq!(root.read_with(cx, |r, _| r.toast_count()), 0, "the toast timed out and left");
         assert_eq!(running(cx), 0, "and the clock stopped with it");
+    }
+
+    #[test]
+    fn a_key_that_closed_something_does_not_go_on_to_the_terminal() {
+        in_own_process("answered_keys");
+    }
+
+    #[gpui::test]
+    fn answered_keys(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("answered_keys") { return; }
+        cx.update(herdr_shell::init);
+        // A field that says each time it gets the keyboard.
+        let probe = r#"import { View, div } from "gpui-kit";
+import { Input, InputState } from "gpui-base";
+import { setShared, shared } from "herdr";
+export default class Probe extends View {
+  init(_, cx) {
+    this.field = InputState.new({ value: "" });
+    this.field.on("focus", () => setShared("probe.focused", (shared("probe.focused") ?? 0) + 1));
+    this.field.focus();
+  }
+  render() { return div().size_full().child(Input.new(this.field)); }
+}
+"#;
+        let (view, cx) = open_window(cx, "probe", probe, json!({ "id": "main", "type": "block", "content": { "tab": "active" } }));
+        // Its machine is away: the pane's line tells whether a key came as far as the terminal.
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |this, cx| {
+                this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "vps/t1"));
+                this.live.insert("vps/t1".into(), json!({ "address": "vps/t1" }));
+                this.note_away(&[json!({ "name": "vps", "state": "unreachable" })]);
+                this.sync(window, cx);
+                this.tell_note("vps/t1", cx);
+            });
+        });
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..3 {
+                cx.update(|window, cx| { window.simulate_next_frame(cx); window.draw(cx).clear(cx); });
+                cx.run_until_parked();
+            }
+        };
+        settle(cx);
+        let reached = |cx: &mut gpui::VisualTestContext, pane: &str| cx.update(|_, cx| view.update(cx, |this, cx| {
+            this.terms[pane].view.update(cx, |v, _| std::mem::take(&mut v.unsent))
+        }));
+        let open = |cx: &mut gpui::VisualTestContext, kind: &str| {
+            cx.update(|window, cx| view.update(cx, |this, cx| this.open_overlay("over".into(), json!({ "mod": "probe", "kind": kind }), window, cx)));
+            settle(cx);
+        };
+        let is_open = |cx: &mut gpui::VisualTestContext, id: &str| cx.update(|_, cx| view.read_with(cx, |this, _| this.overlays.iter().any(|o| o.id == id)));
+        let press = |cx: &mut gpui::VisualTestContext, keys: &str| { cx.simulate_keystrokes(keys); settle(cx); };
+
+        press(cx, "escape");
+        assert!(reached(cx, "pa"), "with nothing over it, Escape is the program's");
+        for key in ["escape", "enter"] {
+            open(cx, "dialog");
+            press(cx, key);
+            if key == "enter" { cx.update(|window, cx| view.update(cx, |this, cx| this.close_overlay("over", window, cx))); settle(cx); }
+            assert!(!is_open(cx, "over"));
+            press(cx, key);
+            assert!(!reached(cx, "pa"), "{key} pressed twice went on to the program");
+            // Held down longer than that, until it is let go.
+            let later = |cx: &mut gpui::VisualTestContext, held: bool| cx.update(|_, cx| view.update(cx, |this, _| {
+                let was = this.answered.as_mut().unwrap();
+                was.until = std::time::Instant::now() - std::time::Duration::from_millis(1);
+                was.held = held.then(std::time::Instant::now);
+            }));
+            later(cx, true);
+            press(cx, key);
+            assert!(!reached(cx, "pa"), "{key} held down went on to the program");
+            later(cx, false);
+            press(cx, key);
+            assert!(reached(cx, "pa"), "{key} pressed again later is the program's");
+        }
+        // Something else typed in between: the person is in the terminal again.
+        open(cx, "dialog");
+        press(cx, "escape");
+        press(cx, "a");
+        assert!(reached(cx, "pa"));
+        press(cx, "escape");
+        assert!(reached(cx, "pa"));
+
+        // The helper's card, clicked into: Escape closes it and the helper goes on.
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.live.insert("vps/t2".into(), json!({ "address": "vps/t2", "parent": "vps/t1" }));
+            this.peek_terminal("vps/t2", window, cx);
+            this.tell_note("vps/t2", cx);
+            this.terms[super::PEEK_SCREEN].focus.focus(window, cx);
+        }));
+        settle(cx);
+        press(cx, "a");
+        assert!(reached(cx, super::PEEK_SCREEN), "typing goes to it");
+        cx.update(|_, cx| view.read_with(cx, |this, _| assert!(this.answered.is_none())));
+        press(cx, "escape");
+        assert!(!is_open(cx, "terminal-peek"));
+        press(cx, "escape");
+        assert!(!reached(cx, "pa"), "nor does a second one go to the pane under it");
+
+        // What had the keyboard gets it back, not the pane under it.
+        crate::mods::set_shared("probe.focused".into(), json!(0));
+        open(cx, "window");
+        let focused = || crate::mods::shared("probe.focused").and_then(|v| v.as_u64()).unwrap_or(0);
+        let before = focused();
+        cx.update(|window, cx| view.update(cx, |this, cx| this.open_overlay("ask".into(), json!({ "mod": "none", "kind": "dialog" }), window, cx)));
+        settle(cx);
+        cx.update(|window, cx| view.update(cx, |this, cx| this.close_overlay("ask", window, cx)));
+        settle(cx);
+        assert_eq!(focused(), before + 1, "the field in the window under the question is written in again");
+        press(cx, "enter");
+        assert!(!reached(cx, "pa"));
     }
 
     #[test]

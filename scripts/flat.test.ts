@@ -414,3 +414,45 @@ test("flat's sidebar and its hairline are the guide's 290, and the guide for mod
   expect(guide).toContain(`\`default_size\` (\`{ "px": ${set.sidebar.default_size.px} }\``);
   expect(guide.replace(/\s+/g, " ")).toContain("290 wide with its hairline");
 });
+
+test("a press on the list leaves the keyboard with the terminal, and Esc goes back to the pane the person was in", () => {
+  const ran: unknown[][] = [];
+  const { ListKeys } = load("sheet-side/list-keys.js", "{ ListKeys }", { run: (...a: unknown[]) => ran.push(a) });
+  let focused = 0, stopped = 0;
+  const cx: any = { focus_handle: () => ({ focus: () => focused++, is_focused: () => true }), timer: { after() {} }, notify() {}, stop_propagation: () => stopped++ };
+  const keys = new ListKeys(cx);
+  let opened = 0;
+  keys.begin();
+  const shelf = keys.reach({}, el("div"), { id: "shelf idle", press: () => opened++, open: false });
+  const other = keys.reach({}, el("div"), { id: "helper", press() {} });
+  const list = keys.list(el("div"));
+  keys.end();
+  keys.begin();
+  const row = keys.reach({}, el("div"), { id: "shelf idle", press: () => opened++, open: false });
+  // What tracks a focus handle takes the keyboard on a press, unless the press stops there.
+  for (const taker of [list, row]) {
+    expect(call(taker, "track_focus")).toBeDefined();
+    const presses = taker.calls.filter(([k]: [string]) => k === "on_mouse_down");
+    expect(presses.map(([, [button]]: any) => button).sort()).toEqual(["left", "middle", "right"]);
+    stopped = 0;
+    for (const [, [, press]] of presses) press({}, cx);
+    expect(stopped).toBe(3);
+  }
+  for (const plain of [other, shelf]) expect(call(plain, "track_focus")).toBeUndefined();
+  expect(focused).toBe(0);
+  // Beside the first of two panes, "the one to the right" would be the wrong one.
+  call(list, "on_key_down")[0]({ key: "escape" }, cx);
+  expect(ran).toEqual([["pane.focus", {}]]);
+});
+
+test("Esc on Search, More and New goes back to the pane, not to what stands beside them", () => {
+  const ran: unknown[][] = [];
+  const SheetSide = load("sheet-side/main.js", "SheetSide", {
+    ...elements, View: class {}, Button: { new: (id: string) => el("button").id(id) }, window: () => ({}), keys: () => [],
+    updates: () => ({ app: {}, mode: "auto" }), run: (...a: unknown[]) => ran.push(a), openOverlay() {},
+  });
+  const press = call(new SheetSide().flatTop({}), "on_key_down")[0];
+  press({ key: "escape" }, { stop_propagation() {} });
+  press({ key: "right" }, { stop_propagation() {} });
+  expect(ran).toEqual([["pane.focus", {}], ["pane.go", { direction: "right" }]]);
+});

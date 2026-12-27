@@ -4,6 +4,13 @@
 // counted: they move while the list is read.
 import { run } from "herdr";
 
+// A press on what the keyboard can reach moves the keyboard there. Not here: a
+// click opens a shelf or shows a helper, and what is typed next is still for the
+// terminal that had it.
+const leaves = el => ["left", "right", "middle"].reduce((el, button) => el.on_mouse_down(button, (_e, cx) => cx.stop_propagation()), el);
+// Back to the pane the person was in, wherever the list lies beside it.
+export const back = () => run("pane.focus", {});
+
 export class ListKeys {
   constructor(cx) {
     this.handle = cx.focus_handle?.() ?? null;
@@ -36,7 +43,7 @@ export class ListKeys {
   // The list around the rows. It holds the keyboard too, so a row that is
   // scrolled out of sight for a frame doesn't lose it.
   list(el) {
-    return (this.handle ? el.track_focus(this.handle) : el).on_key_down((e, cx) => this.press(e, cx));
+    return leaves(this.handle ? el.track_focus(this.handle) : el).on_key_down((e, cx) => this.press(e, cx));
   }
 
   // A row as drawn. item: { id, press, menu(at), open (a fold: true, false), show() }.
@@ -44,8 +51,9 @@ export class ListKeys {
   reach(t, el, item, corner = 10) {
     this.items.push(item);
     if (item.id !== this.at || !this.handle) return el;
+    // Its own handlers for a press come after this one and are asked first.
     // The ring of a list's row lies inside it, on a corner of 12.
-    return el.track_focus(this.handle).tab_index(0).focus_ring(t.ring, -3).when(this.focused(), row => row.rounded(corner >= 10 ? 12 : corner));
+    return leaves(el.track_focus(this.handle)).tab_index(0).focus_ring(t.ring, -3).when(this.focused(), row => row.rounded(corner >= 10 ? 12 : corner));
   }
 
   // The keyboard comes in at the row on screen, where there is one, and back
@@ -71,7 +79,8 @@ export class ListKeys {
       if (next) { this.at = next.id; this.follow = 2; }
     } else if (e.key === "right" && item?.open === false) item.press(cx);
     else if (e.key === "left" && item?.open === true) item.press(cx);
-    else if (e.key === "right" || e.key === "escape") run("pane.go", { direction: "right" });
+    else if (e.key === "escape") back();
+    else if (e.key === "right") run("pane.go", { direction: "right" });
     else if ((e.key === "menu" || (e.key === "f10" && m.shift)) && item?.menu) { this.away = true; item.menu(item.at?.()); }
     else return;
     cx.stop_propagation();
