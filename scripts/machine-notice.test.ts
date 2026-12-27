@@ -1,6 +1,7 @@
 // The offline, reconnecting and key-refused notice: when it speaks and what it says.
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { loadMod } from "./mods.ts";
 
 const read = (path: string) => readFileSync(new URL(`../defaults/mods/${path}`, import.meta.url), "utf8");
 const strip = (source: string) => source.replace(/^import [\s\S]*?;\n/gm, "").replace(/^export /gm, "");
@@ -79,6 +80,7 @@ function block() {
     setShared: () => { throw new Error("the notice only reads"); }, run: (name: string, args: unknown) => ran.push([name, args]), hc: async (args: string[]) => { asked.push(args); return world.answer(); },
     pill: (_t: unknown, _id: string, _icon: string, label: string, press: () => void) => { pills[label] = press; return el("pill").child(label); },
     circle: (_t: unknown, id: string, _icon: string, label: string, press: () => void) => { pills[label] = press; return el("circle").id(id); }, focused: () => ({ pane: "p1" }),
+    spaces: () => [], panes: () => [], terminals: () => [],
   };
   const View = new Function(...Object.keys(names), `${["reason.js", "machine.js", "login.js", "notices.js", "main.js"].map((f) => strip(read(`machine-notice/${f}`)).replace(/^default /m, "")).join("\n")}\nreturn MachineNotice;`)(...Object.values(names));
   const view = new View();
@@ -188,4 +190,26 @@ test("Escape in the notice gives the keyboard back to the terminal", () => {
   expect(ran).toEqual([]);
   press({ key: "escape" }, { stop_propagation() {} });
   expect(ran).toEqual([["pane.focus", { pane: "p1" }]]);
+});
+
+test("Log in uses the space of the login before it: shown again while it runs, replaced once it is over", () => {
+  const ran: unknown[][] = [];
+  let program: any = { name: "hc" }, spaces: any[] = [];
+  const { logIn } = loadMod("shared/login.js", "{ logIn }", {
+    run: (...a: unknown[]) => ran.push(a), spaces: () => spaces, panes: () => [{ tab: "c1", terminal: "t9" }], terminals: () => [{ address: "t9", program }],
+  });
+  const fresh = ["space.new", { machine: "", name: "Log in to laptop", argv: ["hc", "machine", "login", "laptop"] }];
+  logIn("laptop");
+  expect(ran.splice(0)).toEqual([fresh]);
+  // Another machine's, and one of that name on another machine, are none of its business.
+  spaces = [{ id: "s1", name: "Log in to vps", tabs: [{ id: "c1" }] }, { id: "s2", name: "Log in to laptop", machine: "vps", tabs: [{ id: "c1" }] }];
+  logIn("laptop");
+  expect(ran.splice(0)).toEqual([fresh]);
+  spaces.push({ id: "s3", name: "Log in to laptop", machine: null, tabs: [{ id: "c1" }] });
+  logIn("laptop");
+  expect(ran.splice(0)).toEqual([["space.select", { id: "s3" }]]);
+  program = { name: "bash", shell: true };
+  logIn("laptop");
+  // Not confirmed: more behind that prompt is asked about.
+  expect(ran).toEqual([fresh, ["space.close", { id: "s3" }]]);
 });
