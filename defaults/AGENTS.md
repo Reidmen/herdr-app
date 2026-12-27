@@ -214,7 +214,8 @@ a dialog in itself. The app's badge
 the sidebar is hidden.
 `sheet-tabs` shows tabs, opens the new-tab menu and remembers the Files or
 Changes panel per space. Changes has a block for each changed file, folded with a click or Enter,
-and a message with Commit; the control in the panel's head goes to Files. Flat's bar draws that
+and a message with Commit, which says Committed or why it failed; a message not committed yet waits
+in its repository, also over a restart. The control in the panel's head goes to Files. Flat's bar draws that
 head on its own line (`panel-head.js`). The welcome (`app.welcome`, in All keys and the palette; nothing opens it by itself)
 sets which panels are available in shared `"workspace.panels"`. `sheet-pane` draws pane headers. There is no
 status row; each pane header ends in a More button that opens the pane menu
@@ -236,7 +237,8 @@ the bottom (the agent on screen still shows).
 Only the rows scroll: Working, Idle and Spaces stay at the bottom, and an
 opened one scrolls on its own. A finished agent whose helper still works keeps
 its place; an idle one counts as working. Idle also lists the shells, with
-their age, and so does the rail's end. A row names its machine; this computer
+their age, and so does the rail's end. The rail marks the open agent with its row's ground, and a
+tooltip there leads with the agent's name. A row names its machine; this computer
 goes by its own name (`shared("machine.here")`, asked by the layout's bar).
 Flat also drops the card: one hairline splits the sidebar (290 wide with
 its hairline until you resize it) from the panes. The sidebar's top row is Search
@@ -249,7 +251,8 @@ agent fold under Empty spaces, and only a machine that needs a hand gets a
 header, which stays in sight while the shelf is closed. The tab row is a breadcrumb (project, then the tab or tabs, then
 New) with Changes at the right; while its panel is open and files changed, that
 button reads "2 files +24 -6" (lines of new, untracked files not counted). In a narrow
-window whole tabs go behind a count, and the project keeps eight letters.
+window whole tabs go behind a count, and the project keeps eight letters; where that leaves the
+shown tab no name, New goes, then the counts, then the project, never Changes. Git counts the changes only while that panel is open.
 Pane headers leave out folder and branch,
 and call an agent what its row does (`name.js`): the pane's name, else what
 its title says, else the tab's name, else the program. An unnamed tab, the
@@ -1017,7 +1020,7 @@ The main ones:
   When an added machine can't be reached, `mods/machine-notice` floats a notice
   at the lower right of the default layout ("vps is offline / Since 09:12" with
   Retry, Reconnecting, or Key refused with Log in), then "vps is connected" for
-  a moment. Machines in the same trouble share one card ("3 machines are offline"), and its Retry
+  a moment. A Retry in vain says "vps is still offline / Tried 09:14". Machines in the same trouble share one card ("3 machines are offline"), and its Retry
   dials them all. Until it is back New offers only a new space on this computer, Changes keeps its
   last list without Commit, a close question can end nothing there, and its agents' alerts wait
   out of sight. A layout of your own adds it as a floating block. It reads shared
@@ -1031,9 +1034,10 @@ The main ones:
   `sudo loginctl enable-linger -- <user>` command with Copy. A warning mark in
   Settings > Your herd and the sidebar opens that card; it clears automatically
   after the administrator enables lingering. Older cores show no warning.
-  Login guidance includes Copy. A machine that needs a login shows
-  `hc machine login <name>` with Copy in Settings > Your herd, its sidebar group,
-  the welcome screen and the failed New space toast. If a remote machine was rebuilt
+  A machine that refused the key is called Key refused everywhere ("vps refused the key" in a
+  sentence), and Log in (its group in Card's sidebar, the notice, Settings, the notice of a command that
+  failed there) runs `hc machine login <name>` in a space on this computer. Settings > Your herd
+  and the welcome screen also show that command with Copy. If a remote machine was rebuilt
   or replaced and a different core answers there, its sidebar offers Connect:
   explicitly forget the old identity and pair again with the same name and target.
   Other unreachable machines don't offer this.
@@ -1608,11 +1612,15 @@ All of it is in `herdr.d.ts`. In short:
   delivery selected in Settings > Notifications. In-app delivery uses the layout's toast mod.
   Notices stack at the window's lower right: one card, the newest, and a pill that counts the
   others (click or Enter: all of them), above a layout's floating block at the bottom or right
-  edge with `"align": "end"`. They leave after `timeout`. An agent's alert stays until it is
+  edge with `"align": "end"`. They leave after `timeout`, which runs only while a notice can be
+  read: one that a newer one covered has the card again. A notice with `level: "error"` folds
+  into the pill instead, until somebody opened it or put it away. An agent's alert stays until it is
   answered (out of sight while its machine is away): after 8 s without the pointer or the keyboard on it, its card folds into the pill,
   which then shows the state's glyph and the count; a new request shows its card again.
-  Nothing there covers a pane's answer line or its Send Esc. For your own mod's foot, set shared
-  `"notices.clear"` to `{ ...others, "<mod>": px }` (the Changes panel does, for Commit).
+  Nothing there, nor a helper's card, covers a pane's answer line or its Send Esc, and a page ends
+  above them. For your own mod's foot, set shared `"notices.clear"` to `{ ...others, "<mod>": px }`
+  (the Changes panel does, for Commit and why one failed); it counts while the mod is in sight.
+  Tab reaches the buttons of a notice, a click leaves the keyboard in the terminal, and Esc gives it back.
 - Pages (`kind: "page"`): a screen in the window, not a dialog on it: Settings, Keys and Connect a
   machine are pages. It takes the place of the whole window, or of the layout node named by
   `over` (`"work"`: all of Herdr's layout but the sidebar), and holds the keyboard. One shows at a
