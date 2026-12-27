@@ -423,21 +423,23 @@ function loop(line: string) {
     }
   };
   const until = async (test: (command: string, pid: string) => boolean) => { for (;;) { const now = front(); if (now && test(now.command, now.pid)) return now; await Bun.sleep(5); } };
-  return { ends, until, stop: () => { const now = front(); shell.kill(9); if (now) try { process.kill(Number(now.pid)); } catch {} } };
+  // What it runs ends, and the shell goes on: a round later, whenever that is.
+  const next = async (command: string) => { const before = front()!.pid; process.kill(Number(before)); await until((now, pid) => pid !== before && now === command); };
+  return { ends, until, next, stop: () => { const now = front(); shell.kill(9); if (now) try { process.kill(Number(now.pid)); } catch {} } };
 }
 
 test.skipIf(process.platform === "win32")("a worktree whose shell runs a loop is removed in one answer, or two where the commands differ, and an editor is always named", async () => {
-  for (const [line, answers] of [["while :; do sleep 0.3; done", 1], ["while :; do sleep 0.21; sleep 0.22; sleep 0.23; done", 2]] as const) {
+  for (const [line, answers] of [["while :; do sleep 107; done", ["sleep 107", "sleep 107"]], ["while :; do sleep 121; sleep 122; sleep 123; done", ["sleep 121", "sleep 122", "sleep 123"]]] as const) {
     await withLinkedCheckout(async (_main, linked) => {
       const shell = loop(line);
       try {
+        await shell.until((command) => command === answers[0]);
         const dialog = removeDialog(linked, { ends: shell.ends });
         await dialog.ready;
-        for (let answer = 1; answer <= answers; answer++) {
-          expect(existsSync(linked), `${line}: ${answer}`).toBe(true);
-          const [named] = dialog.worktree.ends;
+        for (const now of answers.slice(1)) {
+          expect(existsSync(linked), `${line}: ${now}`).toBe(true);
           // Another round, and in the second loop another command.
-          await shell.until((command, pid) => pid !== named.process.split(" ")[0] && (answers === 1 || command !== named.name));
+          await shell.next(now);
           await dialog.enter();
         }
         expect([dialog.worktree.error, existsSync(linked)], line).toEqual(["", false]);
@@ -445,12 +447,13 @@ test.skipIf(process.platform === "win32")("a worktree whose shell runs a loop is
     });
   }
   await withLinkedCheckout(async (_main, linked) => {
-    const shell = loop("sleep 1.01; sleep 1.02; (exec -a vi perl -e 'sleep 103')");
+    const shell = loop("sleep 101; sleep 102; (exec -a vi perl -e 'sleep 103'); true");
     try {
+      await shell.until((command) => command === "sleep 101");
       const dialog = removeDialog(linked, { ends: shell.ends });
       await dialog.ready;
-      for (const next of ["1.02", "103"]) {
-        await shell.until((command) => command.includes(next));
+      for (const next of ["sleep 102", "vi -e sleep 103"]) {
+        await shell.next(next);
         await dialog.enter();
         expect([dialog.closedSpaces, existsSync(linked)], next).toEqual([[], true]);
         expect(dialog.worktree.error).toContain("is still open. Remove again ends it");

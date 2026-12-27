@@ -10448,40 +10448,42 @@ export default class extends View {
             cx.update(|_, cx| view.update(cx, |this, _| { this.live.insert("t3".into(), record); this.jobs_of = crate::shell_jobs::read; }));
             pid != own
         };
-        let until = |cx: &mut gpui::VisualTestContext, shell: &Terminal, last: &str| {
+        // Not the shell itself, nor its copy that is about to become the command.
+        let until = |cx: &mut gpui::VisualTestContext, shell: &Terminal, last: &str, but: u64| {
             let end = Instant::now() + Duration::from_secs(20);
-            while !(shell.front().is_some_and(|(_, argv, _)| argv.last().is_some_and(|word| word.ends_with(last))) && tell(cx, shell)) {
+            while !(shell.front().is_some_and(|(pid, argv, _)| pid != but && argv.last().is_some_and(|word| word.ends_with(last))) && tell(cx, shell)) {
                 assert!(Instant::now() < end, "no {last:?} in front: {:?}", shell.front());
                 std::thread::sleep(Duration::from_millis(5));
             }
         };
+        // What is in front ends, and its shell goes on: a round later, whenever that is.
+        let next = |shell: &Terminal| { let pid = shell.front().unwrap().0; unsafe { libc::kill(pid as i32, libc::SIGTERM); } pid };
         let ways = [("pane.close", json!({ "pane": "pc" })), ("tab.close", json!({ "id": "b" })), ("space.close", json!({ "id": "s1" })), ("terminal.kill", json!({ "terminal": "t3" }))];
         let make = std::env::temp_dir().join(format!("herdr-loop-{}.mk", std::process::id()));
         std::fs::write(&make, "all:\n\t@while :; do ls >/dev/null; sleep 0.03; sleep 0.04; done\n").unwrap();
-        for (line, last, most) in [
-            ("while :; do date; sleep 0.3; done".to_owned(), "0.3", 1),
-            ("while :; do sleep 0.21; sleep 0.22; sleep 0.23; done".into(), "0.21", 2),
+        for (line, rounds) in [
+            ("while :; do sleep 107; done".to_owned(), vec!["107", "107"]),
+            // The commands differ: the second answer covers the third.
+            ("while :; do sleep 121; sleep 122; sleep 123; done".into(), vec!["121", "122", "123"]),
             // A server that comes back whenever it goes.
-            ("while :; do perl -e 'select(undef, undef, undef, 0.3)' serve; done".into(), "serve", 1),
-            (format!("make -f {}", make.display()), ".mk", 1),
+            ("while :; do perl -e 'sleep 108' serve; done".into(), vec!["serve", "serve"]),
+            // A build stays the same, whatever it starts.
+            (format!("make -f {}", make.display()), vec![".mk"]),
         ] {
             for (way, args) in &ways {
                 let mut shell = Terminal::shell();
                 shell.say(&line);
-                until(cx, &shell, last);
-                let before = shell.front().unwrap().0;
+                until(cx, &shell, rounds[0], 0);
                 let mut open = press(&view, cx, way, args.clone());
                 assert!(open.is_some(), "{line}: {way} ended it unasked");
-                let mut answers = 0;
-                while open.is_some() {
-                    answers += 1;
-                    assert!(answers <= most, "{line}: {way} asks again: {:?}", names(&open.unwrap()));
-                    // Another round of the loop, or another command in it.
-                    let end = Instant::now() + Duration::from_secs(20);
-                    while !last.ends_with(".mk") && shell.front().is_none_or(|(pid, argv, own)| pid == before || pid == own || most == 2 && argv.last().is_some_and(|word| word == last))
-                        || !tell(cx, &shell) { assert!(Instant::now() < end); std::thread::sleep(Duration::from_millis(2)); }
+                for (answers, last) in rounds[1..].iter().enumerate() {
+                    assert!(open.is_some(), "{line}: {way} ended after {answers} what was not named");
+                    let before = next(&shell);
+                    until(cx, &shell, last, before);
                     open = answer(&view, cx, true);
                 }
+                if rounds.len() == 1 { open = answer(&view, cx, true); }
+                assert!(open.is_none(), "{line}: {way} asks again: {:?}", names(&open.unwrap()));
                 shell.close();
                 // The next one gets what this one closed.
                 cx.update(|window, cx| view.update(cx, |this, cx| {
@@ -10498,11 +10500,10 @@ export default class extends View {
         let mut shell = Terminal::shell();
         shell.say("trap : INT; sleep 101; sleep 102; (exec -a vi perl -e 'sleep 103' notes); (exec -a vi perl -e 'sleep 104' notes)");
         let tab = json!({ "id": "b" });
-        until(cx, &shell, "101");
+        until(cx, &shell, "101", 0);
         assert_eq!(names(&press(&view, cx, "tab.close", tab.clone()).unwrap()), ["sleep 101"]);
-        let next = |shell: &Terminal| unsafe { libc::kill(shell.front().unwrap().0 as i32, libc::SIGTERM); };
         next(&shell);
-        until(cx, &shell, "102");
+        until(cx, &shell, "102", 0);
         assert_eq!(names(&answer(&view, cx, true).expect("the next command was never named")), ["sleep 102"]);
         next(&shell);
         let end = Instant::now() + Duration::from_secs(20);
