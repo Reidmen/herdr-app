@@ -71,7 +71,7 @@ impl AppWindow {
 
     /// The layout with the page showing over it. Inside the window's own frame,
     /// so its title bar and resize edges stay in reach.
-    pub(super) fn with_page(&self, tree: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn with_page(&self, tree: AnyElement, height: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let Some(o) = self.page() else { return tree };
         let place = o.over.as_deref().and_then(|id| self.page_node(id)).and_then(|node| {
             let bounds = self.bounds.borrow();
@@ -79,6 +79,9 @@ impl AppWindow {
             let place = bounds.get(&node.id)?;
             Some((place.origin - root.origin, place.size))
         });
+        // What waits in the corner lies on no page's control: the page ends above
+        // it. The open list is asked for, and may lie over it.
+        let taken = self.notices_height(place.map_or(height, |(at, size)| at.y + size.height));
         let page = div()
             .id(SharedString::from(format!("ov-{}", o.id)))
             .track_focus(&o.focus)
@@ -93,7 +96,7 @@ impl AppWindow {
             .overflow_hidden()
             .bg(c("background"))
             .child(self.window_drag(div().absolute().top_0().left_0().right_0().h(settings::z(BAR)), cx))
-            .child(self.render_slot(&o.slot, cx));
+            .child(div().size_full().pb(taken).child(div().debug_selector(|| "page-body".into()).size_full().child(self.render_slot(&o.slot, cx))));
         div().size_full().relative().flex().child(tree).child(page).into_any_element()
     }
 }

@@ -17,6 +17,9 @@ const MARGIN: f32 = ui::EDGE;
 const DRAG_START: f32 = 4.0;
 const SNAP_MS: f32 = 360.0;
 
+/// The widest card the lower right corner holds, px at zoom 1: a machine's notice, a helper's peek.
+const CORNER_WIDTH: f32 = 380.0;
+
 /// Space above and below the content inside a floating block's frame.
 const FRAME_PAD: f32 = 5.0;
 /// How long a drawer takes to slide open or shut.
@@ -131,7 +134,10 @@ impl AppWindow {
     /// size asks for another.
     pub(super) fn floats_in_corner(&self, viewport: Size<Pixels>, inset: Pixels, gap: Pixels) -> Pixels {
         let bounds = self.bounds.borrow();
-        self.chrome.walk().iter().flat_map(|n| &n.floating)
+        self.chrome.walk().iter()
+            // A page hides what the layout floats under it.
+            .filter(|n| !self.under_page(&n.id))
+            .flat_map(|n| &n.floating)
             .filter(|f| !f.hidden && f.align == Align::End && matches!(f.edge, Edge::Bottom | Edge::Right))
             .filter_map(|f| bounds.get(&slot(&f.id)))
             // A block that draws nothing takes no room, and one over a panel in
@@ -143,28 +149,38 @@ impl AppWindow {
     }
 
     /// How far notices in the lower right corner stand above the edge, so that
-    /// none covers what must stay in sight there: the line under a pane (it says
+    /// none (nor a peek there) covers what must stay in sight there: the line under a pane (it says
     /// how to answer what the notice is about), its Send Esc, and the foot a mod
     /// asked for (`notices.clear`: the Changes panel's Commit).
     pub(super) fn lines_in_corner(&self, viewport: Size<Pixels>, cx: &App) -> Pixels {
         let (inset, gap) = (settings::z(ui::EDGE), settings::z(8.0));
-        let from = viewport.width - inset - settings::z(TOAST_WIDTH);
+        let from = viewport.width - inset - settings::z(CORNER_WIDTH);
         let bounds = self.bounds.borrow();
         let (terms, copies) = self.visible();
         let clear = mods::shared("notices.clear").unwrap_or_default();
         // A pane's words start at its left; its note is centered, and a mod's foot is as wide as the mod.
-        let panes = terms.iter().filter_map(|(slot, _)| {
+        // What a page hides needs no room.
+        let panes = terms.iter().filter(|(slot, _)| !self.under_page(slot)).filter_map(|(slot, _)| {
             let (pane, view) = (*bounds.get(slot)?, self.terms.get(slot)?.view.read(cx));
             let reach = pane.origin.x + settings::z(crate::pane_strip::ROOM);
             let noted = view.note.is_some() && pane.center().x + settings::z(crate::pane_strip::ROOM / 2.0) > from;
             Some(if noted { (pane, view.foot_height()) } else { (pane, if reach > from { view.under_height() } else { px(0.0) }) })
         });
-        let feet = copies.iter().filter_map(|(slot, inst)| Some((*bounds.get(slot)?, settings::z(clear.get(&inst.name)?.as_f64()? as f32))));
+        let feet = copies.iter().filter(|(slot, _)| !self.under_page(slot)).filter_map(|(slot, inst)| Some((*bounds.get(slot)?, settings::z(clear.get(&inst.name)?.as_f64()? as f32))));
         panes.chain(feet)
             // Only what is at the window's foot, under the notices.
             .filter(|(at, foot)| *foot > px(0.0) && at.bottom() > viewport.height - inset * 2.0 && at.right() > from)
             .map(|(pane, line)| viewport.height - pane.bottom() + line + gap - inset)
             .fold(px(0.0), Pixels::max)
+    }
+
+    /// How much of a page's foot the notices in the corner take, for a page that
+    /// ends `foot` from the window's top. Known from the last frame, like the
+    /// corner itself; a stack that changes size asks for another.
+    pub(super) fn notices_height(&self, foot: Pixels) -> Pixels {
+        if self.toasts_open.is_some() { return px(0.0); }
+        let Some(stack) = self.bounds.borrow().get(TOAST_STACK_ID).copied().filter(|b| b.size.height > px(1.0)) else { return px(0.0) };
+        (foot - stack.origin.y + settings::z(8.0)).clamp(px(0.0), foot / 2.0)
     }
 
     pub(super) fn render_floats(&self, n: &Node, cx: &mut Context<Self>) -> Vec<AnyElement> {
