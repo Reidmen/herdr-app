@@ -171,7 +171,9 @@ test("the closed Spaces shelf still shows the machines that need a hand, and onl
   // The floating notice leaves a herd's machines out, so its login guidance is only here.
   const [, head, guidance] = shelf({}, remote, "needs_login", { network: "herd" });
   expect(head.nid).toBe("machine-vps");
-  expect(texts(guidance)).toEqual(["needs a login: run", "hc machine login vps", "Copy command"]);
+  // One cause, one word, and the way on: no command to copy and run.
+  expect([texts(head), icons(head)]).toEqual([["vps", "Key refused"], ["monitor", "key-filled"]]);
+  expect(texts(guidance)).toEqual(["Log in"]);
 });
 
 function tabs(style: string, names: string[], changes: unknown = null, spaceList: any[] | null = null, { open = false, width = 0 } = {}) {
@@ -228,7 +230,7 @@ test("Changes is a round button while its panel is closed, and how much changed 
 test("a narrow bar gives up New's word, then whole tabs, then the tab on screen's end, and keeps eight letters of the project", () => {
   const { fit, LEAST } = load("sheet-tabs/breadcrumb.js", "{ fit, LEAST }", {});
   const bar = { project: 200, tabs: [120, 120, 120, 120], active: 2, word: 35 };
-  expect(fit({ ...bar, room: 1000 })).toEqual({ said: true, project: 200, from: 0, to: 3, active: 120 });
+  expect(fit({ ...bar, room: 1000 })).toEqual({ said: true, add: true, counts: true, bare: false, project: 200, from: 0, to: 3, active: 120 });
   expect(fit({ ...bar, room: 750 })).toMatchObject({ said: false, from: 0, to: 3, project: 200 });
   for (let room = 60; room < 1000; room += 7) {
     const plan = fit({ ...bar, room });
@@ -236,8 +238,8 @@ test("a narrow bar gives up New's word, then whole tabs, then the tab on screen'
     const counts = (plan.from ? 44 : 0) + (plan.to < 3 ? 44 : 0);
     // Whole tabs only, the one on screen among them, and nothing past the end.
     expect(plan.from <= 2 && plan.to >= 2, String(room)).toBe(true);
-    if (room > 260) expect(plan.project + 22 + shown + counts + 40 + (plan.said ? 35 : 0), String(room)).toBeLessThanOrEqual(room);
-    expect(plan.project, String(room)).toBeGreaterThanOrEqual(LEAST);
+    if (plan.add) expect(plan.project + 22 + shown + counts + 40 + (plan.said ? 35 : 0), String(room)).toBeLessThanOrEqual(room);
+    if (plan.add) expect(plan.project, String(room)).toBeGreaterThanOrEqual(LEAST);
   }
   // A short project is never given more than it needs.
   expect(fit({ ...bar, project: 50, room: 200 }).project).toBe(50);
@@ -246,6 +248,59 @@ test("a narrow bar gives up New's word, then whole tabs, then the tab on screen'
   expect(find(long, "more-right")).toBeDefined();
   expect(find(tabs("flat", ["agents", "docs"], null, null, { width: 848 }), "more-right")).toBeUndefined();
 });
+test("in the narrowest bar the tab on screen keeps its name: New goes, then the counts, then the project", () => {
+  const { fit, NAMED } = load("sheet-tabs/breadcrumb.js", "{ fit, NAMED }", {});
+  const bar = { project: 87, tabs: [140, 160, 150, 90], active: 1, word: 35, plain: 137 };
+  const drawn = (p: any) => (p.project ? p.project + 22 : 0) + (p.counts ? 88 : 0) + (p.add ? 40 : 0) + p.active;
+  const kept: string[] = [];
+  for (let room = 400; room >= 104; room--) {
+    const plan = fit({ ...bar, room });
+    expect(plan.active, String(room)).toBeGreaterThanOrEqual(NAMED);
+    expect(drawn(plan), String(room)).toBeLessThanOrEqual(room);
+    const parts = [plan.add && "new", plan.counts && "counts", plan.project && "project"].filter(Boolean).join();
+    if (kept.at(-1) !== parts) kept.push(parts);
+  }
+  expect(kept[0]).toBe("new,counts,project");
+  expect(kept.at(-1)).toBe("");
+  expect(kept.indexOf("counts,project")).toBeLessThan(kept.indexOf("project"));
+  expect(kept.indexOf("project")).toBeLessThan(kept.length - 1);
+  // 800 wide with Changes open: the bar has 203 beside the sidebar and the panel.
+  const tree = tabs("flat", ["Booking sheet", "Trim the nightly build", "Port parser", "Draft release notes", "shell"], { files: 1, add: 1, del: 0 }, null, { open: true, width: 203 });
+  expect(texts(find(tree, "tab-t0"))).toEqual(["Booking sheet"]);
+  // Its name has the room its icons had.
+  expect(icons(find(tree, "tab-t0"))).toEqual([]);
+  expect(call(find(tree, "tab-t0"), "max_w")[0]).toBeGreaterThan(120);
+  expect(find(tree, "panel-changes")).toBeDefined();
+  for (const gone of ["tab-new", "more-left", "more-right", "sheet-crumb", "tab-t1"]) expect(find(tree, gone), gone).toBeUndefined();
+  // What went is still told: the tab's tooltip names the project.
+  expect(call(find(tree, "tab-t0"), "tooltip")[0]).toBe("lumen-api / Booking sheet");
+});
+
+test("git is asked how much changed only while the panel shows it, and at once when it opens", async () => {
+  const world = { open: false, asked: 0 };
+  const Tabs = load("sheet-tabs/main.js", "Tabs", {
+    View: class {}, window: () => ({ visible: true, active: true }), layoutOptions: () => ({ style: "flat" }), focused: () => null, panes: () => [],
+    layout: () => ({ children: [{ id: "panel", hidden: !world.open }, { id: "panel-body", active: "changes" }] }),
+    spaces: () => [{ id: "s1", active: true, folder: "/repo" }], readTotals: async () => { world.asked++; return { files: 1, add: 1, del: 0 }; },
+  });
+  const view = new Tabs(), tasks: Promise<unknown>[] = [], cx = { notify() {}, spawn: (fn: any) => tasks.push(fn(cx)) };
+  const count = async () => { view.countChanges(cx); await Promise.all(tasks); };
+  await count();
+  await count();
+  expect(world.asked).toBe(0);
+  world.open = true;
+  await count();
+  await count();
+  expect([world.asked, view.changes]).toEqual([1, { files: 1, add: 1, del: 0 }]);
+  world.open = false;
+  await count();
+  expect([world.asked, view.changes]).toEqual([1, null]);
+  // Opened again it doesn't wait for the time that was due.
+  world.open = true;
+  await count();
+  expect(world.asked).toBe(2);
+});
+
 
 test("spaces are sorted by what matters most, a worktree stays with its checkout, and the person's order holds among equals", () => {
   const byState = load("sheet-side/spaces.js", "byState", {});

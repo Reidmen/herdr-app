@@ -1,7 +1,9 @@
 // What fits in Flat's bar: the project, a slash, its tabs, New and Changes in
 // one line. As it narrows, New loses its word, then whole tabs go behind a
-// count, then the tab on screen ends in an ellipsis, and last the project, which
-// keeps eight letters. Nothing is ever cut in the middle.
+// count, then the tab on screen ends in an ellipsis and the project keeps eight
+// letters. Where even that leaves the tab no name (a narrow window with Changes
+// open), New goes, then the counts, then the project: the tab on screen and the
+// button that closes the panel always stay. Nothing is ever cut in the middle.
 
 // About how wide a word of 14 px is. What is drawn says its real width after.
 const NARROW = /[ijl.,:;'"|!()[\]\-/ ftr1]/, WIDE = /[mwMWQOGD@%]/;
@@ -13,11 +15,16 @@ export const LONGEST = 170; // a tab's words; the project's may be 200
 export const COUNT = 44; // "‹ 12" with its margin
 const SLASH = 22, NEW = 17 + ICON;
 export const LEAST = ICON + 8 * 8;
+// The tab on screen, with its name still to be read.
+export const NAMED = PAD + LEAST;
 
 // room: from the project's start to where the right side begins. project: its
 // width with its icon. tabs: each tab's width with its padding, in order.
-// word: New's. Returns the widths to keep to, and the tabs shown: from..to.
-export function fit({ room, project, tabs, active, word }) {
+// plain: the width of the tab on screen without its icons, as when it is the
+// only one. word: New's. Returns the widths to keep to (a project of 0 isn't drawn), the
+// tabs shown: from..to, whether New (add) and the counts are, and whether the tab
+// is left without its icons (bare), for its name.
+export function fit({ room, project, tabs, active, word, plain = tabs[Math.max(0, active)] ?? 0 }) {
   const all = tabs.reduce((sum, w) => sum + w, 0);
   const said = project + SLASH + all + NEW + word <= room;
   const free = room - SLASH - NEW - (said ? word : 0);
@@ -31,5 +38,12 @@ export function fit({ room, project, tabs, active, word }) {
   // From the first tab on where that reaches it, so tabs keep their places.
   while (from > 0 && holds(from - 1, to, tabs[from - 1])) sum += tabs[--from];
   while (to < tabs.length - 1 && holds(from, to + 1, tabs[to + 1])) sum += tabs[++to];
-  return { said, project: named, from, to, active: Math.min(own, Math.max(0, free - named - counts(from, to))) };
+  const shown = Math.min(own, Math.max(0, free - named - counts(from, to)));
+  if (!tabs.length || shown >= Math.min(own, NAMED)) return { said, add: true, counts: true, bare: false, project: named, from, to, active: shown };
+  const least = Math.min(plain, NAMED, room);
+  let left = room - least;
+  const spend = (width) => width <= left && ((left -= width), true);
+  const crumb = spend(SLASH + Math.min(project, LEAST)) ? Math.min(project, LEAST) : 0;
+  const counted = spend(counts(at, at)), add = crumb > 0 && counted && spend(NEW);
+  return { said: false, add, counts: counted, bare: true, project: crumb, from: at, to: at, active: least + left };
 }

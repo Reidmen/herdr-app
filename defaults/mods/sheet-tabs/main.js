@@ -87,11 +87,20 @@ export default class Tabs extends View {
     if (!checking()) cx.timer.every(1000, cx => this.countChanges(cx));
   }
 
-  // Flat's "2 files +24 -6". Asked again every few seconds, less often where git is slow.
+  // Whether the Changes panel shows, and with it how much changed.
+  changesOpen() {
+    const root = layout();
+    return shownPanel(findNode(root, "panel"), findNode(root, "panel-body")) === "changes";
+  }
+
+  // Flat's "2 files +24 -6", which only an open panel has beside it: closed, git
+  // is left alone. Asked at once when it opens, then every few seconds, less
+  // often where git is slow.
   countChanges(cx) {
     if (!flat() || window()?.visible === false) return;
     const { cwd, on } = changesAt(), key = JSON.stringify([on, cwd]);
     if (key !== this.changesKey) {
+    if (!this.changesOpen()) { this.changesKey = null; this.changes = null; return; }
       this.changesKey = key;
       this.dueAt = 0;
       if (this.changes) { this.changes = null; cx.notify(); }
@@ -337,6 +346,7 @@ export default class Tabs extends View {
       .accessibility_label(label).tooltip(label).on_mouse_down("left", stop).on_click(action).child(icon);
     // A full-screen program that paints its own background (black, say) fills the sheet under the
     // active tab: the tab takes that color too, so it still reads as part of the sheet.
+      plain: PAD + Math.min(LONGEST, wordWidth(shown[active] ? label(shown[active], leadOf(shown[active])) : "")),
     const onSheet = allPanes.filter(p => p.tab === selected);
     const sheetColor = (onSheet.find(p => p.zoomed) ?? (onSheet.length === 1 ? onSheet[0] : null))?.program_background ?? null;
     const sheetInk = sheetColor && inkOn(sheetColor);
@@ -344,7 +354,9 @@ export default class Tabs extends View {
     const foot = side => svg(`mods/sheet-tabs/foot-${side}.svg`).size(9).absolute().bottom(0).text_color(sheetColor ?? t.background);
     const start = sidebar?.hidden ? Math.max(8, lightsPadding) : Math.max(18, lightsPadding);
     const leadOf = c => allPanes.find(p => p.tab === c.id && p.program?.agent) ?? allPanes.find(p => p.tab === c.id);
-    const room = right => rowWidth - start - 14 - (sidebar?.hidden ? 38 : 0) - captions - right - 8;
+    // Over an open panel the window's own buttons lie on its head.
+    const onBar = shownPanel(findNode(root, "panel"), findNode(root, "panel-body")) ? 0 : captions;
+    const room = right => rowWidth - start - 14 - (sidebar?.hidden ? 38 : 0) - onBar - right - 8;
     const lay = right => fit({ room: room(right), active, word: 7 + wordWidth("New"),
       project: this.crumb && this.crumb.name === space?.name ? this.crumb.width : ICON + Math.min(200, wordWidth(space?.name ?? "")),
       tabs: shown.map(c => this.tabWidth(c, leadOf(c), shown.length === 1, stateOfTab(c.id, allPanes))) });
@@ -377,11 +389,12 @@ export default class Tabs extends View {
       });
       if (isFlat) {
         // One tab is just the end of the breadcrumb: its pane already shows its state.
-        const only = shown.length === 1;
-        const cut = c.active && plan.active < this.tabWidth(c, lead, only, state) ? plan.active : null;
+        // So is the one a narrow bar has room for.
+        const only = shown.length === 1 || plan.bare;
+        const cut = plan.bare ? plan.active : c.active && plan.active < this.tabWidth(c, lead, only, state) ? plan.active : null;
         return handles(h_flex().id(`tab-${c.id}`).h(32).px(PAD / 2).gap(7).items_center().text_size(14)
-          .when(cut === null, el => el.flex_none()).when(cut !== null, el => el.w(cut).min_w(0).flex_none())
-          .cursor_pointer().when(c.active, el => el.font_medium()).text_color(c.active ? t.foreground : t.dim).tooltip(name))
+          .when(cut === null, el => el.flex_none()).when(cut !== null, el => (plan.bare ? el.max_w(cut) : el.w(cut)).min_w(0).flex_none())
+          .cursor_pointer().when(c.active, el => el.font_medium()).text_color(c.active ? t.foreground : t.dim).tooltip(plan.project ? name : `${space.name} / ${name}`))
           // Its own width, so the bar knows what fits; never the width it was cut to.
           .on_size_change((size, cx) => {
             const width = size.width / settings().zoom;
@@ -450,7 +463,9 @@ export default class Tabs extends View {
     const captionSize = compact ? 20 : windows ? 28 : 22;
     if (isFlat) {
       const changes = this.changes;
-      const open = Boolean(panel && !panel.hidden && body?.active === "changes");
+      const open = shownPanel(panel, body) === "changes";
+      if (open && !this.wasOpen && !checking()) cx.timer.after(1, cx => this.countChanges(cx));
+      this.wasOpen = open;
       const toggle = (_e, cx) => this.choosePanel(space, open ? null : "changes", cx);
       const round = (id, icon, name, action, on = false) => circle(t, id, icon, name, action, { on }).on_mouse_down("left", stop);
       const captionButtons = w?.buttons ? h_flex().ml(8).gap(compact ? 4 : 8).flex_none()
@@ -470,7 +485,7 @@ export default class Tabs extends View {
         .on_mouse_up("left", () => { this.pressed = null; })
         .on_scroll_wheel(e => this.wheel(e))
         .when(Boolean(sidebar?.hidden), el => el.child(round("restore-sidebar", "sidebar", "Show sidebar", toggleSidebar).mr(6)))
-        .when(Boolean(space), el => el.child(h_flex().id("sheet-crumb").flex_none().max_w(Math.ceil(plan.project)).gap(7).items_center()
+        .when(plan.project > 0 && Boolean(space), el => el.child(h_flex().id("sheet-crumb").flex_none().max_w(Math.ceil(plan.project)).gap(7).items_center()
           .text_size(14).text_color(t.dim).tooltip(space.name)
           .on_size_change((size, cx) => {
             const width = size.width / settings().zoom;
@@ -481,13 +496,13 @@ export default class Tabs extends View {
           .child(svg("mods/workspace-chrome/folder.svg").size(16).flex_none().text_color(t.dim))
           .child(div().min_w(0).truncate().child(space.name)))
           .child(div().flex_none().pl(9).text_size(14).text_color(t.dim).opacity(0.7).child("/")))
-        .when(plan.from > 0, el => el.child(more("left", shown.slice(0, plan.from).map(tab => tab.id).reverse()).self_center().ml(6)))
+        .when(plan.counts && plan.from > 0, el => el.child(more("left", shown.slice(0, plan.from).map(tab => tab.id).reverse()).self_center().ml(6)))
         .child(h_flex().id("tab-strip").flex_initial().min_w(0).h_full().items_center().overflow_hidden()
           .children(shown.slice(plan.from, plan.to + 1).map((tab, i) => item(tab, plan.from + i))))
-        .when(plan.to < shown.length - 1, el => el.child(more("right", shown.slice(plan.to + 1).map(tab => tab.id)).self_center()))
+        .when(plan.counts && plan.to < shown.length - 1, el => el.child(more("right", shown.slice(plan.to + 1).map(tab => tab.id)).self_center()))
         // With no space open there is nothing here to add to or to compare: the
         // window says what to do next, and only its own buttons stay.
-        .when(Boolean(space), el => el.child(h_flex().id("tab-new").h(32).px(PAD / 2).gap(7).flex_none().items_center().rounded(8).cursor_pointer()
+        .when(plan.add && Boolean(space), el => el.child(h_flex().id("tab-new").h(32).px(PAD / 2).gap(7).flex_none().items_center().rounded(8).cursor_pointer()
           .tab_index(0).focus_ring(t.ring, -2).active(s => s.opacity(0.7)).text_size(14).text_color(t.dim)
           .role("button").accessibility_label("New").tooltip("New").on_mouse_down("left", stop)
           .on_click(() => run("mod.open", { name: "new-menu" }))
