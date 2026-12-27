@@ -2296,6 +2296,7 @@ impl AppWindow {
         self.mod_stamps.borrow_mut().entry(copy.inst.name.clone()).or_insert_with(|| crate::files::mod_stamp(&folder.dir));
         match runtime.try_load(&folder.dir, window, cx) {
             Ok(root) => {
+                root.update(cx, |root, cx| root.set_one_of_many(true, cx));
                 if self.file_events.is_none() {
                     copy._watch = runtime.watch(&root, window, cx).map_err(|e| tracing::warn!("{}: no hot reload: {e:#}", copy.inst.name)).ok();
                 }
@@ -3932,8 +3933,9 @@ impl AppWindow {
         }
         let machine = self.model.active_space().and_then(|s| s.machine.as_deref());
         match machine.and_then(|machine| self.away.get_key_value(machine)) {
-            Some((machine, _)) if error.starts_with("cannot reach") => format!("{machine} is offline."),
-            _ => error.to_owned(),
+            Some((machine, (pane_strip::AwayState::KeyRefused, _))) if error.starts_with("cannot reach") => refused(machine),
+            Some((machine, _)) if error.starts_with("cannot reach") => (format!("{machine} is offline."), None),
+            _ => (error.to_owned(), None),
         }
     }
 
@@ -6428,7 +6430,8 @@ impl AppWindow {
                     ui::frame(d, o.kind.over(), o.corner.then_some("float_border"), o.radius, o.dim)
                 })
                 .overflow_hidden()
-                .when(o.kind == OverlayKind::Toast && !fit_toast, |d| d.flex_none())
+                // Many scroll in the stack; none gives up its last lines for the others.
+                .when(o.kind == OverlayKind::Toast, |d| d.flex_none())
                 .when(fit_toast, |d| {
                     d.min_h(settings::z(TOAST_LEAST).min(h))
                         .max_w((viewport.width - inset * 2.0).max(px(1.0)))
@@ -8533,6 +8536,14 @@ export default class Card extends View {
         cx.simulate_mouse_move(far, None, gpui::Modifiers::default());
         settle(cx);
         assert_eq!(alerts(cx), 6, "all of them");
+        // In a low window they scroll, each as tall as it was.
+        let tall = |cx: &mut VisualTestContext| shown(cx).into_iter().filter(|(id, _)| id.starts_with("overlay-alert:")).map(|(_, at)| at.size.height).collect::<Vec<_>>();
+        let (roomy, window) = (tall(cx), cx.update(|window, _| window.viewport_size()));
+        cx.simulate_resize(gpui::size(window.width, px(360.0)));
+        settle(cx);
+        assert_eq!(tall(cx), roomy);
+        cx.simulate_resize(window);
+        settle(cx);
         later(cx);
         assert_eq!(alerts(cx), 0);
         // So does Enter; the keyboard on it keeps the list open.

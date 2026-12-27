@@ -7763,8 +7763,8 @@ export default class FormWithTabs extends View {
 
     let handles = runtime.entities().focus_handles();
     assert_eq!(handles.len(), 2);
-    // The full window Tab cycle must contain ONLY before and after: never Tabs, nor
-    // the root's own toast stack while there is no toast in it.
+    // ShellRoot mounts one internal focus stop (toast_focus_handle); the full
+    // window Tab cycle must contain ONLY before, after, and that root stop — never Tabs.
     context.update(|window, cx| window.focus(&handles[0], cx));
 
     context.simulate_keystrokes("tab");
@@ -7773,6 +7773,12 @@ export default class FormWithTabs extends View {
         Some(&handles[1]),
         "Tab must skip herdr-shell Tabs and land directly on after"
     );
+    context.simulate_keystrokes("tab");
+    let root_stop = context
+        .update(|window, cx| window.focused(cx))
+        .expect("ShellRoot stop on wrap");
+    assert_ne!(root_stop, handles[0]);
+    assert_ne!(root_stop, handles[1]);
     context.simulate_keystrokes("tab");
     assert_eq!(
         context.update(|window, cx| window.focused(cx)).as_ref(),
@@ -7783,8 +7789,14 @@ export default class FormWithTabs extends View {
     context.simulate_keystrokes("shift-tab");
     assert_eq!(
         context.update(|window, cx| window.focused(cx)).as_ref(),
+        Some(&root_stop),
+        "Shift-Tab from before wraps to ShellRoot stop"
+    );
+    context.simulate_keystrokes("shift-tab");
+    assert_eq!(
+        context.update(|window, cx| window.focused(cx)).as_ref(),
         Some(&handles[1]),
-        "Shift-Tab from before wraps to after without landing on Tabs"
+        "Shift-Tab from ShellRoot stop lands on after without landing on Tabs"
     );
     context.simulate_keystrokes("shift-tab");
     assert_eq!(
@@ -7793,6 +7805,48 @@ export default class FormWithTabs extends View {
         "Shift-Tab from after must skip herdr-shell Tabs directly back to before"
     );
     let _ = root;
+}
+
+/// Where a window holds a root for each of its views, no root adds a stop that
+/// shows nothing: Tab goes from one view's last control to the next one's first.
+#[gpui::test]
+fn one_root_of_many_adds_no_empty_tab_stop(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View } from "gpui-kit";
+import { v_flex, Button } from "gpui-base";
+
+export default class Two extends View {
+  init(_props, cx) { this.handles = [cx.focus_handle(), cx.focus_handle()]; }
+  render(_cx) {
+    return v_flex().w(300).h(200)
+      .children(this.handles.map((handle, i) => Button.new(`b${i}`).w(120).h(32).track_focus(handle).child(`B${i}`)));
+  }
+}
+"#;
+    let view_type = runtime.load_source("one-of-many", source).expect("load");
+    let runtime_for_view = Rc::clone(&runtime);
+    let (root, context) = cx.add_window_view(move |window, cx| {
+        let object = runtime_for_view.instantiate(&view_type, window, cx).expect("instantiate");
+        let view = cx.new(|_| ScriptView::new(runtime_for_view, object));
+        crate::root::ShellRoot::new(view.into(), window, cx)
+    });
+    let handles = runtime.entities().focus_handles();
+    let walk = |context: &mut VisualTestContext| {
+        context.run_until_parked();
+        context.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.focus(&handles[1], cx);
+        });
+        context.simulate_keystrokes("tab");
+        context.update(|window, cx| window.focused(cx))
+    };
+    assert_ne!(walk(context), Some(handles[0].clone()), "alone, a root keeps its own stop");
+    root.update(context, |root, cx| root.set_one_of_many(true, cx));
+    assert_eq!(walk(context), Some(handles[0].clone()));
 }
 
 /// Mod `cx.bind_keys` loads with `DummyKeyboardMapper` so Windows platform key

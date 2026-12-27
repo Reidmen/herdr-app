@@ -161,6 +161,8 @@ pub struct ShellRoot {
     fps_hud: Option<FpsHudRequest>,
     /// HERDR: size to the content instead of filling the parent (floating views).
     fit_content: bool,
+    /// HERDR: one of several roots in a window (`set_one_of_many`).
+    one_of_many: bool,
 }
 
 /// Where the performance HUD sits over the window and how it behaves.
@@ -240,6 +242,17 @@ impl ShellRoot {
             tooltip_overlay: cx.new(|_| TooltipOverlay::new().render_with(render_tooltip)),
             fps_hud: None,
             fit_content: false,
+            one_of_many: false,
+        }
+    }
+
+    /// HERDR: a window that holds a root for each of its views. An empty toast
+    /// stack is a stop for Tab that shows nothing: alone at the end of a window's
+    /// order, but one for each view here. Then it is one only while it has a toast.
+    pub fn set_one_of_many(&mut self, one_of_many: bool, cx: &mut Context<Self>) {
+        if self.one_of_many != one_of_many {
+            self.one_of_many = one_of_many;
+            cx.notify();
         }
     }
 
@@ -781,10 +794,7 @@ impl ShellRoot {
                     },
                 )
                 .placement(Anchor::TopRight)
-                // HERDR: only where there is a toast to reach. A window holds a
-                // root for each mod, and an empty stack was a stop for Tab that
-                // showed nothing.
-                .focus_handle(self.toast_focus_handle.clone().tab_stop(!self.toasts.is_empty()))
+                .focus_handle(self.toast_focus_handle.clone().tab_stop(!self.one_of_many || !self.toasts.is_empty()))
                 .v_flex()
                 .absolute()
                 .top(spacing.lg)

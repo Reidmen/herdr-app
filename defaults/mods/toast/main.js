@@ -10,10 +10,8 @@ import { circle, pill } from "./button.js";
 import { logIn } from "./login.js";
 import { LOST, STATES, hue, stateMark } from "./reason.js";
 
-// What isn't a state is a dot in a color.
-const DOT = { warning: "working", info: "accent" };
-// One that failed or went well leads with the glyph that says so everywhere.
-const GLYPH = { error: STATES.error, success: STATES.done };
+// What only tells something leads with a dot; what failed with the glyph every error has.
+const DOT = { warning: "working", success: "done", info: "accent" };
 
 // Herdr's own alerts carry a state: the agent's mark, its name, the glyph and
 // word its row shows, what it asks, and Review, which only opens the terminal.
@@ -57,7 +55,6 @@ export default class Toast extends View {
     // The machine that refused the key: Herdr names it, and a mod may pass on the core's own words.
     const login = p.login ?? /^([a-z0-9][a-z0-9_.-]{0,31}) needs login; run hc machine login \1$/.exec(p.body ?? "")?.[1];
     const body = login ? `${login} ${LOST.refused}.` : p.body;
-    const glyph = GLYPH[p.level];
     // An error stays until it was seen, so it can be put away.
     const failed = p.level === "error";
     const text = (value) => p.fitHeight
@@ -78,7 +75,7 @@ export default class Toast extends View {
         closeOverlay(p.overlay);
       })
       .child(p.icon ? image(p.icon).size(16).flex_none()
-        : glyph ? svg(glyph.icon).size(16).flex_none().text_color(hue(t, glyph.color))
+        : failed ? svg(STATES.error.icon).size(16).flex_none().text_color(hue(t, STATES.error.color))
           : div().size(8).rounded(4).flex_none().bg(t[DOT[p.level] ?? "accent"] ?? t.blocked))
       .child(
         v_flex()

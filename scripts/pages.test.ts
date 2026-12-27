@@ -211,8 +211,8 @@ test("an error notice leads with the error glyph and can be put away, others by 
   press(hide);
   expect(did).toEqual(["n1"]);
   const made_ = notified({ level: "success", title: "Committed in repo-a" }).drawn;
-  expect([icon(made_).args[0], byId(made_, "toast-hide")]).toEqual(["mods/workspace-chrome/circle-check-filled.svg", undefined]);
-  expect(icon(notified({ title: "Copied" }).drawn)).toBeUndefined();
+  // What only tells something keeps its dot, and leaves by itself.
+  expect([icon(made_), byId(made_, "toast-hide")]).toEqual([undefined, undefined]);
 });
 
 test("a command a machine refused says what it did not do, why in the row's words, and offers Log in", () => {
