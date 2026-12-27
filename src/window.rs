@@ -215,7 +215,6 @@ fn state_path(name: &str) -> PathBuf {
     file(&format!("layouts/.state/{name}.json"))
 }
 
-/// The clicks on a layout (layout_sync.rs), none if unreadable.
 /// The look the main window will open with, for the screens before it: the
 /// person's, on the layout they last used.
 pub(crate) fn first_look(dark: bool) -> settings::Settings {
@@ -245,6 +244,7 @@ pub(crate) fn aside(path: &std::path::Path, tag: &str) -> PathBuf {
 }
 
 /// Writes through a temporary file and a rename, so a reader never sees half
+/// The clicks on a layout (layout_sync.rs), none if unreadable.
 /// a file. Says whether it worked.
 fn write_atomic(path: &std::path::Path, text: &str) -> bool {
     match crate::persist::write_atomic(path, text) {

@@ -91,6 +91,16 @@ test("a click runs the row it was drawn on, and rows keep their own ids", () => 
   expect(did).toEqual([["shut", "o"], ["pane.close"]]);
 });
 
+test("choosing a row that no longer applies draws the menu as it is now", () => {
+  for (const [{ menu, did, finish }, given] of [[paneMenu(), cx], [sidebarMenu({ menu: "agent", agent: "t1" }), theme()]] as any[]) {
+    const esc = row(menu.render(given), "Send Esc");
+    finish();
+    let drawn = 0;
+    esc.calls.on_click[0]({}, { ...cx, notify: () => { drawn += 1; } });
+    expect([did, drawn]).toEqual([[], 1]);
+  }
+});
+
 test("Help leads to the welcome, which nothing opens by itself", () => {
   const did: any[] = [];
   const Help = load(["defaults/mods/help/main.js"], { ...gpui, Input: { new: el }, theme, keys: () => [], window: () => ({}), layout: () => null, settings: () => ({}), props: () => ({ overlay: "o" }), closeOverlay: (o: string) => did.push(o), run: (n: string) => did.push(n) }, "Help");

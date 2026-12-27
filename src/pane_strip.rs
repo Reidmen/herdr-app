@@ -94,7 +94,7 @@ enum Part {
 /// names it, its word.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Lead {
-    icon: &'static str,
+    icon: gpui::SharedString,
     tint: &'static str,
     word: Option<&'static str>,
 }
@@ -116,16 +116,16 @@ pub fn mark(kind: Kind) -> (&'static str, &'static str) {
 }
 
 fn lead(line: &Line, flat: bool) -> Option<Lead> {
-    let asking = |icon, kind: Kind| Some(Lead { icon, tint: ask(), word: Some(kind.word()) });
     match line {
         // The keys to press say it all.
         Line::Asking(Kind::Permission | Kind::Error) => None,
-        Line::Asking(kind @ Kind::Question) => asking("mods/workspace-chrome/help-circle-filled.svg", *kind),
-        Line::Asking(kind @ Kind::SignIn) => asking("mods/workspace-chrome/key-filled.svg", *kind),
-        Line::Asking(kind @ Kind::NeedsYou) => asking("mods/workspace-chrome/user-exclamation-filled.svg", *kind),
+        Line::Asking(kind) => {
+            let (name, tint) = mark(*kind);
+            Some(Lead { icon: format!("mods/workspace-chrome/{name}.svg").into(), tint, word: Some(kind.word()) })
+        }
         // The flat style's row, header and notice have said it with the same glyph.
         Line::Away { .. } if flat => None,
-        Line::Away { state, .. } => Some(Lead { icon: state.icon(), tint: state.tint(), word: None }),
+        Line::Away { state, .. } => Some(Lead { icon: state.icon().into(), tint: state.tint(), word: None }),
     }
 }
 
@@ -349,7 +349,7 @@ mod tests {
     fn a_line_leads_with_a_drawing_that_is_there() {
         for line in [Kind::Question, Kind::SignIn, Kind::NeedsYou].map(Line::Asking) {
             let icon = lead(&line, true).unwrap().icon;
-            assert!(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("defaults").join(icon).exists(), "{icon}");
+            assert!(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("defaults").join(&*icon).exists(), "{icon}");
         }
         assert_eq!(lead(&Line::Asking(Kind::Permission), true), None);
         let away = Line::Away { machine: "vps".into(), state: AwayState::Offline, since_ms: 0 };

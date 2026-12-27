@@ -167,7 +167,7 @@ export default class Menu extends View {
   // place is not what was chosen.
   choose(drawn, cx) {
     const it = items(props(), this.git).find((now) => nameOf(now) === drawn.key);
-    if (!it) return cx.notify();
+    if (!it) return;
     const { overlay } = props() ?? {};
     if (it[1] === "terminal.send_key") return sendEsc(it[2].terminal, () => closeOverlay(overlay));
     closeOverlay(overlay);
