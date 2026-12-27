@@ -206,7 +206,7 @@ pub fn of(app: Option<&str>, argv: &[String]) -> Value {
 /// How the app calls an agent ("Kiro finished"), from its 7501 `app`: the
 /// name `of` shows for it (the person's `programs.json` included), else the `app`.
 pub fn name(app: &str) -> String {
-    TABLE.with(|t| find(&t.borrow(), app).map(|(key, e)| e.name.clone().unwrap_or_else(|| key.to_owned()))).unwrap_or_else(|| app.to_owned())
+    TABLE.with(|t| find(&t.borrow(), app).map(|(key, e)| e.name.clone().unwrap_or_else(|| key.to_owned()))).unwrap_or_else(|| crate::model::plain(app, crate::model::MESSAGE_MAX))
 }
 
 /// An agent's 7501 `app` as a name Herdr ships (`claude` for `claude-code`),
@@ -362,7 +362,8 @@ fn resolve(t: &Table, app: Option<&str>, argv: &[String]) -> Value {
 fn shown(key: &str, e: &Entry, name: Option<&str>, shell: bool, agent: bool) -> Value {
     json!({
         "key": key,
-        "name": name.map(str::to_owned).or_else(|| e.name.clone()).unwrap_or_else(|| key.to_owned()),
+        // A name nobody listed is the program's own word for itself.
+        "name": name.map(|name| crate::model::plain(name, crate::model::MESSAGE_MAX)).or_else(|| e.name.clone()).unwrap_or_else(|| key.to_owned()),
         "icon": e.icon,
         "tint": e.tint.unwrap_or(true),
         "tile": e.tile,

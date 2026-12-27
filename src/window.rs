@@ -8401,6 +8401,26 @@ export default class Card extends View {
         };
         let listed = |n: usize| json!({ "terminals": (0..n).map(|i| json!({
             "address": format!("t{i}"), "state": "live", "name": format!("agent {i}"), "status": { "state": "error", "msg": "relation exists" }
+    /// What a mod draws in a row or a tooltip is the listing's word for it.
+    #[gpui::test]
+    fn what_an_agent_calls_itself_is_plain_text_in_a_listing(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        let empty = "import { div } from 'gpui-kit'; export default () => div();";
+        let (view, cx) = open_window(cx, "plain-names", empty, json!({ "id": "root", "type": "column", "children": [
+            { "id": "work", "type": "block", "content": { "tab": "active" } }
+        ] }));
+        view.update_in(cx, |this, window, cx| {
+            this.terminals_listed(json!({ "terminals": [{
+                "address": "t0", "state": "live", "name": "\u{202e}check\u{200b}er", "title": "\u{2839} Fix\u{7} it",
+                "status": { "state": "working", "app": format!("my\u{202e}agent{}", "x".repeat(5000)) }
+            }] }), window, cx);
+            let t = &this.live["t0"];
+            assert_eq!((&t["name"], &t["title"]), (&json!("checker"), &json!("Fix it")));
+            let program = t["program"]["name"].as_str().unwrap();
+            assert!(program.starts_with("myagentx") && program.chars().count() == crate::model::MESSAGE_MAX, "{program}");
+        });
+    }
+
         })).collect::<Vec<Value>>() });
         view.update_in(cx, |this, window, cx| {
             this.window_active = false;
