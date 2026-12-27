@@ -32,5 +32,6 @@ export function question(end, state, machine = "Its machine", act = CLOSING) {
   if (end.unread) return `${who} may still run something behind its prompt.\n${act.does} ends it.`;
   const [doing, on] = DOING[state] ?? ["is running", "in"];
   const what = !task ? doing : on ? `${doing} ${on} "${task}"` : `${doing} "${task}"`;
-  return `${who}${end.helper ? ", a helper," : ""} ${what}.\n${act.does} ends it.`;
+  // Its shell passes no hangup on to it (dash).
+  return `${who}${end.helper ? ", a helper," : ""} ${what}.\n${act.does} ${end.stays ? "may not end" : "ends"} it.`;
 }

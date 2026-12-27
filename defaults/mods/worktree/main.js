@@ -463,7 +463,7 @@ export default class Worktree extends View {
       .when(remove && this.dirty, (el) => el.child(danger("It has uncommitted changes: they will be lost.")))
       // A long list scrolls; the two answers stay.
       .when(remove && !blocked && ends.length > 0, (el) => el.child(v_flex().id("wt-ends").flex_none().max_h(150).overflow_y_scroll()
-        .children(ends.map((end) => danger(`${end.name}${end.helper ? ", a helper," : ""} ${doing(end)}: it ends.`)))))
+        .children(ends.map((end) => danger(`${end.name}${end.helper ? ", a helper," : ""} ${doing(end)}: it ${end.stays ? "may go on" : "ends"}.`)))))
       .when(remove && this.unpushed.length > 0, (el) => el.child(danger(`Submodule ${this.unpushed.join(", ")} has commits that aren't pushed anywhere: they will be lost.`)))
       .when(!remove && !blocked, (el) => el.child(div().flex_none().pt(10).child(field(t, this.input))))
       .children(this.wrong(t))

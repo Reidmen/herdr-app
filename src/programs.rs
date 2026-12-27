@@ -245,7 +245,7 @@ pub fn is_agent(argv: &[String]) -> bool { sits_in(argv).as_deref() == Some("age
 /// Whether `inner`, which `outer` started, is no program of its own to a person: man's
 /// less, an agent's own agents, the `vim x` of `sudo vim x`. Another text in an editor is.
 pub fn part(outer: &[String], inner: &[String]) -> bool {
-    let kind = sits_in(inner);
+    let (outer, kind) = (typed(outer), sits_in(inner));
     let texts: Vec<String> = inner.iter().skip(1).filter(|word| !word.starts_with('-')).cloned().collect();
     kind.is_some() && kind == sits_in(outer) && (matches!(kind.as_deref(), Some("agent" | "pager")) || outer.ends_with(&texts))
 }
@@ -346,6 +346,23 @@ fn find<'a>(t: &'a Table, name: &str) -> Option<(&'a str, &'a Entry)> {
     }
 }
 
+/// What Herdr's own launcher line starts; None: it is no such line. The app starts
+/// commands in the person's shell: `zsh -ic '"$@"; exec "$0" -i' zsh <cmd>...`, or fish's
+/// `command $argv[2..]; exec $argv[1] -i`; on macOS both as login shells (`-lic`, `-li`).
+fn launched<'a>(t: &Table, argv: &'a [String]) -> Option<&'a [String]> {
+    let ours = argv.len() > 4
+        && t.shells.iter().any(|s| s == base(&argv[0]))
+        && argv[1].starts_with('-')
+        && argv[1].ends_with('c')
+        && (argv[2].contains("\"$@\"") || matches!(argv[2].as_str(), "command $argv[2..]; exec $argv[1] -i" | "command $argv[2..]; exec $argv[1] -li"));
+    ours.then(|| &argv[4..])
+}
+
+/// A command line without Herdr's launcher in front of it.
+pub fn typed(argv: &[String]) -> &[String] {
+    TABLE.with(|t| launched(&t.borrow(), argv)).unwrap_or(argv)
+}
+
 fn resolve(t: &Table, app: Option<&str>, argv: &[String]) -> Value {
     if let Some(app) = app.filter(|a| !a.is_empty()) {
         return match find(t, app) {
@@ -353,16 +370,7 @@ fn resolve(t: &Table, app: Option<&str>, argv: &[String]) -> Value {
             None => shown("agent", t.programs.get("agent").unwrap_or(&Entry::default()), Some(app), false, true),
         };
     }
-    // The app starts commands in the person's shell: `zsh -ic '"$@"; exec "$0" -i' zsh <cmd>...`,
-    // or fish's `command $argv[2..]; exec $argv[1] -i`; on macOS both as login shells (`-lic`, `-li`).
-    if argv.len() > 4
-        && t.shells.iter().any(|s| s == base(&argv[0]))
-        && argv[1].starts_with('-')
-        && argv[1].ends_with('c')
-        && (argv[2].contains("\"$@\"") || matches!(argv[2].as_str(), "command $argv[2..]; exec $argv[1] -i" | "command $argv[2..]; exec $argv[1] -li"))
-    {
-        return resolve(t, None, &argv[4..]);
-    }
+    if let Some(started) = launched(t, argv) { return resolve(t, None, started); }
     // On Windows: `pwsh -NoExit -Command "& 'codex' ..."`.
     if argv.len() == 4
         && t.shells.iter().any(|s| s == base(&argv[0]))

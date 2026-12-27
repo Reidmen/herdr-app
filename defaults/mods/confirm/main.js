@@ -103,6 +103,7 @@ export default class Confirm extends View {
 
   row(t, end, i) {
     const mark = this.mark(t, stateNow(end));
+    const maybe = mark ? null : end.unread && end.held ? "Maybe an editor or pager" : end.stays ? "May go on" : null;
     return h_flex()
       .id(end.job ? `end-${end.terminal}-${i}` : `end-${end.terminal}`)
       .tooltip(end.name)
@@ -114,8 +115,9 @@ export default class Confirm extends View {
       // A long name gives way, never what it is.
       .child(h_flex().flex_1().min_w(0).text_color(t.foreground)
         .child(div().min_w(0).truncate().child(end.name))
-        .when(Boolean(end.helper), (el) => el.child(div().flex_none().child(", a helper")))
-        .when(Boolean(end.unread && end.held), (el) => el.child(div().flex_none().child(", maybe an editor or pager"))))
+        .when(Boolean(end.helper), (el) => el.child(div().flex_none().child(", a helper"))))
+      // Where a state would stand: what can't be told for sure.
+      .when(Boolean(maybe), (el) => el.child(div().flex_none().text_size(13).text_color(t.dim).child(maybe)))
       .when(Boolean(mark), (el) => el.child(mark));
   }
 
@@ -136,7 +138,8 @@ export default class Confirm extends View {
         .child(div().absolute().left(0).top(2).child(this.mark(t, state, null))));
     }
     // A long list scrolls: how many is said first.
-    return box.child(text(ends.length > MANY ? `${act.does} ends all ${ends.length} of these.` : `${act.does} ends all of these.`)).children(rows());
+    const which = ends.some((end) => end.stays) ? "these, but for what may go on" : ends.length > MANY ? `all ${ends.length} of these` : "all of these";
+    return box.child(text(`${act.does} ends ${which}.`)).children(rows());
   }
 
   // The dialog keeps the keyboard and rings the pill it is on, so the pills

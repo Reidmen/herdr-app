@@ -22,6 +22,8 @@ pub struct Job {
     /// It is an agent, an editor or a pager. One that another program opened
     /// (`git commit`'s vi) is told as a job too, wherever it is.
     pub held: bool,
+    /// Its shell passes no hangup on (dash), so it may go on after the close.
+    pub stays: bool,
 }
 
 /// What was read of a terminal.
@@ -47,6 +49,8 @@ struct Process {
     argv: Vec<String>,
     /// Ended, and nobody has asked for its exit code yet.
     over: bool,
+    /// Held by Ctrl+Z, say: the system ends it with its shell.
+    stopped: bool,
     parent: u64,
     group: u64,
     /// None where a system doesn't tell.
@@ -78,6 +82,7 @@ pub fn read(pid: u64, told: Option<u64>) -> Option<Found> {
 fn once(pid: u64, told: Option<u64>) -> Option<Found> {
     let Look::At(own) = system::look(pid) else { return None };
     let told = told.unwrap_or(pid);
+    let all = system::Table::read();
     let (group, over) = match system::look(told) {
         Look::At(at) => (at.group, at.over),
         // The one that led its group.
@@ -89,7 +94,7 @@ fn once(pid: u64, told: Option<u64>) -> Option<Found> {
     let mut line = above(told, pid);
     if let Some(front) = own.front {
         // The one that led its group may be gone, and the others go on: `seq 9 | less`.
-        let group = std::iter::once(front).chain(system::group(front));
+        let group = std::iter::once(front).chain(all.group(front));
         line.extend(group.map(|at| above(at, pid)).find(|line| !line.is_empty()).unwrap_or_default());
     }
     line.extend([pid, told]);
@@ -98,29 +103,34 @@ fn once(pid: u64, told: Option<u64>) -> Option<Found> {
     let mut jobs = Vec::new();
     for &shell in &line {
         // Only a shell has jobs: what a program started is its own.
-        if !matches!(system::look(shell), Look::At(at) if is_shell(&at.argv)) { continue; }
-        for child in system::children(shell)? {
+        let Look::At(Process { argv, .. }) = system::look(shell) else { continue };
+        if !is_shell(&argv) { continue; }
+        for child in all.children(shell)? {
             if line.contains(&child) { continue; }
             match system::look(child) {
                 Look::Gone => {}
-                Look::Hidden => jobs.push(Job { pid: child, argv: Vec::new(), behind: true, group: child, held: false }),
+                Look::Hidden => jobs.push(Job { pid: child, argv: Vec::new(), behind: true, group: child, held: false, stays: false }),
                 Look::At(at) if at.over || at.session.is_some() && own.session.is_some() && at.session != own.session => {}
-                Look::At(at) => jobs.push(Job { pid: child, behind: at.group != group, group: at.group, held: crate::programs::held(&at.argv), argv: at.argv }),
+                Look::At(at) => jobs.push(Job { pid: child, behind: at.group != group, group: at.group, held: crate::programs::held(&at.argv),
+                    // What has the foreground is told by the system.
+                    stays: !at.stopped && own.front.is_some_and(|front| front != at.group) && !hangs_up(&argv), argv: at.argv }),
             }
         }
     }
-    let first = std::iter::once(pid).chain(system::group(group)).chain(own.front.into_iter().flat_map(system::group));
-    let (held, blind) = held(first, own.session);
+    let first = std::iter::once(pid).chain(all.group(group)).chain(own.front.into_iter().flat_map(|front| all.group(front)));
+    let (held, blind) = held(first, own.session, &all);
     for (pid, at) in held {
-        if pid != told { jobs.push(Job { pid, behind: at.group != group, group: at.group, held: true, argv: at.argv }); }
+        if pid != told { jobs.push(Job { pid, behind: at.group != group, group: at.group, held: true, stays: false, argv: at.argv }); }
     }
     jobs.sort_by_key(|job| job.pid);
     jobs.dedup_by_key(|job| job.pid);
     // Windows tells neither: there the core's word has to do.
     let prompt = if cfg!(windows) { told == pid } else {
         own.front == Some(own.group) && is_shell(&own.argv) && match system::edits(pid) {
-            Some(false) if has_editor(&own.argv) => false,
-            edits => edits == Some(true) || waits(pid),
+            // `read -n1` gets single keys too, but with Enter as a line's end.
+            Some((true, enter)) => enter || !matches!(name(&own.argv).as_str(), "bash" | "zsh"),
+            Some(_) if has_editor(&own.argv) => false,
+            _ => waits(pid),
         }
     };
     Some(Found { jobs, over, prompt, blind })
@@ -129,8 +139,17 @@ fn once(pid: u64, told: Option<u64>) -> Option<Found> {
 /// Whether this shell edits the line at its prompt itself, which `edits` tells for sure.
 fn has_editor(argv: &[String]) -> bool {
     const EDITS: &[&str] = &["bash", "zsh", "fish", "nu", "elvish", "xonsh", "tcsh", "ion", "pwsh", "powershell"];
-    let shell = crate::programs::of(None, &argv[..argv.len().min(1)]);
-    shell["name"].as_str().is_some_and(|name| EDITS.contains(&name)) && !argv.iter().any(|word| word == "--noediting")
+    EDITS.contains(&name(argv).as_str()) && !argv.iter().any(|word| word == "--noediting")
+}
+
+/// Whether this shell passes a hangup on to its jobs. fish does only when it was given
+/// no command, dash never.
+fn hangs_up(argv: &[String]) -> bool {
+    match name(argv).as_str() { "bash" | "zsh" => true, "fish" => !argv.get(1).is_some_and(|word| word.starts_with('-') && word.ends_with('c')), _ => false }
+}
+
+fn name(shell: &[String]) -> String {
+    crate::programs::of(None, &shell[..shell.len().min(1)])["name"].as_str().unwrap_or_default().to_owned()
 }
 
 /// Whether a shell without a line editor (dash) waits for its terminal: several looks
@@ -138,7 +157,7 @@ fn has_editor(argv: &[String]) -> bool {
 fn waits(pid: u64) -> bool {
     let Some((sure, first)) = system::pulse(pid) else { return false };
     // Where the system doesn't tell what it waits for, it could be a child.
-    if !sure && system::children(pid).is_none_or(|children| !children.is_empty()) { return false; }
+    if !sure && system::Table::read().children(pid).is_none_or(|children| !children.is_empty()) { return false; }
     (0..3).all(|_| {
         std::thread::sleep(std::time::Duration::from_millis(5));
         system::pulse(pid).is_some_and(|(_, now)| now == first)
@@ -146,9 +165,9 @@ fn waits(pid: u64) -> bool {
 }
 
 /// The agents, editors and pagers among these and all they started, but for one that
-/// is a part of another (`man`'s less), and whether some of it can't be read.
-fn held(first: impl Iterator<Item = u64>, session: Option<u64>) -> (Vec<(u64, Process)>, bool) {
-    let started = system::started();
+/// is a part of another (`man`'s less), and whether some of it can't be read. A shell is
+/// none of them, whatever its command line names: Herdr starts `claude` in one.
+fn held(first: impl Iterator<Item = u64>, session: Option<u64>, all: &system::Table) -> (Vec<(u64, Process)>, bool) {
     // Windows tells no groups, and loses what a program there started for another.
     let (mut found, mut blind, mut seen) = (Vec::new(), cfg!(windows), std::collections::HashSet::new());
     for pid in first {
@@ -163,14 +182,14 @@ fn held(first: impl Iterator<Item = u64>, session: Option<u64>) -> (Vec<(u64, Pr
                     // one. What has a session and no terminal lives on, with all it started.
                     let apart = at.session.is_some() && session.is_some() && at.session != session;
                     if at.over || apart && at.front.is_none() { continue; }
-                    if crate::programs::held(&at.argv) {
+                    if !is_shell(&at.argv) && crate::programs::held(&at.argv) {
                         let part = inside.as_ref().is_some_and(|outer| crate::programs::part(outer, &at.argv));
                         inside = Some(at.argv.clone());
                         if !part { found.push((pid, at)); }
                     }
                 }
             }
-            next.extend(started(pid).into_iter().map(|child| (child, inside.clone())));
+            next.extend(all.children(pid).unwrap_or_default().into_iter().map(|child| (child, inside.clone())));
         }
     }
     (found, blind)
@@ -201,16 +220,18 @@ fn unseen(pid: u64) -> Look {
     if there { Look::Hidden } else { Look::Gone }
 }
 
-/// Whether this terminal gives each key as it is typed. A shell's line editor has it so
-/// at the prompt alone: what the shell runs, also from one command to the next, gets lines.
-/// None where it can't be opened.
+/// Whether this terminal gives each key as it is typed, and Enter as the key it is. A
+/// shell's line editor has it so at the prompt alone: what the shell runs, also from one
+/// command to the next, gets lines. None where it can't be opened.
 #[cfg(unix)]
-fn by_key(terminal: &str) -> Option<bool> {
+fn by_key(terminal: &str) -> Option<(bool, bool)> {
     use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
     let Ok(file) = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK).open(terminal) else { return None };
     let mut modes = std::mem::MaybeUninit::<libc::termios>::zeroed();
     let read = unsafe { libc::tcgetattr(file.as_raw_fd(), modes.as_mut_ptr()) } == 0;
-    read.then(|| unsafe { modes.assume_init() }.c_lflag & libc::ICANON == 0)
+    if !read { return None; }
+    let modes = unsafe { modes.assume_init() };
+    Some((modes.c_lflag & libc::ICANON == 0, modes.c_iflag & libc::ICRNL == 0 || modes.c_iflag & libc::INLCR != 0))
 }
 
 #[cfg(target_os = "linux")]
@@ -221,18 +242,19 @@ mod system {
         stat(pid).map_or_else(|| unseen(pid), Look::At)
     }
 
-    pub fn children(pid: u64) -> Option<Vec<u64>> {
-        std::fs::read_dir("/proc").ok()?;
-        std::fs::read_dir(format!("/proc/{pid}/task")).ok()?;
-        Some(started()(pid))
-    }
+    /// All that runs, with what started it and its group, read at once.
+    pub struct Table(Vec<(u64, u64, u64)>);
 
-    /// What each process started, all read at once.
-    pub fn started() -> impl Fn(u64) -> Vec<u64> {
+    impl Table {
         // The whole table: kernels can be built without the lists of children.
-        let all: Vec<(u64, u64)> = numbers("/proc").filter_map(|pid| Some((pid, parent(pid)?))).collect();
-        move |pid| {
-            let mut found: Vec<u64> = all.iter().filter(|(_, parent)| *parent == pid).map(|(child, _)| *child).collect();
+        pub fn read() -> Self { Self(numbers("/proc").filter_map(|pid| { let (parent, group) = place(pid)?; Some((pid, parent, group)) }).collect()) }
+
+        pub fn group(&self, group: u64) -> Vec<u64> { self.0.iter().filter(|at| at.2 == group).map(|at| at.0).collect() }
+
+        /// None once it is gone, or where nothing can be read.
+        pub fn children(&self, pid: u64) -> Option<Vec<u64>> {
+            std::fs::read_dir(format!("/proc/{pid}/task")).ok()?;
+            let mut found: Vec<u64> = self.0.iter().filter(|at| at.1 == pid).map(|at| at.0).collect();
             // Those lists also name what a `/proc` mounted with `hidepid` leaves out.
             for thread in numbers(&format!("/proc/{pid}/task")) {
                 let list = std::fs::read_to_string(format!("/proc/{pid}/task/{thread}/children")).unwrap_or_default();
@@ -240,7 +262,7 @@ mod system {
             }
             found.sort_unstable();
             found.dedup();
-            found
+            Some(found)
         }
     }
 
@@ -248,7 +270,7 @@ mod system {
         std::fs::read_dir(folder).into_iter().flatten().flatten().filter_map(|entry| entry.file_name().to_str()?.parse().ok())
     }
 
-    pub fn edits(pid: u64) -> Option<bool> { by_key(&format!("/proc/{pid}/fd/0")) }
+    pub fn edits(pid: u64) -> Option<(bool, bool)> { by_key(&format!("/proc/{pid}/fd/0")) }
 
     /// None unless it sleeps, on its terminal where the kernel tells (then true); and what
     /// it, and what ran for it, did so far: times, faults, and how often it woke.
@@ -257,14 +279,27 @@ mod system {
         if rest.first()? != "S" { return None; }
         let on = std::fs::read_to_string(format!("/proc/{pid}/wchan")).unwrap_or_default();
         let told = !matches!(on.as_str(), "" | "0");
-        if told && !matches!(on.as_str(), "wait_woken" | "n_tty_read") { return None; }
+        if told && (!matches!(on.as_str(), "wait_woken" | "n_tty_read") || held_up(pid)) { return None; }
         let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
         let woke = status.lines().filter(|line| line.contains("ctxt_switches")).map(str::to_owned);
         Some((told, rest.get(7..15)?.iter().cloned().chain(woke).collect()))
     }
 
-    pub fn group(group: u64) -> Vec<u64> {
-        numbers("/proc").filter(|pid| line(*pid).and_then(|(_, rest)| rest.get(2)?.parse().ok()) == Some(group)).collect()
+    /// Whether it may not write to its terminal now: it is held up by Ctrl+S, or full.
+    fn held_up(pid: u64) -> bool {
+        use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+        let Ok(file) = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK).open(format!("/proc/{pid}/fd/0")) else { return false };
+        let mut ask = libc::pollfd { fd: file.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
+        let ready = unsafe { libc::poll(&mut ask, 1, 0) };
+        ready == 0
+    }
+
+    /// What started it, and its group. Of every process there is, so nothing else is kept.
+    fn place(pid: u64) -> Option<(u64, u64)> {
+        let line = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+        let end = line.iter().rposition(|byte| *byte == b')')?;
+        let mut rest = std::str::from_utf8(&line[end + 1..]).ok()?.split_ascii_whitespace().skip(1).map(str::parse);
+        Some((rest.next()?.ok()?, rest.next()?.ok()?))
     }
 
     /// The name, and the fields after it.
@@ -274,10 +309,6 @@ mod system {
         // The name is in brackets and may hold any character, brackets too.
         let (name, rest) = line.split_once('(')?.1.rsplit_once(')')?;
         Some((name.to_owned(), rest.split_whitespace().map(str::to_owned).collect()))
-    }
-
-    fn parent(pid: u64) -> Option<u64> {
-        line(pid)?.1.get(1)?.parse().ok()
     }
 
     fn stat(pid: u64) -> Option<Process> {
@@ -290,6 +321,7 @@ mod system {
         Some(Process {
             argv,
             over: matches!(rest.first()?.as_str(), "Z" | "X"),
+            stopped: matches!(rest.first()?.as_str(), "T" | "t"),
             parent: field(1)?.try_into().ok()?,
             group: field(2)?.try_into().ok()?,
             session: field(3)?.try_into().ok(),
@@ -311,6 +343,7 @@ mod system {
         Look::At(Process {
             argv: vec![name],
             over: at.pbi_status == libc::SZOMB,
+            stopped: at.pbi_status == libc::SSTOP,
             parent: at.pbi_ppid.into(),
             group: at.pbi_pgid.into(),
             session: u64::try_from(session).ok(),
@@ -321,7 +354,16 @@ mod system {
     /// `PROC_PGRP_ONLY` of `sys/proc_info.h`.
     const IN_GROUP: u32 = 2;
 
-    pub fn group(group: u64) -> Vec<u64> {
+    /// Asked of the kernel each time, which has it at hand.
+    pub struct Table;
+
+    impl Table {
+        pub fn read() -> Self { Self }
+        pub fn group(&self, of: u64) -> Vec<u64> { group(of) }
+        pub fn children(&self, of: u64) -> Option<Vec<u64>> { children(of) }
+    }
+
+    fn group(group: u64) -> Vec<u64> {
         let Ok(group) = u32::try_from(group) else { return Vec::new() };
         let mut pids = vec![0 as libc::pid_t; 1024];
         // This one says how many bytes it filled.
@@ -330,7 +372,7 @@ mod system {
         pids.into_iter().filter_map(|pid| u64::try_from(pid).ok()).filter(|pid| *pid > 0).collect()
     }
 
-    pub fn children(pid: u64) -> Option<Vec<u64>> {
+    fn children(pid: u64) -> Option<Vec<u64>> {
         let pid = i32::try_from(pid).ok()?;
         let mut room = 64;
         loop {
@@ -345,13 +387,16 @@ mod system {
         }
     }
 
-    pub fn started() -> impl Fn(u64) -> Vec<u64> { |pid| children(pid).unwrap_or_default() }
+    unsafe extern "C" {
+        /// Of `stdlib.h`; `devname` has one buffer for every thread.
+        fn devname_r(dev: libc::dev_t, kind: libc::mode_t, name: *mut libc::c_char, size: libc::c_int) -> *mut libc::c_char;
+    }
 
-    pub fn edits(pid: u64) -> Option<bool> {
+    pub fn edits(pid: u64) -> Option<(bool, bool)> {
         let at = i32::try_from(pid).ok().and_then(info)?;
-        let name = unsafe { libc::devname(at.e_tdev as libc::dev_t, libc::S_IFCHR) };
-        if name.is_null() { return None; }
-        by_key(&format!("/dev/{}", unsafe { std::ffi::CStr::from_ptr(name) }.to_string_lossy()))
+        let mut name = [0 as libc::c_char; 128];
+        if unsafe { devname_r(at.e_tdev as libc::dev_t, libc::S_IFCHR, name.as_mut_ptr(), name.len() as libc::c_int) }.is_null() { return None; }
+        by_key(&format!("/dev/{}", unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) }.to_string_lossy()))
     }
 
     /// What it did so far: times, faults, and how often it ran. What it waits for isn't told.
@@ -386,29 +431,24 @@ mod system {
     pub fn look(pid: u64) -> Look {
         let Some(table) = table() else { return Look::Hidden };
         match table.into_iter().find(|(at, ..)| *at == pid) {
-            Some((_, parent, name)) => Look::At(Process { argv: vec![name], over: false, parent, group: pid, session: None, front: None }),
+            Some((_, parent, name)) => Look::At(Process { argv: vec![name], over: false, stopped: false, parent, group: pid, session: None, front: None }),
             None => Look::Gone,
         }
     }
 
-    pub fn children(pid: u64) -> Option<Vec<u64>> {
-        Some(of(&table()?, pid))
+    /// All that runs, read at once.
+    pub struct Table(Option<Vec<(u64, u64, String)>>);
+
+    impl Table {
+        pub fn read() -> Self { Self(table()) }
+        pub fn group(&self, group: u64) -> Vec<u64> { vec![group] }
+        pub fn children(&self, pid: u64) -> Option<Vec<u64>> {
+            // A console's own host isn't something the shell runs.
+            Some(self.0.as_ref()?.iter().filter(|(at, parent, name)| *parent == pid && *at != pid && !name.eq_ignore_ascii_case("conhost.exe")).map(|(at, ..)| *at).collect())
+        }
     }
 
-    /// What each process started, all read at once.
-    pub fn started() -> impl Fn(u64) -> Vec<u64> {
-        let all = table().unwrap_or_default();
-        move |pid| of(&all, pid)
-    }
-
-    fn of(all: &[(u64, u64, String)], pid: u64) -> Vec<u64> {
-        // A console's own host isn't something the shell runs.
-        all.iter().filter(|(at, parent, name)| *parent == pid && *at != pid && !name.eq_ignore_ascii_case("conhost.exe")).map(|(at, ..)| *at).collect()
-    }
-
-    pub fn group(group: u64) -> Vec<u64> { vec![group] }
-
-    pub fn edits(_pid: u64) -> Option<bool> { None }
+    pub fn edits(_pid: u64) -> Option<(bool, bool)> { None }
     pub fn pulse(_pid: u64) -> Option<(bool, Vec<String>)> { None }
 
     /// Every process, the one that started it and its name; None unless all were read.
@@ -433,10 +473,13 @@ mod system {
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 mod system {
     pub fn look(_pid: u64) -> super::Look { super::Look::Hidden }
-    pub fn children(_pid: u64) -> Option<Vec<u64>> { None }
-    pub fn group(_group: u64) -> Vec<u64> { Vec::new() }
-    pub fn started() -> impl Fn(u64) -> Vec<u64> { |_| Vec::new() }
-    pub fn edits(_pid: u64) -> Option<bool> { None }
+    pub struct Table;
+    impl Table {
+        pub fn read() -> Self { Self }
+        pub fn children(&self, _pid: u64) -> Option<Vec<u64>> { None }
+        pub fn group(&self, _group: u64) -> Vec<u64> { Vec::new() }
+    }
+    pub fn edits(_pid: u64) -> Option<(bool, bool)> { None }
     pub fn pulse(_pid: u64) -> Option<(bool, Vec<String>)> { None }
 }
 
@@ -518,6 +561,8 @@ pub(crate) mod tests {
         }
     }
 
+    fn children(pid: u64) -> Option<Vec<u64>> { system::Table::read().children(pid) }
+
     fn there(pid: u64) -> bool { matches!(system::look(pid), Look::At(at) if !at.over) }
 
     fn gone(pid: u64) -> bool {
@@ -544,7 +589,7 @@ pub(crate) mod tests {
             assert!(Instant::now() < end);
             std::thread::sleep(Duration::from_millis(20));
         };
-        assert!(system::children(shell.pid as u64).unwrap().contains(&apart));
+        assert!(children(shell.pid as u64).unwrap().contains(&apart));
         let mut jobs = shell.read(None);
         while jobs.len() != 2 || jobs.iter().any(|job| job.pid == apart) {
             assert!(Instant::now() < end, "{jobs:?}");
@@ -631,13 +676,13 @@ pub(crate) mod tests {
         shell.say("bash -c 'exec -a man perl -e \"if (!fork) { exec { q(perl) } q(less), q(-e), q(sleep 100) } sleep 100\" 1031' &");
         shell.say("bash -c 'exec -a claude perl -MPOSIX -e \"if (!fork) { exec { q(perl) } q(vi), q(-e), q(sleep 100) } if (!fork) { POSIX::setsid(); exec { q(perl) } q(nano), q(-e), q(sleep 100) } sleep 100\" 1032' &");
         let end = Instant::now() + Duration::from_secs(20);
-        let all = |shell: &Terminal| system::children(shell.pid as u64).unwrap().into_iter().map(|pid| system::children(pid).unwrap().len()).sum::<usize>();
+        let all = |shell: &Terminal| children(shell.pid as u64).unwrap().into_iter().map(|pid| children(pid).unwrap().len()).sum::<usize>();
         let told = |shell: &Terminal| { let mut names: Vec<_> = shell.read(None).into_iter().map(|job| job.argv[0].clone()).collect(); names.sort(); names };
         while all(&shell) != 3 || told(&shell) != ["claude", "man", "vi"] {
             assert!(Instant::now() < end, "{:?}", told(&shell));
             std::thread::sleep(Duration::from_millis(20));
         }
-        let children: Vec<u64> = system::children(shell.pid as u64).unwrap().into_iter().flat_map(|pid| system::children(pid).unwrap()).collect();
+        let children: Vec<u64> = children(shell.pid as u64).unwrap().into_iter().flat_map(|pid| children(pid).unwrap()).collect();
         shell.close();
         for pid in children { unsafe { libc::kill(pid as i32, libc::SIGKILL); } }
     }
@@ -674,7 +719,37 @@ pub(crate) mod tests {
                 // One that comes just as a command ends can be lost.
                 while { shell.master.write_all(b"\x03").unwrap(); !read(own, Some(own)).unwrap().prompt } { assert!(Instant::now() < end + Duration::from_secs(60), "{argv:?} did not stop"); }
             }
+            // One key is waited for, or its output is held up by Ctrl+S: neither is a prompt.
+            let waits = match argv[0] {
+                "/bin/bash" => "while ! read -rsn1 -t5 k; do date; done",
+                "/usr/bin/zsh" => "while ! read -t5 -k1 k; do date; done",
+                "/bin/dash" => "while :; do echo x; done",
+                _ => { shell.close(); continue; }
+            };
+            shell.say(waits);
+            std::thread::sleep(Duration::from_millis(200));
+            if waits.contains("echo") { shell.master.write_all(b"\x13").unwrap(); std::thread::sleep(Duration::from_millis(200)); }
+            for _ in 0..3 { assert!(!read(own, Some(own)).unwrap().prompt, "{argv:?} runs {waits}"); }
             shell.close();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_job_that_goes_on_after_the_close_is_told() {
+        for argv in shells() {
+            let mut shell = Terminal::new(&argv);
+            let end = Instant::now() + Duration::from_secs(20);
+            while !shell.at_prompt() { assert!(Instant::now() < end); }
+            shell.say("sleep 1051 &");
+            let job = shell.until(None, &["1051"]).remove(0);
+            assert_eq!(job.stays, argv[0] == "/bin/dash", "{argv:?}");
+            shell.close();
+            if job.stays {
+                std::thread::sleep(Duration::from_millis(300));
+                assert!(there(job.pid), "{argv:?}");
+                unsafe { libc::kill(job.pid as i32, libc::SIGKILL); }
+            } else { assert!(gone(job.pid), "{argv:?}"); }
         }
     }
 
@@ -699,7 +774,7 @@ pub(crate) mod tests {
         // What a program started is its own.
         shell.say("exec perl -e 'if (!fork) { exec \"sleep\", \"1021\" } sleep 1000'");
         let end = Instant::now() + Duration::from_secs(20);
-        while !matches!(system::look(shell.pid as u64), Look::At(at) if at.argv[0].contains("perl")) || system::children(shell.pid as u64).unwrap().is_empty() {
+        while !matches!(system::look(shell.pid as u64), Look::At(at) if at.argv[0].contains("perl")) || children(shell.pid as u64).unwrap().is_empty() {
             assert!(Instant::now() < end);
             std::thread::sleep(Duration::from_millis(20));
         }

@@ -584,7 +584,8 @@ export function setShared(key: string, value: unknown): null;
  *  editor or a pager, or may have one open. Pass the entries as `confirmed` ({terminal, process,
  *  command, state, runs, held}): that covers those processes and others of the same command there, and anything else that would end is asked about. With `again: true`
  *  (you named that terminal's programs before) an entry covers whatever its terminal runs, except
- *  what is `held` and was not named. */
+ *  what is `held` and was not named. `stays`: a job that may go on after the close, as its shell
+ *  passes no hangup on to it (dash). */
 export function wouldEnd(target: { space: string } | { tab: string } | { pane: string } | { terminal: string }): Promise<{
   terminal: string;
   name: string;
@@ -596,6 +597,7 @@ export function wouldEnd(target: { space: string } | { tab: string } | { pane: s
   process?: string | null;
   command?: string;
   held?: boolean;
+  stays?: boolean;
 }[] | null>;
 
 /** Leaves a note over the bottom of the pane that shows `terminal`: what became of something

@@ -327,7 +327,13 @@ test("the close question names jobs behind a prompt, never cuts what a helper is
   // One there that asked its screen for what an editor does.
   const far = { ...job("git commit -a"), job: undefined, unread: true, held: true };
   expect(words(byId(ask("pane.close", [far]).render(), "body"))).toContain("git commit -a may have an editor or a pager open.\nClosing ends it.");
-  expect(words(byId(ask("tab.close", [far, job("make")]).render(), "end-t1"))).toBe("git commit -a|, maybe an editor or pager");
+  expect(words(byId(ask("tab.close", [far, job("make")]).render(), "end-t1"))).toBe("git commit -a|Maybe an editor or pager");
+  // A job that its shell doesn't end is not said to end.
+  const stays = { ...job("sleep 900"), stays: true };
+  expect(words(byId(ask("tab.close", [stays]).render(), "body"))).toContain("sleep 900 is running.\nClosing may not end it.");
+  const list = ask("tab.close", [stays, job("make")]).render();
+  expect([words(byId(list, "end-t1-0")), words(byId(list, "end-t1-1"))]).toEqual(["sleep 900|May go on", "make"]);
+  expect(words(byId(list, "body"))).toContain("Closing ends these, but for what may go on.");
   const end = ask("terminal.kill", [helper]);
   expect([words(byId(end.render(), "end")), words(byId(end.render(), "body"))]).toEqual(["End it", expect.stringContaining("This ends it.")]);
   expect(end.at).toBe("keep");

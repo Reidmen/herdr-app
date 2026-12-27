@@ -929,8 +929,11 @@ The main ones:
   shell that a command or an agent left, and what can't be told: a shell on another
   machine, whose jobs Herdr can't see, a process of another user, or a machine that is
   away. What a shell started in a session of its own (`setsid`, a prompt's worker)
-  outlives the close and isn't asked about. A shell that runs a loop is not at its
-  prompt, also between two commands (on Windows that can't be told from a prompt). `confirmed: true`
+  outlives the close and isn't asked about. A background job of dash outlives it too:
+  the question says that it may (`stays: true` in `wouldEnd`). A shell that runs a loop
+  is not at its prompt, also between two commands or while it waits for one key (on
+  Windows that can't be told from a prompt). The shell Herdr started a program in is
+  never named beside it. `confirmed: true`
   skips the question (only pass it when your own UI already asked and named what
   ends: `wouldEnd({space | tab | pane | terminal})` in `herdr` lists it). The
   question itself passes `confirmed: [{terminal, process, command, state, runs, held, again}]`, what it named,
