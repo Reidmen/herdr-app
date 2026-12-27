@@ -2406,7 +2406,7 @@ fn map_key(key: &str) -> Option<(GhosttyKey, bool, Option<char>)> {
     Some((code, shifted, Some(base)))
 }
 
-fn ligature_features(enabled: bool) -> FontFeatures {
+pub(crate) fn ligature_features(enabled: bool) -> FontFeatures {
     static FEATURES: std::sync::LazyLock<[FontFeatures; 2]> = std::sync::LazyLock::new(|| {
         [0, 1].map(|value| FontFeatures(Arc::new(vec![("calt".into(), value), ("liga".into(), value), ("dlig".into(), 0)])))
     });

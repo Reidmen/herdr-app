@@ -1,6 +1,6 @@
 import { div, PathBuilder, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState } from "gpui-base";
-import { exec, run, setShared, window } from "herdr";
+import { exec, run, setShared, settings, window } from "herdr";
 import { alpha, pill } from "./button.js";
 
 async function core(args, timeout = 15000) {
@@ -343,7 +343,7 @@ export class HerdAdd {
           .child(div().font_semibold().child("Invite a computer or phone"))
           .child(text(t, "Scan with Herdr on your phone, or paste the code in Herdr on another computer."))
           .child(h_flex().gap(6).items_center().p(7).rounded(7).bg(t.raised)
-            .child(div().flex_1().min_w(0).truncate().font_family("JetBrains Mono").text_size(12.5).child(command))
+            .child(div().flex_1().min_w(0).truncate().font_family(settings()?.font_family ?? "JetBrains Mono").text_size(12.5).child(command))
             .child(this.owner.copied.pill(t, "herd-copy", command, "Copy", { kind: "main", small: true })))
           .child(h_flex().gap(8).justify_between()
             .child(text(t, this.sshRunning ? "Connecting over SSH…" : "Waiting for device to join…"))

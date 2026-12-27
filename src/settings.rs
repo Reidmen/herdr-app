@@ -985,6 +985,8 @@ pub fn set(s: Settings) -> bool {
         OptionAsAlt::Left => Some(gpui_macos::OptionAsAlt::Left),
         OptionAsAlt::Right => Some(gpui_macos::OptionAsAlt::Right),
     });
+    // What a mod draws in the terminals' font has their ligatures, or none.
+    herdr_shell::set_terminal_font(s.font_family.clone(), crate::terminal::ligature_features(s.font_ligatures));
     CURRENT.with(|c| {
         // Read the theme even when the settings are the same: its file may
         // have new colors under the same name.

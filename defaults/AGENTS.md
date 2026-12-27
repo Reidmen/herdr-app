@@ -1138,6 +1138,8 @@ What's about the user, never a look:
 - `font_ligatures`: programming ligatures are off by default; set `true` to
   enable them in terminal fonts such as JetBrains Mono and Fira Code. The cursor
   and background changes (including selections) break ligatures so individual cells stay clear.
+  What mods draw in the terminals' font (`font_family(settings().font_family)`: code
+  in Changes and Files, commands, key caps) follows it too.
 - `terminal_rtl` reorders right-to-left text in terminal panes. Off by default.
   Programs that already reorder RTL text, such as terminal Emacs, will show it
   reversed. RTL columns separated by spaces can swap, and some Arabic letters

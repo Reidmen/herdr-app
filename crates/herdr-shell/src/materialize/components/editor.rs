@@ -39,13 +39,12 @@ pub(in crate::materialize) fn editor(
         .map(crate::value::scaled_px)
         .unwrap_or(typography.mono_md.size);
     let focus_target = state.clone();
-    let mut frame = InputBase::new(("gpui-shell-editor", handle))
+    let mut frame = crate::style::in_family(InputBase::new(("gpui-shell-editor", handle)), font_family)
         .flex()
         .items_start()
         .w_full()
         .h_full()
         .min_h_0()
-        .font_family(font_family)
         .text_size(font_size)
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             focus_target.update(cx, |state, cx| state.focus(window, cx));

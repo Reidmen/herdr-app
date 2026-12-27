@@ -8819,6 +8819,28 @@ export default class Card extends View {
     }
 
     #[test]
+    fn mods_text_in_the_terminals_font_follows_font_ligatures() {
+        in_own_process("mods_ligatures");
+    }
+
+    /// Alone: the kit's setting is one for the whole process.
+    #[test]
+    fn mods_ligatures() {
+        use crate::settings::{self, Settings};
+        use gpui::Styled as _;
+        if !running_alone("mods_ligatures") { return; }
+        let features = |family: &str| herdr_shell::in_family(gpui::div(), family.to_owned()).style().text.font_features.clone();
+        // As the app starts, with settings that are all the defaults.
+        for (family, on) in [(settings::DEFAULT_FONT, false), ("Fira Code", true), ("Fira Code", false)] {
+            settings::set(Settings { font_family: family.into(), font_ligatures: on, ..Settings::default() });
+            let expected = Some(crate::terminal::ligature_features(on));
+            assert_eq!(features(family), expected, "{family} {on}");
+            assert_eq!(crate::ui::keycap("x").style().text.font_features, expected, "{family} {on}");
+            assert_eq!(features(&Settings::default().ui_font_family), None);
+        }
+    }
+
+    #[test]
     fn an_empty_window_offers_the_next_step() {
         in_own_process("empty_window_offers");
     }

@@ -41,12 +41,13 @@
 //! tests without a GPUI `App`.
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{OnceLock, RwLock};
 
 use crate::error::{Result as ShellResult, ShellError};
 use gpui::inspector_reflection::FunctionReflection;
 use gpui::{
-    AbsoluteLength, DefiniteLength, FontWeight, Length, StyleRefinement, Styled, relative, rems,
+    AbsoluteLength, DefiniteLength, FontFeatures, FontWeight, Length, SharedString, StyleRefinement,
+    Styled, relative, rems,
 };
 use gpui_base::StyledExt as _;
 
@@ -402,6 +403,26 @@ pub fn param_style_name(name: &str) -> Option<&'static str> {
         .map(|(name, _)| *name)
 }
 
+// HERDR: the terminals' font and the signs their person lets it join.
+static TERMINAL_FONT: RwLock<Option<(SharedString, FontFeatures)>> = RwLock::new(None);
+
+/// Sets the font that script text shares with the terminals, and its features:
+/// "==" is one sign in both, or two in both.
+pub fn set_terminal_font(family: impl Into<SharedString>, features: FontFeatures) {
+    *TERMINAL_FONT.write().unwrap() = Some((family.into(), features));
+}
+
+/// Text in `family`, with the terminals' features where it is their font.
+pub fn in_family<E: Styled>(el: E, family: impl Into<SharedString>) -> E {
+    let family = family.into();
+    let features = TERMINAL_FONT.read().unwrap().as_ref().filter(|(of, _)| *of == family).map(|(_, features)| features.clone());
+    let el = el.font_family(family);
+    match features {
+        Some(features) => el.font_features(features),
+        None => el,
+    }
+}
+
 /// Applies a style method that takes arguments.
 ///
 /// Coercion is never reimplemented here: numbers become pixels and strings
@@ -489,7 +510,7 @@ pub fn apply_param(
         "text_color" => refinement.text_color(color!()),
         "text_bg" => refinement.text_bg(color!()),
         "text_size" => refinement.text_size(absolute!()),
-        "font_family" => refinement.font_family(arg(args, 0, name)?.as_str()?.to_owned()),
+        "font_family" => in_family(refinement, arg(args, 0, name)?.as_str()?.to_owned()),
         "font_weight" => refinement.font_weight(font_weight(number!(), name)?),
         // Line height is the one length whose bare number is a multiplier, not
         // pixels: `line_height(1.45)` means 1.45x the font size everywhere else
@@ -754,6 +775,21 @@ mod tests {
             .to_string();
             assert!(error.contains("between 100 and 900"), "{error}");
         }
+    }
+
+    #[test]
+    fn text_in_the_terminals_font_joins_signs_as_the_terminals_do() {
+        let features = |family: &str| {
+            apply_param("font_family", &[Bridged::Str(family.into())], StyleRefinement::default())
+                .unwrap()
+                .text
+                .font_features
+        };
+        let off = FontFeatures::disable_ligatures();
+        set_terminal_font("Terminal Test Mono", off.clone());
+        assert_eq!(features("Terminal Test Mono"), Some(off));
+        // Another font keeps what it draws by itself.
+        assert_eq!(features("Terminal Test Sans"), None);
     }
 
     #[test]

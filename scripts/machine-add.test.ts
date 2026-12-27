@@ -479,7 +479,7 @@ function herdSetup(respond: (args: string[], options: { on?: string }) => unknow
     return el;
   }
   const values = {
-    View: class {}, div: element, h_flex: element, v_flex: element, svg: element,
+    View: class {}, settings: () => ({ font_family: "Fira Code" }), div: element, h_flex: element, v_flex: element, svg: element,
     PathBuilder: { fill: () => ({ add_polygon: (points: number[][]) => polygons.push(points), build: () => polygons }) },
     Input: { new: element },
     InputState: { new: () => {

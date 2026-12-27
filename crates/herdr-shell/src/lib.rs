@@ -100,6 +100,7 @@ pub(crate) mod watch;
 pub use watch::application_file_counts;
 
 pub use anyhow;
+pub use style::{in_family, set_terminal_font};
 pub use value::set_pixel_scale;
 pub use assets::AppAssets;
 pub use capability::{Capabilities, ExecuteGrant, HttpRequestGrant, NetworkGrant};

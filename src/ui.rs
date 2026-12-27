@@ -211,6 +211,7 @@ pub fn keycap(key: impl IntoElement) -> Div {
         .bg(c("popover"))
         .text_color(c("muted"))
         .font_family(settings::terminal_font())
+        .font_features(crate::terminal::ligature_features(settings::get().font_ligatures))
         .text_size(z(11.0))
         .font_weight(FontWeight::SEMIBOLD)
         .child(key)
