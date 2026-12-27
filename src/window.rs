@@ -621,8 +621,10 @@ pub struct AppWindow {
     toasts_focus: FocusHandle,
     /// When the notices' time was last counted.
     toasts_at: Instant,
-    /// How far this frame's notices stand above the lower edge (`lines_in_corner`).
+    /// How far a layout's own notice and a peek stand above the lower edge this frame (`lines_in_corner`).
     corner_lift: Pixels,
+    /// Where this frame's notices stack up from (`notices_from`).
+    notices_at: (Pixels, Pixels),
     folders: BTreeMap<String, Found>,
     link_handlers: Rc<RefCell<crate::links::Handlers>>,
     failed_link_enrollments: HashSet<String>,
@@ -782,6 +784,7 @@ impl AppWindow {
             toasts_focus: cx.focus_handle(),
             toasts_at: Instant::now(),
             corner_lift: px(0.0),
+            notices_at: (px(0.0), px(0.0)),
             folders: mods::scan(&BTreeMap::new()),
             link_handlers: Rc::default(),
             failed_link_enrollments: HashSet::new(),
@@ -5570,7 +5573,7 @@ impl AppWindow {
         self.time_toasts(now);
         // A terminal's own output draws no window: the count follows the row it is clear of.
         if self.overlays.iter().any(|o| o.toast == Toasted::Folded && o.kind == OverlayKind::Toast)
-            && self.lines_in_corner(window.viewport_size(), cx) != self.corner_lift {
+            && self.notices_from(window.viewport_size(), cx) != self.notices_at {
             cx.notify();
         }
         let expired: Vec<String> = self.overlays.iter().filter(|o| o.expires.is_some_and(|e| e <= now)).map(|o| o.id.clone()).collect();
@@ -6519,12 +6522,9 @@ impl AppWindow {
         let (shadow, under) = (settings::z(16.0), settings::z(28.0));
         // One stack for all that is told in this corner: a layout's own notice
         // (which machine is away) lies under it, and none covers another.
-        let bottom = inset + self.floats_in_corner(viewport, inset, gap).max(self.corner_lift);
-        // A peek still in its corner stays readable: notices lie over it, not on it.
-        let peek = self.overlays.iter().find(|o| o.corner && o.place.is_none());
-        let bottom = bottom + peek.map_or(px(0.0), |o| settings::z(o.size.height) + gap);
+        let (right, bottom) = self.notices_at;
         windows.push(
-            div().absolute().right(inset + self.beside_panel(viewport)).bottom(bottom)
+            div().absolute().right(right).bottom(bottom)
                 .max_h((viewport.height - inset - bottom).max(px(0.0)))
                 .flex().flex_col().items_end().gap(gap)
                 .child(canvas({
@@ -7319,7 +7319,8 @@ impl Render for AppWindow {
         crate::bench::frame_start();
         crate::terminal::next_frame();
         window.set_rem_size(px(settings::ui_font_size()));
-        self.corner_lift = self.lines_in_corner(window.viewport_size(), cx);
+        self.corner_lift = self.lines_in_corner(window.viewport_size(), px(0.0), cx);
+        self.notices_at = self.notices_from(window.viewport_size(), cx);
         // A terminal the person clicked into becomes the focused pane.
         let clicked = self
             .terms
@@ -8715,6 +8716,106 @@ export default class Card extends View {
         // Folded, it lies over the terminals, down at the edge.
         let count = cx.debug_bounds("toasts-more").unwrap();
         assert_eq!((count.right(), count.bottom()), (width - gpui::px(316.0), height - gpui::px(16.0)));
+    }
+
+    #[test]
+    fn a_layouts_notice_stands_at_the_edge_whatever_waits() {
+        in_own_process("notice_at_the_edge");
+    }
+
+    /// Every mix of a layout's notice, an alert's card, the count, the answer line,
+    /// Send Esc and a panel's Commit, with the cursor in the last row.
+    #[gpui::test]
+    fn notice_at_the_edge(cx: &mut gpui::TestAppContext) {
+        use gpui::{Bounds, point, px, size};
+        use serde_json::json;
+        if !running_alone("notice_at_the_edge") { return; }
+        cx.update(herdr_shell::init);
+        let card = r#"import { View, div } from "gpui-kit";
+import { props, shared } from "herdr";
+export default class Card extends View {
+  render() { const h = shared("card") ?? 0; return props()?.panel ? div().size_full() : h ? div().w(320).h(h) : div(); }
+}
+"#;
+        let (view, cx) = open_window(cx, "card", card, json!({ "id": "root", "type": "row", "children": [
+            { "id": "work", "type": "block", "content": { "tab": "active" } },
+            { "id": "side", "type": "block", "size": { "px": 368 }, "content": { "mod": "card", "props": { "panel": true } } }
+        ], "floating": [{ "id": "corner", "edge": "bottom", "align": "end", "content": { "mod": "card" } }] }));
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        let settle = |cx: &mut gpui::VisualTestContext| for _ in 0..4 {
+            cx.run_until_parked();
+            cx.update(|window, cx| { window.refresh(); window.simulate_next_frame(cx); window.draw(cx).clear(cx); });
+        };
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+            this.sync(window, cx);
+        });
+        settle(cx);
+        view.update(cx, |this, cx| this.terms["pa"].view.update(cx, |term, cx| term.ingest_test_output(b"\x1b[999;1H$ ", cx)));
+        let height = px(700.0);
+        let (press, _held) = async_channel::bounded(1);
+        for mix in 0..64 {
+            let on = |bit: u32| mix >> bit & 1 == 1;
+            let (panel, asks, noted, told, count, wide) = (on(0), on(1), on(2), on(3), on(4), on(5));
+            let width = px(if wide { 1138.0 } else { 800.0 });
+            cx.simulate_resize(size(width, height));
+            crate::mods::set_shared("notices.clear".into(), if panel { json!({ "card": 110 }) } else { json!({}) });
+            for notice in [true, false] {
+                crate::mods::set_shared("card".into(), json!(if notice { 60 } else { 0 }));
+                view.update_in(cx, |this, window, cx| {
+                    this.chrome.find_mut("side").unwrap().hidden = !panel;
+                    this.option_projection = None;
+                    this.live.insert("t1".into(), json!({ "address": "t1", "state": "live", "report": if asks { json!({ "state": "blocked", "kind": "permission" }) } else { json!({ "state": "idle" }) } }));
+                    this.notes = Default::default();
+                    if noted {
+                        let (note, _) = crate::pane_note::Note::parse(&json!({ "text": "Still working", "icon": "x.svg", "action": { "icon": "x.svg", "label": "Send Esc again" } })).unwrap();
+                        this.notes.leave("t1", note, this.live.get("t1"), press.clone());
+                    }
+                    this.tell_note("t1", cx);
+                    for id in ["alert:v1", "alert:v2", "alert:v3"] { this.close_overlay(id, window, cx); }
+                    let toast = json!({ "kind": "toast", "notification": { "state": "needs", "name": "Flaky test" } });
+                    if count { for id in ["alert:v1", "alert:v2"] { this.open_overlay(id.into(), toast.clone(), window, cx); } }
+                    for o in &mut this.overlays { o.toast = super::Toasted::Folded; }
+                    if told { this.open_overlay("alert:v3".into(), toast, window, cx); }
+                });
+                settle(cx);
+                settle(cx);
+                let said = format!("{width:?} panel {panel} asks {asks} noted {noted} card {told} count {count} notice {notice}");
+                let pane = view.update(cx, |this, _| this.bounds.borrow()["pa"]);
+                // What must stay in sight, and the row a person types in.
+                let mut keep = Vec::new();
+                if panel { keep.push(("Commit", Bounds::new(point(width - px(368.0), height - px(110.0)), size(px(368.0), px(110.0))))); }
+                let line = cx.debug_bounds("pane-line");
+                assert_eq!(line.is_some(), asks, "{said}");
+                if let Some(line) = line { keep.push(("the line", Bounds::new(line.origin, size(px(crate::pane_strip::ROOM).min(line.size.width), line.size.height)))); }
+                let capsule = cx.debug_bounds("pane-note");
+                assert_eq!(capsule.is_some(), noted, "{said}");
+                if let Some(capsule) = capsule { keep.push(("Send Esc", capsule)); }
+                let row = view.update(cx, |this, cx| this.terms["pa"].view.read(cx).cursor_line()).unwrap();
+                let row = Bounds::from_corners(point(pane.left(), row.0), point(pane.right(), row.1));
+                let mut drawn = Vec::new();
+                if notice { drawn.push(("the notice", view.update(cx, |this, _| this.bounds.borrow()[&super::floats::slot("corner")]))); }
+                if let Some(card) = cx.debug_bounds("overlay-alert:v3").filter(|_| told) { drawn.push(("the card", card)); }
+                let pill = cx.debug_bounds("toasts-more");
+                assert_eq!(pill.is_some(), count, "{said}");
+                if let Some(pill) = pill {
+                    assert!(!pill.intersects(&row), "{said}: the count {pill:?} lies on the row {row:?}");
+                    drawn.push(("the count", pill));
+                }
+                assert_eq!(drawn.len(), usize::from(notice) + usize::from(told) + usize::from(count), "{said}");
+                for (i, (what, at)) in drawn.iter().enumerate() {
+                    assert!(at.left() >= px(0.0) && at.top() >= px(0.0) && at.right() <= width - px(16.0) && at.bottom() <= height - px(16.0), "{said}: {what} {at:?}");
+                    for (other, under) in keep.iter().chain(&drawn[i + 1..]) {
+                        assert!(!at.intersects(under), "{said}: {what} {at:?} lies on {other} {under:?}");
+                    }
+                }
+                // With nothing under it that must stay in sight, the notice lies at the
+                // edge, and so does a card that is alone.
+                if let Some((what, at)) = drawn.first().filter(|_| !panel && !noted && (notice || !count)) {
+                    assert_eq!(at.bottom(), height - px(16.0), "{said}: {what}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -11363,7 +11464,7 @@ export default class Helper extends View { render() { return div().w(90).h(80); 
             cx.update(|window, cx| view.read_with(cx, |this, cx| {
                 let line = this.terms["pa"].view.read(cx).under_height();
                 let bounds = this.bounds.borrow();
-                (bounds["float:assistant"].bottom(), bounds["pa"].bottom() - line, line, this.lines_in_corner(window.viewport_size(), cx))
+                (bounds["float:assistant"].bottom(), bounds["pa"].bottom() - line, line, this.lines_in_corner(window.viewport_size(), px(0.0), cx))
             }))
         };
         let (rest, _, none, over_bar) = look(json!({ "state": "idle" }));

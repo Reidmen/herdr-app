@@ -142,10 +142,12 @@ impl AppWindow {
     }
 
     /// How much of the window's lower right corner a floating block takes, with
-    /// the space above it: notices, which stack up from there, start over it.
+    /// the space above it: notices, which stack up from there (or from `beside` a
+    /// panel), start over it.
     /// Known from the last frame, like the block's own cut; a block that changes
     /// size asks for another.
-    pub(super) fn floats_in_corner(&self, viewport: Size<Pixels>, inset: Pixels, gap: Pixels) -> Pixels {
+    pub(super) fn floats_in_corner(&self, viewport: Size<Pixels>, beside: Pixels, inset: Pixels, gap: Pixels) -> Pixels {
+        let end = viewport.width - beside - inset;
         let bounds = self.bounds.borrow();
         self.chrome.walk().iter()
             // A page hides what the layout floats under it.
@@ -154,8 +156,8 @@ impl AppWindow {
             .filter(|f| !f.hidden && f.align == Align::End && matches!(f.edge, Edge::Bottom | Edge::Right))
             .filter_map(|f| bounds.get(&slot(&f.id)))
             // A block that draws nothing takes no room, and one over a panel in
-            // the middle of the window isn't in the way.
-            .filter(|b| b.size.height > px(1.0) && b.size.width > px(1.0) && b.right() > viewport.width - inset - settings::z(TOAST_WIDTH))
+            // the middle of the window, or past where the notices end, isn't in the way.
+            .filter(|b| b.size.height > px(1.0) && b.size.width > px(1.0) && b.right() > end - settings::z(TOAST_WIDTH) && b.origin.x < end)
             .map(|b| viewport.height - b.origin.y - inset + gap)
             .fold(px(0.0), Pixels::max)
             .min(viewport.height / 2.0)
@@ -187,10 +189,11 @@ impl AppWindow {
     /// How far notices in the lower right corner stand above the edge, so that
     /// none (nor a peek there) covers what must stay in sight there: the line under a pane (it says
     /// how to answer what the notice is about), its Send Esc, and the foot a mod
-    /// asked for (`notices.clear`: the Changes panel's Commit).
-    pub(super) fn lines_in_corner(&self, viewport: Size<Pixels>, cx: &App) -> Pixels {
+    /// asked for (`notices.clear`: the Changes panel's Commit). `beside`: how far
+    /// from the window's right they start.
+    pub(super) fn lines_in_corner(&self, viewport: Size<Pixels>, beside: Pixels, cx: &App) -> Pixels {
         let (inset, gap) = (settings::z(ui::EDGE), settings::z(8.0));
-        let end = viewport.width - self.beside_panel(viewport);
+        let end = viewport.width - beside;
         let from = end - inset - settings::z(CORNER_WIDTH);
         let bounds = self.bounds.borrow();
         let (terms, copies) = self.visible();
@@ -208,21 +211,34 @@ impl AppWindow {
             Some(if noted { (pane, view.foot_height()) } else { (pane, if reach > from { view.under_height() } else { px(0.0) }) })
         });
         let feet = copies.iter().filter(|(slot, _)| !self.under_page(slot)).filter_map(|(slot, inst)| Some((*bounds.get(slot)?, settings::z(clear.get(&inst.name)?.as_f64()? as f32))));
-        let lift = panes.chain(feet)
+        panes.chain(feet)
             // Only what is at the window's foot, under the notices.
             .filter(|(at, foot)| *foot > px(0.0) && at.bottom() > viewport.height - floor - inset * 2.0 && at.right() > from && at.origin.x < end)
             .map(|(pane, line)| viewport.height - pane.bottom() + line + gap - inset)
-            .fold(stand, Pixels::max);
-        // The count of what waits stays there for long: over the row a person types in,
-        // never on it. Two panes over each other can each have one in the way.
-        // A card is gone or folded in a moment, and lies where the guide has it.
-        // Over a helper's card the count is far from any row at the foot.
-        let counted = self.alerts_counted() && !self.overlays.iter().any(|o| o.corner && o.place.is_none());
-        let rows: Vec<_> = terms.iter().filter(|(slot, _)| counted && !self.under_page(slot)).filter_map(|(slot, _)| {
+            .fold(stand, Pixels::max)
+    }
+
+    /// Where the notices stack up from: how far from the window's right, and from its
+    /// foot. Over what must stay in sight there, a layout's own notice and a peek. The
+    /// count of what waits is the lowest of them and stays for long, so it is also
+    /// clear of the row a person types in: it alone, for a card is gone or folded in
+    /// a moment and lies where the guide has it.
+    pub(super) fn notices_from(&self, viewport: Size<Pixels>, cx: &App) -> (Pixels, Pixels) {
+        let (inset, gap) = (settings::z(ui::EDGE), settings::z(8.0));
+        let beside = self.beside_panel(viewport);
+        let lift = self.lines_in_corner(viewport, beside, cx).max(self.floats_in_corner(viewport, beside, inset, gap));
+        // A peek still in its corner stays readable: notices lie over it, not on it.
+        let peek = self.overlays.iter().find(|o| o.corner && o.place.is_none());
+        let lift = lift + peek.map_or(px(0.0), |o| settings::z(o.size.height) + gap);
+        if !self.alerts_counted() { return (inset + beside, inset + lift); }
+        let end = viewport.width - beside;
+        let bounds = self.bounds.borrow();
+        // Two panes over each other can each have one in the way.
+        let rows: Vec<_> = self.visible().0.iter().filter(|(slot, _)| !self.under_page(slot)).filter_map(|(slot, _)| {
             let (pane, row) = (*bounds.get(slot)?, self.terms.get(slot)?.view.read(cx).cursor_line()?);
             (pane.right() > end - inset - settings::z(PILL.0) && pane.origin.x < end).then_some(row)
         }).collect();
-        clear_rows(viewport.height - inset, lift, settings::z(PILL.1), settings::z(4.0), rows)
+        (inset + beside, inset + clear_rows(viewport.height - inset, lift, settings::z(PILL.1), settings::z(4.0), rows))
     }
 
     /// How far a float at the foot of `owner` stands above where it would lie, so

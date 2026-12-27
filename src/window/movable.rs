@@ -95,7 +95,7 @@ impl AppWindow {
             _ if o.corner => {
                 let inset = settings::z(ui::EDGE);
                 // Over a pane's line or a panel's foot, as the notices are.
-                let bottom = inset + self.floats_in_corner(viewport, inset, settings::z(8.0)).max(self.corner_lift);
+                let bottom = inset + self.floats_in_corner(viewport, px(0.0), inset, settings::z(8.0)).max(self.corner_lift);
                 // By its own size: what was measured lies inside its line.
                 point(viewport.width - inset - settings::z(o.size.width), viewport.height - bottom - settings::z(o.size.height))
             }
