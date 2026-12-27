@@ -77,7 +77,8 @@ function block() {
   const names = {
     View: class {}, div: () => el("div"), h_flex: () => el("h_flex"), v_flex: () => el("v_flex"), svg: (p: string) => el("svg", p),
     theme: () => ({}), checking: () => false, window: () => ({ visible: true }), machines: () => world.slots, shared: (k: string) => store[k],
-    setShared: () => { throw new Error("the notice only reads"); }, run: (name: string, args: unknown) => ran.push([name, args]), hc: async (args: string[]) => { asked.push(args); return world.answer(); },
+    // It reads, and says no more than whether it stays.
+    setShared: (k: string, v: unknown) => { if (k !== "notices.stays") throw new Error("the notice only reads"); store[k] = v; }, run: (name: string, args: unknown) => ran.push([name, args]), hc: async (args: string[]) => { asked.push(args); return world.answer(); },
     pill: (_t: unknown, _id: string, _icon: string, label: string, press: () => void) => { pills[label] = press; return el("pill").child(label); },
     circle: (_t: unknown, id: string, _icon: string, label: string, press: () => void) => { pills[label] = press; return el("circle").id(id); }, focused: () => ({ pane: "p1" }),
     spaces: () => world.spaces, agents: () => world.agents, panes: () => [], terminals: () => [],
@@ -121,6 +122,23 @@ test("the block says what the layout's bar found, and asks nothing itself", () =
   // Put away, the last card leaves nothing behind either.
   view.hidden.laptop = "refused";
   expect([view.render().tag, view.render().calls]).toEqual(["div", []]);
+});
+
+test("a notice that stays says so, for Herdr to keep it off the row that is typed in; that a machine is back does not", () => {
+  const { view, store, world } = block();
+  const stays = () => { view.render(); return store["notices.stays"]?.["machine-notice"] ?? false; };
+  store["notices.stays"] = { mine: true };
+  expect(stays()).toBe(false);
+  world.slots = gone;
+  store["machines.listed"] = machine("needs_login");
+  view.render();
+  view.seen.laptop.at -= N.SETTLE;
+  expect(stays()).toBe(true);
+  expect(store["notices.stays"].mine).toBe(true);
+  world.slots = up;
+  store["machines.listed"] = machine("connected");
+  expect(texts(view.render())).toEqual(["laptop is connected"]);
+  expect(stays()).toBe(false);
 });
 
 // Without a network every machine goes at once: one card, not one over the other.

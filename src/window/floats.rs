@@ -163,6 +163,28 @@ impl AppWindow {
             .min(viewport.height / 2.0)
     }
 
+    /// How far a layout's own notice in the lower right corner stands above the edge
+    /// where that is more than `corner_lift`: one that stays (its mod says so in
+    /// `notices.stays`) is clear of the row a person types in, the focused pane's.
+    /// Known from the last frame, like the corner itself.
+    pub(super) fn staying(&self, cx: &App) -> Vec<(String, Pixels)> {
+        let stays = mods::shared("notices.stays").unwrap_or_default();
+        let bounds = self.bounds.borrow();
+        let focused = self.focused_block.clone().or_else(|| self.model.focused_pane());
+        let Some(typed) = focused.filter(|slot| !self.under_page(slot)).and_then(|slot| {
+            Some((*bounds.get(&slot)?, self.terms.get(&slot)?.view.read(cx).cursor_line()?))
+        }) else { return Vec::new() };
+        self.shown_chrome().walk().iter().flat_map(|n| n.floating.iter().map(move |f| (n, f)))
+            .filter(|(n, f)| !f.hidden && !self.under_page(&n.id) && f.align == Align::End && matches!(f.edge, Edge::Bottom | Edge::Right))
+            .filter(|(_, f)| matches!(&f.content, Content::Mod { name, .. } if stays[name] == true))
+            .filter_map(|(n, f)| {
+                let (owner, at, (pane, row)) = (bounds.get(&n.id)?, bounds.get(&slot(&f.id))?, typed);
+                if at.size.height <= px(1.0) || pane.right() <= at.origin.x || pane.origin.x >= at.right() { return None; }
+                let lift = clear_rows(owner.bottom() - settings::z(MARGIN), self.corner_lift, at.size.height, settings::z(4.0), vec![row]);
+                (lift > self.corner_lift).then(|| (f.id.clone(), lift))
+            }).collect()
+    }
+
     fn alerts_counted(&self) -> bool {
         self.overlays.iter().any(|o| o.kind == OverlayKind::Toast && o.toast == Toasted::Folded && !self.out_of_reach(o))
     }
@@ -369,7 +391,8 @@ impl AppWindow {
         }
         let mut layer = div().absolute().inset_0().p(settings::z(MARGIN)).flex();
         if f.align == Align::End && matches!(f.edge, Edge::Bottom | Edge::Right) {
-            layer = layer.pb(settings::z(MARGIN) + self.corner_lift);
+            let lift = self.stay_lifts.iter().find(|(id, _)| *id == f.id).map_or(self.corner_lift, |(_, lift)| *lift);
+            layer = layer.pb(settings::z(MARGIN) + lift);
         } else if (f.edge == Edge::Bottom || f.edge.vertical() && f.align == Align::End)
             && let (Some(owner), Some(at)) = (bounds.get(&owner.id), bounds.get(&slot))
         {

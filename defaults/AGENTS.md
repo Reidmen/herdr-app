@@ -1653,6 +1653,9 @@ All of it is in `herdr.d.ts`. In short:
 - Pages (`kind: "page"`): a screen in the window, not a dialog on it: Settings, Keys and Connect a
   machine are pages. It takes the place of the whole window, or of the layout node named by
   `over` (`"work"`: all of Herdr's layout but the sidebar), and holds the keyboard. One shows at a
+  A layout's floating notice there that stays until something is done sets shared `"notices.stays"` to
+  `{ ...others, "<mod>": true }` (a machine that is offline does; "connected" does not): Herdr keeps it
+  over the row the focused pane's cursor is in.
   time. Esc leaves it, and so does any command that shows a terminal, tab or space, unless told
   `"focus": false`. Say `"overlay": { "kind": "page", "over": "work" }` in `mod.json` and it opens
   as one from anywhere. A page that steps back on Esc first takes `on_action("overlay.close")`.

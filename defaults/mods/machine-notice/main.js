@@ -4,7 +4,7 @@
 // what the layout's bar keeps in shared "machines.listed" (keeper.js).
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { agents, focused, hc, machines, run, shared, spaces, theme, window, checking } from "herdr";
+import { agents, focused, hc, machines, run, setShared, shared, spaces, theme, window, checking } from "herdr";
 import { STATES, hue, machineOf } from "./reason.js";
 import { circle, pill } from "./button.js";
 import { logIn } from "./login.js";
@@ -16,6 +16,13 @@ const icons = "mods/workspace-chrome/";
 const FRAME = 5;
 // A name longer than this leaves no room for the words after it.
 const LONG = 16;
+
+// Whether a notice here stays until something is done: Herdr keeps such a one over the
+// row that is typed in. That a machine is back is gone in a moment.
+function tellStays(stays) {
+  const kept = shared("notices.stays") ?? {};
+  if (Boolean(kept["machine-notice"]) !== stays) setShared("notices.stays", { ...kept, "machine-notice": stays });
+}
 
 export default class MachineNotice extends View {
   init(_props, cx) {
@@ -101,6 +108,7 @@ export default class MachineNotice extends View {
     }
     for (const name of Object.keys(this.tried)) if (all.find((n) => n.name === name)?.state !== "offline") delete this.tried[name];
     const shown = all.filter((n) => !this.hidden[n.name]);
+    tellStays(shown.some((n) => n.state !== "connected"));
     if (!shown.length) return div();
     // Tab reaches its buttons; Escape gives the keyboard back to the terminal.
     return v_flex().id("machine-notice").w(378).py(12 - FRAME).gap(12)

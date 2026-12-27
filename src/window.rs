@@ -644,6 +644,8 @@ pub struct AppWindow {
     toasts_at: Instant,
     /// How far a layout's own notice and a peek stand above the lower edge this frame (`lines_in_corner`).
     corner_lift: Pixels,
+    /// The layout's notices that stand higher still, over the row that is typed in (`staying`).
+    stay_lifts: Vec<(String, Pixels)>,
     /// Where this frame's notices stack up from (`notices_from`).
     notices_at: (Pixels, Pixels),
     folders: BTreeMap<String, Found>,
@@ -805,6 +807,7 @@ impl AppWindow {
             toasts_focus: cx.focus_handle(),
             toasts_at: Instant::now(),
             corner_lift: px(0.0),
+            stay_lifts: Vec::new(),
             notices_at: (px(0.0), px(0.0)),
             folders: mods::scan(&BTreeMap::new()),
             link_handlers: Rc::default(),
@@ -5598,8 +5601,9 @@ impl AppWindow {
         }
         let now = Instant::now();
         self.time_toasts(now);
-        // A terminal's own output draws no window: the count follows the row it is clear of.
-        if self.overlays.iter().any(|o| o.toast == Toasted::Folded && o.kind == OverlayKind::Toast)
+        // A terminal's own output draws no window: the count, and a notice that stays,
+        // follow the row they are clear of.
+        if self.staying(cx) != self.stay_lifts || self.overlays.iter().any(|o| o.toast == Toasted::Folded && o.kind == OverlayKind::Toast)
             && self.notices_from(window.viewport_size(), cx) != self.notices_at {
             cx.notify();
         }
@@ -7394,6 +7398,7 @@ impl Render for AppWindow {
             self.refresh_snapshot_mods(cx);
         }
         // On these platforms GPUI keeps the last in-window position after pointer exit.
+        self.stay_lifts = self.staying(cx);
         // On macOS is_window_hovered reports keyboard focus.
         self.divider_window_hovered = !cfg!(any(target_os = "linux", target_os = "windows", target_os = "freebsd"))
             || window.is_window_hovered();
@@ -8803,7 +8808,9 @@ export default class Card extends View {
             let width = px(if wide { 1138.0 } else { 800.0 });
             cx.simulate_resize(size(width, height));
             crate::mods::set_shared("notices.clear".into(), if panel { json!({ "card": 110 }) } else { json!({}) });
-            for notice in [true, false] {
+            // None, one that stays (a machine is away) and one that is gone in a moment.
+            for (notice, stays) in [(true, true), (true, false), (false, false)] {
+                crate::mods::set_shared("notices.stays".into(), json!({ "card": stays }));
                 crate::mods::set_shared("card".into(), json!(if notice { 60 } else { 0 }));
                 view.update_in(cx, |this, window, cx| {
                     this.chrome.find_mut("side").unwrap().hidden = !panel;
@@ -8823,7 +8830,7 @@ export default class Card extends View {
                 });
                 settle(cx);
                 settle(cx);
-                let said = format!("{width:?} panel {panel} asks {asks} noted {noted} card {told} count {count} notice {notice}");
+                let said = format!("{width:?} panel {panel} asks {asks} noted {noted} card {told} count {count} notice {notice} stays {stays}");
                 let pane = view.update(cx, |this, _| this.bounds.borrow()["pa"]);
                 // What must stay in sight, and the row a person types in.
                 let mut keep = Vec::new();
@@ -8855,7 +8862,8 @@ export default class Card extends View {
                 // With nothing under it that must stay in sight, the notice lies at the
                 // edge, and so does a card that is alone.
                 if let Some((what, at)) = drawn.first().filter(|_| !panel && !noted && (notice || !count)) {
-                    assert_eq!(at.bottom(), height - px(16.0), "{said}: {what}");
+                    if stays && at.right() > pane.left() && !asks { assert!(at.bottom() <= row.top() - px(3.0) && at.bottom() > row.top() - px(6.0), "{said}: {at:?} {row:?}"); }
+                    else if !stays { assert_eq!(at.bottom(), height - px(16.0), "{said}: {what}"); }
                 }
             }
         }
@@ -8869,6 +8877,7 @@ export default class Card extends View {
     /// Alone: the kit's setting is one for the whole process.
     #[test]
     fn mods_ligatures() {
+                if stays { keep.push(("the row", row)); }
         use crate::settings::{self, Settings};
         use gpui::Styled as _;
         if !running_alone("mods_ligatures") { return; }
