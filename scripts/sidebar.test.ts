@@ -71,7 +71,9 @@ function scene(spec: Agent[], { style = "flat", focused = "", stored = {} as Rec
     const a = agents.find(a => a.address === key);
     if (a) a.status = state;
   };
-  return { list, draw, names, storage, orders, opened, reveals, down, become };
+  // Another agent is on screen, or none.
+  const look = (key: string) => agents.forEach(a => (a.focused = a.address === key));
+  return { list, draw, names, storage, orders, opened, reveals, down, become, look };
 }
 
 const EVERY: Agent[] = [
@@ -494,6 +496,53 @@ test("flat: opening an agent far down a list never leaves half a row, there or o
         expect(open).toBeGreaterThanOrEqual(0);
         expect(edge(open) >= turned.y && edge(open + 1) <= turned.y + h, `${height} ${at}: the open agent`).toBe(true);
       }
+    }
+  }
+});
+
+test("flat: whatever the list becomes, its rows end on an edge and no agent that asks is cut, unless a hand turned it", () => {
+  const spec = Array.from({ length: 14 }, (_, i): Agent => ({ key: `a${i}`, state: i < 4 ? "blocked" : i < 12 ? "done" : "working", kind: "permission", ...(i < 4 ? { msg: "Edit test_retry.py" } : {}) }));
+  for (const height of [300, 333, 401, 480]) for (const open of ["", "a11"]) {
+    const s = scene(spec, { height, focused: "a11", shells: ["zsh"] }), { list } = s;
+    const turned = { y: 0, asked: -1 };
+    list.scrolls.rows = { offset: () => ({ x: 0, y: turned.y }), scroll_to_item: (i: number) => (turned.asked = i) };
+    let view: any;
+    const frame = () => {
+      const box = part(list.flatList({}), "sheet-agents"), h = call(box, "h")?.[0] ?? height;
+      const rows = box.kids.map((row: any) => ({ h: call(row, "min_h")[0], id: under(row, "agent-")[0], asks: texts(row).includes("Permission") }));
+      const edges = rows.reduce((sum: number[], row: any) => [...sum, sum.at(-1)! + row.h], [0]);
+      turned.y = Math.min(turned.y, Math.max(0, edges.at(-1)! - h));
+      if (turned.asked >= 0) {
+        if (edges[turned.asked] < turned.y) turned.y = edges[turned.asked];
+        else if (edges[turned.asked + 1] > turned.y + h) turned.y = edges[turned.asked + 1] - h;
+        turned.asked = -1;
+      }
+      const cut = rows.filter((_: any, i: number) => [turned.y, turned.y + h].some(at => edges[i] < at && at < edges[i + 1]));
+      view = { cut: cut.map((r: any) => r.id), asking: cut.filter((r: any) => r.asks).length, seen: rows.filter((_: any, i: number) => edges[i] >= turned.y && edges[i + 1] <= turned.y + h).map((r: any) => r.id) };
+    };
+    const settle = () => { for (let i = 0; i < 3; i++) frame(); };
+    settle();
+    // A shell takes the screen, or the agent far down keeps it.
+    s.look(open);
+    settle();
+    expect(view.cut).toEqual([]);
+    for (const [key, state] of [["a13", "blocked"], ["a2", "working"], ["a12", "blocked"], ["a13", "done"], ["a5", "error"], ["a0", "done"], ["a12", "working"], ["a0", "blocked"]]) {
+      s.become(key, state);
+      settle();
+      expect(view.cut, `${height} ${open} ${key} ${state}`).toEqual([]);
+      if (open) expect(view.seen, `${height} ${key} ${state}`).toContain("agent-a11");
+      // With nothing to follow, who asks is in sight, from the first one on.
+      else if (state === "blocked") expect(turned.y, `${height} ${key}`).toBe(0);
+    }
+    if (open) continue;
+    // By hand it stands anywhere, and is not turned back; an agent that asks is not left cut.
+    for (const y of [20, 45, 130]) {
+      turned.y = y;
+      settle();
+      expect(turned.y).toBe(y);
+      s.become("a4", y === 45 ? "done" : "working");
+      settle();
+      expect(view.asking, `${height} by hand at ${y}`).toBe(0);
     }
   }
 });

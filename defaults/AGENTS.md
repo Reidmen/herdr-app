@@ -254,7 +254,8 @@ holds among equals): each row has the state that
 matters most, the machine, the branch and one count, and spaces without an
 agent fold under Empty spaces. A machine that is away has no line there (its rows, a
 notice and Settings say it); one whose agents stop when you disconnect has, also while
-the shelf is closed. The list and each open shelf end on a whole row. The tab row is a breadcrumb (project, then the tab or tabs, then
+the shelf is closed. The list and each open shelf end on a whole row,
+also when agents come, go or ask; one you turned by hand stays where it is, unless that cuts an agent that asks. The tab row is a breadcrumb (project, then the tab or tabs, then
 New) with Changes at the right; while its panel is open and files changed, that
 button reads "2 files +24 -6" (lines of new, untracked files not counted), and New gives up its word for that. In a narrow
 window whole tabs go behind a count, and the project keeps eight letters; where that leaves the

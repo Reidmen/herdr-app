@@ -664,11 +664,11 @@ export class AgentList {
     // it, so that part can bring it into view and a menu can open beside it.
     const part = (id, items) => {
       const rows = [];
-      const add = (h, make) => {
+      const add = (h, make, asking = false) => {
         const index = rows.length, y = offset;
         offset += h;
         // A row starts and ends on a whole pixel: 57 and 58 by turns, so none drifts.
-        rows.push({ h, el: make({ tall: Math.round(offset) - Math.round(y), show: () => this.show(id, index), at: () => this.beside(id, y) }) });
+        rows.push({ h, asking, el: make({ tall: Math.round(offset) - Math.round(y), show: () => this.show(id, index), at: () => this.beside(id, y) }) });
         return index;
       };
       offset = 0;
@@ -676,7 +676,7 @@ export class AgentList {
       for (const item of items) {
         const { agent: a, seen } = item;
         const names = titles.get(a.address);
-        const index = add(seen.request ? ASKING : ROW, reach => this.flatRow(t, item, item.name ?? names.task, a.space_name || names?.label, now, reach));
+        const index = add(seen.request ? ASKING : ROW, reach => this.flatRow(t, item, item.name ?? names.task, a.space_name || names?.label, now, reach), asks(seen.state));
         if (a.focused) active = index;
         if (item.shell) continue;
         const { kids, forced, folded } = unfold(item);
@@ -717,11 +717,31 @@ export class AgentList {
     // Asked twice: a frame given up for being slow takes its request with it.
     if (seat !== this.seat) this.follow = 2;
     this.seat = seat;
-    const want = p => (this.showing?.id === p.id ? this.showing.index : this.follow > 0 ? p.active : -1);
+    // A part whose rows or room changed is turned to a row's edge again, and to the first
+    // agent that asks where it is out of sight; not one that was turned by hand.
+    this.shapes ??= {};
+    parts.forEach(p => {
+      const shape = [room, ...allotted, ...p.rows.map(row => row.h + (row.asking ? "?" : ""))].join();
+      if (shape === this.shapes[p.id]?.shape) return;
+      const known = this.shapes[p.id], byHand = Boolean(known) && Math.abs((this.scrolls[p.id].offset?.().y ?? 0) - known.at) >= 1;
+      this.shapes[p.id] = { shape, at: known?.at ?? 0, byHand, left: 2 };
+    });
+    const settles = p => this.shapes[p.id].left > 0 && !this.shapes[p.id].byHand;
+    const from = (p, space) => {
+      const now = this.startNow(p);
+      if (!settles(p)) return now;
+      const first = p.rows.findIndex(row => row.asking);
+      return first < 0 ? now : topRow(p.rows, space, first, now);
+    };
+    const want = p => (this.showing?.id === p.id ? this.showing.index : this.follow > 0 || settles(p) ? p.active : -1);
     // Each part starts at a row and, with the rows from there on, ends on a whole
     // one. Turned by hand it stands anywhere, and keeps its height meanwhile.
     this.starts ??= {};
-    const start = (p, space) => (this.starts[p.id] = want(p) >= 0 ? topRow(p.rows, space, want(p), this.startNow(p)) : this.startNow(p));
+    const turns = p => p.rows.length > 0 && (want(p) >= 0 || settles(p));
+    const start = (p, space) => {
+      const now = from(p, space);
+      return (this.starts[p.id] = turns(p) ? topRow(p.rows, space, want(p) >= 0 ? want(p) : now, now) : now);
+    };
     // What is left over goes to the next row that fits in it, the list's first, and
     // is empty after that. An open shelf always shows one row.
     const given = allotted.map((h, i) => {
@@ -730,12 +750,27 @@ export class AgentList {
       return Math.max(whole(rows, h, at), whole(rows.slice(0, at + 1), Infinity, at));
     });
     const taken = () => given.reduce((sum, h, i) => sum + (h ?? Math.round(tall(shelves[i].rows))), 0);
-    const first = cut ? whole(main.rows, room - taken(), start(parts[0], room - taken())) : null;
+    let first = cut ? whole(main.rows, room - taken(), start(parts[0], room - taken())) : null;
     if (cut) shelves.forEach((s, i) => {
       if (given[i] !== null) given[i] = whole(s.rows, given[i] + room - taken() - first, this.starts[s.id]);
     });
     parts.forEach((p, i) => {
-      if (want(p) >= 0) this.startAt(p, i ? given[i - 1] : first);
+      const shape = this.shapes[p.id], height = i ? given[i - 1] : first;
+      if (height === null) shape.at = 0;
+      else if (turns(p)) this.startAt(p, height);
+      else if (shape.left > 0) {
+        // Turned by hand it stays where it is, unless that cuts an agent that asks.
+        const top = this.scrolls[p.id].offset?.().y ?? 0;
+        const inside = edge => [top, top + height].some(at => edge(0) < at - 1 && at + 1 < edge(1));
+        const half = p.rows.findIndex((row, n) => row.asking && inside(k => edgeOf(p.rows, n + k)));
+        if (half >= 0) {
+          this.starts[p.id] = topRow(p.rows, height, half, this.startNow(p));
+          const shown = whole(p.rows, height, this.starts[p.id]);
+          if (i) given[i - 1] = shown; else first = shown;
+          this.startAt(p, shown);
+        }
+      }
+      if (shape.left > 0) shape.left -= 1;
     });
     this.showing = null;
     if (this.follow > 0) this.follow -= 1;
@@ -781,6 +816,7 @@ export class AgentList {
   startAt({ id, rows }, height) {
     if (height === null) return;
     const start = this.starts[id], edge = edgeOf(rows, start);
+    this.shapes[id].at = edge;
     let last = start;
     while (last + 1 < rows.length && edgeOf(rows, last + 2) - edge <= height) last++;
     this.scrolls[id].scroll_to_item((this.scrolls[id].offset?.().y ?? 0) > edge ? start : last);
