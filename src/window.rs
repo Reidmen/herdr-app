@@ -10964,6 +10964,39 @@ export default class extends View {
     #[gpui::test]
     fn why_away(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
+    #[test]
+    fn a_second_click_on_start_closes_its_menu() {
+        in_own_process("click_on_start");
+    }
+
+    #[gpui::test]
+    fn click_on_start(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("click_on_start") { return; }
+        let (view, cx) = open_window(cx, "unused", "", json!({ "id": "root", "type": "column", "children": [
+            { "id": "main", "type": "block", "content": { "tab": "active" } },
+            { "id": "bar", "type": "block", "size": { "px": 28 }, "content": { "mod": "win98", "props": { "role": "taskbar" } } } ] }));
+        cx.simulate_resize(gpui::size(gpui::px(1000.0), gpui::px(800.0)));
+        let pass = |cx: &mut gpui::VisualTestContext| for _ in 0..12 {
+            cx.executor().advance_clock(std::time::Duration::from_millis(50));
+            cx.update(|window, cx| { window.simulate_next_frame(cx); window.draw(cx).clear(cx); });
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        };
+        pass(cx);
+        // Its boot screen.
+        cx.update(|window, cx| view.update(cx, |this, cx| for id in this.overlays.iter().map(|o| o.id.clone()).collect::<Vec<_>>() { this.close_overlay(&id, window, cx); }));
+        pass(cx);
+        let mut click = |x: f32, y: f32| {
+            cx.simulate_click(gpui::point(gpui::px(x), gpui::px(y)), gpui::Modifiers::none());
+            pass(cx);
+            cx.update(|_, cx| view.read_with(cx, |this, _| this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Popup).count()))
+        };
+        assert_eq!([(); 5].map(|_| click(25.0, 787.0)), [1, 0, 1, 0, 1]);
+        // Closed by a click beside it, the next one on Start opens it.
+        assert_eq!((click(700.0, 200.0), click(25.0, 787.0), click(25.0, 787.0)), (0, 1, 0));
+    }
+
         if !running_alone("why_away") { return; }
         let (view, cx) = open_window(cx, "unused", "", json!({ "id": "root", "type": "block", "content": { "tab": "active" } }));
         view.update(cx, |this, _| {

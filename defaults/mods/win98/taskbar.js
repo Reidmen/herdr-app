@@ -270,6 +270,10 @@ export default class Taskbar {
   }
 
   toggleStart(bounds) {
+    // The press that just closed the menu; the next one counts again.
+    const left = shared("win98.start.left");
+    if (left) setShared("win98.start.left", null);
+    if (left && Date.now() - left < 100) return;
     if (shared("win98.start")) {
       setShared("win98.start", null);
       return;

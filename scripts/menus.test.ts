@@ -267,6 +267,7 @@ test("Herdr 98's Start button comes up again whichever way its menu closed", asy
   // One that was opened since is another menu's.
   const old = open("o1");
   store["win98.start"] = "o2";
+  store["win98.start.left"] = null;
   await old.close();
-  expect(store["win98.start"]).toBe("o2");
+  expect([store["win98.start"], store["win98.start.left"]]).toEqual(["o2", null]);
 });
