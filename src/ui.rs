@@ -275,10 +275,19 @@ fn soft_shadow(light: bool) -> BoxShadow {
     BoxShadow { color, offset: point(px(0.0), z(14.0)), blur_radius: z(14.0), spread_radius: px(0.0), inset: false }
 }
 
-/// A state's ring, one turn in 1.6 s as in the mods.
-pub fn spinning(glyph: Svg) -> Svg {
-    let turn = TimedTransformation::rotation(Duration::from_millis(1600), Transformation::default());
-    glyph.with_timed_transformation(turn.with_max_fps(30.0))
+/// A state's ring, one turn in 1.6 s and as many steps as in the mods.
+pub fn spinning(glyph: Svg) -> AnyElement {
+    Spinning(glyph).into_any_element()
+}
+
+#[derive(IntoElement)]
+struct Spinning(Svg);
+
+impl gpui::RenderOnce for Spinning {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let turn = TimedTransformation::rotation(Duration::from_millis(1600), Transformation::default());
+        self.0.with_timed_transformation(turn.with_max_fps(herdr_shell::spin_fps(window)))
+    }
 }
 
 /// The ground, line, corner and shadow of what lies over a layout. `line`: another
@@ -324,6 +333,20 @@ mod tests {
         let (_, cx) = cx.add_window_view(move |_, _| Pills { off, clicks: shown });
         cx.run_until_parked();
         (clicks, cx)
+    }
+
+    #[gpui::test]
+    fn a_ring_turns_smoothly_only_in_the_flat_style(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        let before = settings::get();
+        let mut fps = |line: PaneLine| {
+            settings::set(settings::Settings { pane_line: line, ..(*before).clone() });
+            cx.update(|window, _| herdr_shell::spin_fps(window))
+        };
+        assert_eq!([fps(PaneLine::Flat), fps(PaneLine::Card), fps(PaneLine::Flat)], [30.0, 10.0, 30.0]);
+        settings::set((*before).clone());
     }
 
     #[gpui::test]

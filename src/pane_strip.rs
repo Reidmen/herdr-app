@@ -208,7 +208,7 @@ pub fn render(line: &Line) -> AnyElement {
             let glyph = glyph(lead.icon, lead.tint);
             let turning = matches!(line, Line::Away { state: AwayState::Reconnecting, .. });
             div().flex().flex_none().items_center().gap(z(5.0)).mr(z(if flat { 3.0 } else { 0.0 }))
-                .child(if turning { ui::spinning(glyph) } else { glyph })
+                .child(if turning { ui::spinning(glyph) } else { glyph.into_any_element() })
                 .when_some(lead.word, |d, word| d.mr(z(6.0)).text_color(ink(lead.tint)).font_weight(FontWeight::SEMIBOLD).child(word))
         })
     };

@@ -852,7 +852,7 @@ fn materialize_node(
     track_pointer(&component, &motion_identity, &motions, &mut refinement, &mut behavior, &mut states, window, cx);
     apply_motion(motion_identity, &motions, &mut refinement, &mut behavior, window, cx);
     let scene_animation = match component {
-        Component::Svg(_) => svg_animation(&mut behavior, &mut refinement),
+        Component::Svg(_) => svg_animation(&mut behavior, &mut refinement, window),
         // Only the background quad fades. Anything else painted by the div
         // must continue to inherit the sampled element opacity.
         Component::Div
@@ -3447,9 +3447,21 @@ thread_local! {
         RefCell::new(std::collections::HashMap::new());
 }
 
-/// How often a turning svg is drawn. 30 a second is 48 steps in a 1.6 s turn,
-/// which reads as turning; 10 was 16 jumps.
-const SPIN_FPS: f32 = 30.0;
+thread_local! {
+    static SMOOTH_SPIN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether a turning svg is drawn smoothly in a window the person works in.
+pub fn set_smooth_spin(smooth: bool) {
+    SMOOTH_SPIN.set(smooth);
+}
+
+/// How often a turning svg is drawn in this window. 30 a second is 48 steps in a
+/// 1.6 s turn, which reads as turning; 10 is 16 jumps, at a third of the frames.
+/// A window that gains or loses the focus draws everything anew, and so changes over.
+pub fn spin_fps(window: &Window) -> f32 {
+    if SMOOTH_SPIN.get() && window.is_window_active() { 30.0 } else { 10.0 }
+}
 
 /// The svg's own `scale` and `rotate`, about its middle.
 fn drawn(behavior: &Behavior) -> Option<gpui::Transformation> {
@@ -3513,6 +3525,7 @@ fn track_pointer(
 fn svg_animation(
     behavior: &mut Behavior,
     refinement: &mut StyleRefinement,
+    window: &Window,
 ) -> Option<gpui::TimedTransformation> {
     use gpui::TimedTransformation;
 
@@ -3521,7 +3534,7 @@ fn svg_animation(
     }
     if let Some(period) = behavior.spin.and_then(checked_milliseconds) {
         let rotation = TimedTransformation::rotation(period, drawn(behavior).unwrap_or_default());
-        return Some(rotation.with_max_fps(SPIN_FPS));
+        return Some(rotation.with_max_fps(spin_fps(window)));
     }
 
     // The scene can fade the sprite. Decorations on the SVG still need the
@@ -4501,8 +4514,8 @@ mod motion_identity_tests {
         assert_eq!(behavior.close_delay, Some(Duration::ZERO));
     }
 
-    #[test]
-    fn an_svg_is_scaled_and_turned_about_its_middle_and_a_spinner_is_smooth() {
+    #[gpui::test]
+    fn an_svg_is_scaled_and_turned_about_its_middle_and_a_spinner_is_smooth_only_where_asked(cx: &mut gpui::TestAppContext) {
         let mut behavior = Behavior::default();
         assert!(drawn(&behavior).is_none());
         apply_behavior(&mut behavior, "scale", &[Bridged::Number(0.6)]);
@@ -4511,11 +4524,22 @@ mod motion_identity_tests {
             .with_rotation(gpui::radians(std::f32::consts::FRAC_PI_2));
         assert_eq!(drawn(&behavior), Some(expected));
 
-        // A turn of 1.6 s in 48 steps, not 16.
+        // A turn of 1.6 s in 48 steps where the app asks for it and the person
+        // is, else in 16.
         behavior.spin = Some(1600.0);
-        let spin = svg_animation(&mut behavior, &mut StyleRefinement::default()).unwrap();
-        let steady = gpui::TimedTransformation::rotation(Duration::from_millis(1600), expected).with_max_fps(30.0);
-        assert_eq!(spin, steady);
+        let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
+        let mut steps = |smooth: bool, active: bool| {
+            super::set_smooth_spin(smooth);
+            if active { cx.update(|window, _| window.activate_window()) } else { cx.deactivate_window() }
+            cx.run_until_parked();
+            let spin = cx.update(|window, _| {
+                assert_eq!(window.is_window_active(), active);
+                svg_animation(&mut behavior, &mut StyleRefinement::default(), window).unwrap()
+            });
+            super::set_smooth_spin(false);
+            [30.0, 10.0].into_iter().find(|fps| spin == gpui::TimedTransformation::rotation(Duration::from_millis(1600), expected).with_max_fps(*fps))
+        };
+        assert_eq!([steps(true, true), steps(true, false), steps(false, true), steps(false, false)], [Some(30.0), Some(10.0), Some(10.0), Some(10.0)]);
     }
 
     #[test]

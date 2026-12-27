@@ -121,7 +121,7 @@ pub use gpui;
 pub use host_modules::{
     HostArguments, HostError, HostModule, HostObject, HostResult, HostValue, RESERVED_SPECIFIERS,
 };
-pub use materialize::focus_ring;
+pub use materialize::{focus_ring, set_smooth_spin, spin_fps};
 pub use metrics::RuntimeMetrics;
 pub use root::{DialogOptions, ShellRoot, ToastLevel, ToastRequest};
 pub use runtime::{

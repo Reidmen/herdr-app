@@ -173,7 +173,7 @@ pub fn render(note: &Note, lift: gpui::Pixels, on_press: impl Fn(&ClickEvent, &m
             window.prevent_default();
             cx.stop_propagation();
         })
-        .child(if note.spin { crate::ui::spinning(glyph) } else { glyph })
+        .child(if note.spin { crate::ui::spinning(glyph) } else { glyph.into_any_element() })
         .child(div().ml(z(8.0)).min_w_0().truncate().child(match note.since {
             Some(since) => elapsed(crate::model::now_ms().saturating_sub(since)).into(),
             None => note.text.clone(),
