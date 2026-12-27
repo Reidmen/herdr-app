@@ -10,6 +10,7 @@ const drawing = (icon) => (icon.includes("/") ? icon : `mods/workspace-chrome/${
 // Two to four views of one thing, 32 high: a lighter pill lies on the current
 // one. options: [value, label, icon?]. wide: the segments share the whole row;
 // else each is as wide as its words. off(value): why one can't be picked now.
+// A click leaves the keyboard where it was, as one on a pill does (button.js).
 export function segmented(t, id, options, current, select, { wide = false, off = () => null } = {}) {
   return h_flex().id(id).role("radio_group").flex_none().h(32).p(3).gap(2).rounded(16).border_1().border_color(t.border).bg(t.popover)
     .children(options.map(([value, label, icon], i) => {
@@ -19,6 +20,7 @@ export function segmented(t, id, options, current, select, { wide = false, off =
         .when(wide, (el) => el.flex_1().min_w(0)).when(!wide, (el) => el.flex_none())
         .bg(on ? t.control ?? t.raised : CLEAR).text_color(ink).text_size(13).font_medium().whitespace_nowrap()
         .role("radio_button").selected(on).accessibility_label(label).disabled(Boolean(why))
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .when(Boolean(why), (el) => el.tooltip(why))
         .when(!why, (el) => el.cursor_pointer().focus_ring(t.ring).on_click((_e, cx) => select(value, cx)))
         .when(Boolean(icon), (el) => el.child(svg(drawing(icon)).size(16).flex_none().text_color(ink)))
