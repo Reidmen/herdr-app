@@ -30,7 +30,7 @@ pub struct Found {
     pub jobs: Vec<Job>,
     /// What the core still names as in front has ended.
     pub over: bool,
-    /// The terminal's own shell has the foreground and edits a line: it is at its prompt.
+    /// The terminal's own shell has the foreground and waits for a line: it is at its prompt.
     pub prompt: bool,
     /// Some of it can't be read, so an editor that one of them opened may be missing.
     pub blind: bool,
@@ -60,6 +60,22 @@ struct Process {
 /// the core says has the foreground; it, and what runs with it, is no job. None
 /// where that can't be read, so nobody takes it for "none".
 pub fn read(pid: u64, told: Option<u64>) -> Option<Found> {
+    // A shell has the foreground at its prompt, but also from one command to the next, and
+    // just before the prompt is drawn. Not there yet, it gets a moment; a loop never is.
+    let end = std::time::Instant::now() + std::time::Duration::from_millis(200);
+    let mut running = None;
+    loop {
+        let found = once(pid, told)?;
+        if found.prompt || !found.over && told.is_some_and(|told| told != pid) { return Some(found); }
+        let last = std::time::Instant::now() >= end;
+        // What it was seen to run says more than the moment between two of them.
+        if !found.jobs.is_empty() || running.is_none() { running = Some(found); }
+        if last { return running; }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+fn once(pid: u64, told: Option<u64>) -> Option<Found> {
     let Look::At(own) = system::look(pid) else { return None };
     let told = told.unwrap_or(pid);
     let (group, over) = match system::look(told) {
@@ -100,8 +116,33 @@ pub fn read(pid: u64, told: Option<u64>) -> Option<Found> {
     }
     jobs.sort_by_key(|job| job.pid);
     jobs.dedup_by_key(|job| job.pid);
-    let prompt = own.front == Some(own.group) && is_shell(&own.argv) && system::edits(pid);
+    // Windows tells neither: there the core's word has to do.
+    let prompt = if cfg!(windows) { told == pid } else {
+        own.front == Some(own.group) && is_shell(&own.argv) && match system::edits(pid) {
+            Some(false) if has_editor(&own.argv) => false,
+            edits => edits == Some(true) || waits(pid),
+        }
+    };
     Some(Found { jobs, over, prompt, blind })
+}
+
+/// Whether this shell edits the line at its prompt itself, which `edits` tells for sure.
+fn has_editor(argv: &[String]) -> bool {
+    const EDITS: &[&str] = &["bash", "zsh", "fish", "nu", "elvish", "xonsh", "tcsh", "ion", "pwsh", "powershell"];
+    let shell = crate::programs::of(None, &argv[..argv.len().min(1)]);
+    shell["name"].as_str().is_some_and(|name| EDITS.contains(&name)) && !argv.iter().any(|word| word == "--noediting")
+}
+
+/// Whether a shell without a line editor (dash) waits for its terminal: several looks
+/// find it asleep, and nothing it did or that ran for it in between.
+fn waits(pid: u64) -> bool {
+    let Some((sure, first)) = system::pulse(pid) else { return false };
+    // Where the system doesn't tell what it waits for, it could be a child.
+    if !sure && system::children(pid).is_none_or(|children| !children.is_empty()) { return false; }
+    (0..3).all(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        system::pulse(pid).is_some_and(|(_, now)| now == first)
+    })
 }
 
 /// The agents, editors and pagers among these and all they started, but for one that
@@ -162,13 +203,14 @@ fn unseen(pid: u64) -> Look {
 
 /// Whether this terminal gives each key as it is typed. A shell's line editor has it so
 /// at the prompt alone: what the shell runs, also from one command to the next, gets lines.
+/// None where it can't be opened.
 #[cfg(unix)]
-fn by_key(terminal: &str) -> bool {
+fn by_key(terminal: &str) -> Option<bool> {
     use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
-    let Ok(file) = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK).open(terminal) else { return false };
+    let Ok(file) = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK).open(terminal) else { return None };
     let mut modes = std::mem::MaybeUninit::<libc::termios>::zeroed();
     let read = unsafe { libc::tcgetattr(file.as_raw_fd(), modes.as_mut_ptr()) } == 0;
-    read && unsafe { modes.assume_init() }.c_lflag & libc::ICANON == 0
+    read.then(|| unsafe { modes.assume_init() }.c_lflag & libc::ICANON == 0)
 }
 
 #[cfg(target_os = "linux")]
@@ -206,7 +248,20 @@ mod system {
         std::fs::read_dir(folder).into_iter().flatten().flatten().filter_map(|entry| entry.file_name().to_str()?.parse().ok())
     }
 
-    pub fn edits(pid: u64) -> bool { by_key(&format!("/proc/{pid}/fd/0")) }
+    pub fn edits(pid: u64) -> Option<bool> { by_key(&format!("/proc/{pid}/fd/0")) }
+
+    /// None unless it sleeps, on its terminal where the kernel tells (then true); and what
+    /// it, and what ran for it, did so far: times, faults, and how often it woke.
+    pub fn pulse(pid: u64) -> Option<(bool, Vec<String>)> {
+        let (_, rest) = line(pid)?;
+        if rest.first()? != "S" { return None; }
+        let on = std::fs::read_to_string(format!("/proc/{pid}/wchan")).unwrap_or_default();
+        let told = !matches!(on.as_str(), "" | "0");
+        if told && !matches!(on.as_str(), "wait_woken" | "n_tty_read") { return None; }
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+        let woke = status.lines().filter(|line| line.contains("ctxt_switches")).map(str::to_owned);
+        Some((told, rest.get(7..15)?.iter().cloned().chain(woke).collect()))
+    }
 
     pub fn group(group: u64) -> Vec<u64> {
         numbers("/proc").filter(|pid| line(*pid).and_then(|(_, rest)| rest.get(2)?.parse().ok()) == Some(group)).collect()
@@ -292,11 +347,22 @@ mod system {
 
     pub fn started() -> impl Fn(u64) -> Vec<u64> { |pid| children(pid).unwrap_or_default() }
 
-    pub fn edits(pid: u64) -> bool {
-        let Some(at) = i32::try_from(pid).ok().and_then(info) else { return false };
+    pub fn edits(pid: u64) -> Option<bool> {
+        let at = i32::try_from(pid).ok().and_then(info)?;
         let name = unsafe { libc::devname(at.e_tdev as libc::dev_t, libc::S_IFCHR) };
-        if name.is_null() { return false; }
+        if name.is_null() { return None; }
         by_key(&format!("/dev/{}", unsafe { std::ffi::CStr::from_ptr(name) }.to_string_lossy()))
+    }
+
+    /// What it did so far: times, faults, and how often it ran. What it waits for isn't told.
+    pub fn pulse(pid: u64) -> Option<(bool, Vec<String>)> {
+        let pid = i32::try_from(pid).ok()?;
+        let mut task = std::mem::MaybeUninit::<libc::proc_taskinfo>::zeroed();
+        let size = std::mem::size_of::<libc::proc_taskinfo>() as i32;
+        let read = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTASKINFO, 0, task.as_mut_ptr().cast(), size) };
+        if read != size { return None; }
+        let task = unsafe { task.assume_init() };
+        Some((false, vec![task.pti_total_user.to_string(), task.pti_total_system.to_string(), task.pti_faults.to_string(), task.pti_csw.to_string()]))
     }
 
     /// None too for a process of another user, which the kernel doesn't show.
@@ -342,7 +408,8 @@ mod system {
 
     pub fn group(group: u64) -> Vec<u64> { vec![group] }
 
-    pub fn edits(_pid: u64) -> bool { false }
+    pub fn edits(_pid: u64) -> Option<bool> { None }
+    pub fn pulse(_pid: u64) -> Option<(bool, Vec<String>)> { None }
 
     /// Every process, the one that started it and its name; None unless all were read.
     fn table() -> Option<Vec<(u64, u64, String)>> {
@@ -369,7 +436,8 @@ mod system {
     pub fn children(_pid: u64) -> Option<Vec<u64>> { None }
     pub fn group(_group: u64) -> Vec<u64> { Vec::new() }
     pub fn started() -> impl Fn(u64) -> Vec<u64> { |_| Vec::new() }
-    pub fn edits(_pid: u64) -> bool { false }
+    pub fn edits(_pid: u64) -> Option<bool> { None }
+    pub fn pulse(_pid: u64) -> Option<(bool, Vec<String>)> { None }
 }
 
 #[cfg(all(test, unix))]
@@ -387,7 +455,7 @@ pub(crate) mod tests {
     }
 
     impl Terminal {
-        fn new(argv: &[&str]) -> Self {
+        pub(crate) fn new(argv: &[&str]) -> Self {
             let words: Vec<std::ffi::CString> = argv.iter().map(|word| std::ffi::CString::new(*word).unwrap()).collect();
             let mut args: Vec<*const libc::c_char> = words.iter().map(|word| word.as_ptr()).collect();
             args.push(std::ptr::null());
@@ -572,6 +640,42 @@ pub(crate) mod tests {
         let children: Vec<u64> = system::children(shell.pid as u64).unwrap().into_iter().flat_map(|pid| system::children(pid).unwrap()).collect();
         shell.close();
         for pid in children { unsafe { libc::kill(pid as i32, libc::SIGKILL); } }
+    }
+
+    /// The shells this computer has, one of them told to edit no line.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn shells() -> Vec<Vec<&'static str>> {
+        [&["/bin/bash", "--norc", "--noprofile", "-i"][..], &["/bin/bash", "--norc", "--noprofile", "--noediting", "-i"], &["/bin/dash", "-i"], &["/usr/bin/zsh", "-f", "-i"], &["/usr/bin/fish", "--no-config", "-i"]]
+            .into_iter().filter(|argv| std::path::Path::new(argv[0]).exists()).map(<[_]>::to_vec).collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_shell_is_at_its_prompt_only_when_it_waits_for_a_line() {
+        for argv in shells() {
+            let mut shell = Terminal::new(&argv);
+            let own = shell.pid as u64;
+            let end = Instant::now() + Duration::from_secs(20);
+            while !read(own, Some(own)).unwrap().prompt { assert!(Instant::now() < end, "{argv:?} has no prompt"); }
+            // With a half-typed line, and right after a command, it is there on the first try.
+            shell.master.write_all(b"ls half").unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(read(own, Some(own)).unwrap().prompt, "{argv:?} with a line begun");
+            shell.master.write_all(b"\x15").unwrap();
+            shell.say("sleep 0.1");
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(read(own, Some(own)).unwrap().prompt, "{argv:?} after a command");
+            // Its own loops keep it in front half of the time, or always.
+            let fish = argv[0].ends_with("fish");
+            for line in if fish { ["while true; ls >/dev/null; end", "while true; end"] } else { ["while :; do ls >/dev/null; done", "while :; do :; done"] } {
+                shell.say(line);
+                std::thread::sleep(Duration::from_millis(100));
+                for _ in 0..4 { assert!(!read(own, Some(own)).unwrap().prompt, "{argv:?} runs {line}"); }
+                // One that comes just as a command ends can be lost.
+                while { shell.master.write_all(b"\x03").unwrap(); !read(own, Some(own)).unwrap().prompt } { assert!(Instant::now() < end + Duration::from_secs(60), "{argv:?} did not stop"); }
+            }
+            shell.close();
+        }
     }
 
     #[test]

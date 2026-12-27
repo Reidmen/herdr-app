@@ -3714,7 +3714,7 @@ impl AppWindow {
                 continue;
             };
             let agent = record["program"]["agent"] == true || end_state(record).is_some();
-            let read = jobs.map_or(Some(Default::default()), |jobs| jobs.get(&address).cloned().flatten());
+            let read = jobs.map_or(Some(crate::shell_jobs::Found { prompt: true, ..Default::default() }), |jobs| jobs.get(&address).cloned().flatten());
             // Behind a program only what isn't part of it; a prompt has nothing in front.
             let rest = resting(record);
             // The core may have told of what is in front only after the jobs were read:
@@ -3743,7 +3743,8 @@ impl AppWindow {
             let back = (past && behind.is_empty() && read.as_ref().is_some_and(|found| found.prompt) && quiet(record)).then(|| at_rest(record));
             let record = back.as_ref().unwrap_or(record);
             let prompt = !away && at_prompt(record);
-            let idle = prompt && read.is_some();
+            // The core tells it of a shell between two commands of a loop too.
+            let idle = prompt && read.as_ref().is_some_and(|found| found.prompt || !behind.is_empty());
             // The jobs stand for a shell that does nothing else, and for a program that
             // ended since the core told of it.
             let over = idle || end_state(record).is_none() && past;
@@ -10248,7 +10249,7 @@ export default class extends View {
         cx.update(|window, cx| view.update(cx, |this, cx| {
             this.core = core;
             // Nothing behind any prompt.
-            this.jobs_of = |_, _| Some(Default::default());
+            this.jobs_of = |_, _| Some(crate::shell_jobs::Found { prompt: true, ..Default::default() });
             this.documents.entry(String::new()).or_default().available = true;
             this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "", "pa", "t1"));
             this.model.split("pa", crate::layout::Axis::Row, "pb", "t2");
@@ -10344,7 +10345,7 @@ export default class extends View {
         // Each line is a process of its own, the same one each time it is read.
         fn jobs(pid: u64, lines: &[&str], behind: bool) -> Found {
             let jobs = lines.iter().zip(100..).filter(|_| pid == 70).map(|(line, pid)| Job { pid, argv: line.split(' ').filter(|word| !word.is_empty()).map(str::to_owned).collect(), behind, group: pid, held: line.starts_with("vi") }).collect();
-            Found { jobs, ..Default::default() }
+            Found { jobs, prompt: true, ..Default::default() }
         }
         type Read = super::JobsOf;
         let (view, cx, killed) = close_fixture(cx, &[]);
@@ -10354,7 +10355,7 @@ export default class extends View {
         let running = |argv: serde_json::Value| { let mut r = shell.clone(); r["foreground"] = json!({ "pid": 9, "name": "x", "argv": argv }); r };
         let mut resting = running(json!(["claude"]));
         resting.as_object_mut().unwrap().extend(claude("idle").as_object().unwrap().clone());
-        let nothing: Read = |_, _| Some(Found::default());
+        let nothing: Read = |_, _| Some(Found { prompt: true, ..Default::default() });
         let behind: Read = |pid, _| Some(jobs(pid, &["sleep 1000", "vi notes.md"], true));
         // Started with an agent by Herdr's launcher, which left a shell when it ended.
         let left = |mut record: serde_json::Value| { record["argv"] = json!(["/bin/bash", "-ic", "\"$@\"; exec \"$0\" -i", "/bin/bash", "codex"]); record };
@@ -10367,7 +10368,8 @@ export default class extends View {
             // What it runs isn't its own job: only what is behind it counts.
             ("what the program in front started", running(json!(["top"])), |pid, _| Some(jobs(pid, &["top"], false)), Some(vec!["top"])),
             ("a program that started since the last listing", shell.clone(), |pid, _| Some(jobs(pid, &["make"], false)), Some(vec!["make"])),
-            ("a shell whose jobs can't be read", shell.clone(), |pid, _| (pid != 70).then(Found::default), Some(vec!["zsh"])),
+            ("a shell whose jobs can't be read", shell.clone(), |pid, _| (pid != 70).then(|| Found { prompt: true, ..Default::default() }), Some(vec!["zsh"])),
+            ("a shell between two commands", shell.clone(), |pid, _| Some(Found { prompt: pid != 70, ..Default::default() }), Some(vec!["zsh"])),
             ("a shell that an agent left, with a job behind it", left(shell.clone()), behind, Some(vec!["sleep 1000", "vi notes.md"])),
             ("a program and a job behind it in such a shell", left(running(json!(["vi", "x"]))), behind, Some(vec!["vi x", "sleep 1000", "vi notes.md"])),
             // The one that can't be read counts as running, and its shell stands for it.
@@ -10718,6 +10720,21 @@ export default class extends View {
         wait_for(cx, || killed.lock().unwrap().len() == before + 1);
         shell.close();
         for file in [gate, script] { std::fs::remove_file(file).unwrap(); }
+
+        // The core tells the shell itself in front: at its prompt, and in a loop of its own.
+        for argv in crate::shell_jobs::tests::shells() {
+            drop(fresh(cx));
+            let mut shell = Terminal::new(&argv);
+            wait("no prompt", &mut || shell.at_prompt());
+            tell(cx, &shell, true);
+            shell.say(if argv[0].ends_with("fish") { "while true; end" } else { "while :; do :; done" });
+            std::thread::sleep(Duration::from_millis(200));
+            let before = killed.lock().unwrap().len();
+            let asked = press(&view, cx, "tab.close", tab.clone()).unwrap_or_else(|| panic!("{argv:?}: a loop ended unasked"));
+            assert_eq!((asked["ends"].as_array().unwrap().len(), killed.lock().unwrap().len()), (1, before));
+            assert!(answer(&view, cx, true).is_none(), "{argv:?}: one answer ends it");
+            shell.close();
+        }
     }
 
     #[test]
