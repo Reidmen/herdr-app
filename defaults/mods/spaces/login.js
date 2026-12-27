@@ -12,7 +12,11 @@ export function logIn(name) {
   // What is no shell at its prompt still runs: the login, or what the person started there.
   const going = mine.find((s) => panes().some((p) => p.terminal && s.tabs.some((tab) => tab.id === p.tab)
     && !all.find((t) => t.address === p.terminal)?.program?.shell));
-  if (going) return run("space.select", { id: going.id });
+  if (going) {
+    run("space.select", { id: going.id });
+    // It asks there, also when that space was on screen already.
+    return run("pane.focus", {});
+  }
   run("space.new", { machine: "", name: title, argv: ["hc", "machine", "login", name] });
   // Asked about, as any close, if more is behind that prompt.
   for (const old of mine) run("space.close", { id: old.id });

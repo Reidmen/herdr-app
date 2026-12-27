@@ -207,7 +207,7 @@ test("Log in uses the space of the login before it: shown again while it runs, r
   expect(ran.splice(0)).toEqual([fresh]);
   spaces.push({ id: "s3", name: "Log in to laptop", machine: null, tabs: [{ id: "c1" }] });
   logIn("laptop");
-  expect(ran.splice(0)).toEqual([["space.select", { id: "s3" }]]);
+  expect(ran.splice(0)).toEqual([["space.select", { id: "s3" }], ["pane.focus", {}]]);
   program = { name: "bash", shell: true };
   logIn("laptop");
   // Not confirmed: more behind that prompt is asked about.

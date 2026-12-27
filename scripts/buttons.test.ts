@@ -162,3 +162,13 @@ test("main is the blue fill, danger the error colour on its own ground, and a pa
   expect([old("neutral"), old("danger")]).toEqual([theme.raised, `${theme.error}29`]);
   expect(pill(theme, "x", "x", "X", () => {}, { passive: true }).tag).toBe("h_flex");
 });
+
+test("a click on a button takes the keyboard from nobody, and Tab still reaches it", () => {
+  for (const b of [pill(theme, "retry", "refresh-cw", "Retry", () => {}), circle(theme, "hide", "x", "Hide", () => {}), pill(theme, "off", "x", "Off", () => {}, { off: true })]) {
+    // What can be focused takes the keyboard on a press, unless the press stops there.
+    const [button, press] = b.calls.find(([k]: [string]) => k === "on_mouse_down")[1];
+    let stopped = 0;
+    press({}, { stop_propagation: () => stopped++ });
+    expect([button, stopped, b.tag, arg(b, "focus_ring")]).toEqual(["left", 1, "Button", theme.ring]);
+  }
+});

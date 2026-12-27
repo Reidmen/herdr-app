@@ -16,12 +16,15 @@ export function alpha(color, share) {
 }
 
 // What both do: pressed at .7, a ring 2 px outside while the keyboard is on
-// it; hover and press come and go in 100 ms. over: the ground while hovered.
+// it; hover and press come and go in 100 ms. over: the ground while hovered. A
+// click leaves the keyboard where it was: what is typed next is still for the
+// terminal or the field that had it.
 function pressable(t, id, label, action, ground, over, { off, passive }) {
   return (passive ? h_flex().id(id) : Button.new(id).flex().disabled(off))
     .flex_shrink(0).items_center().justify_center().whitespace_nowrap()
     .border_1().bg(ground)
     .accessibility_label(label)
+    .when(!passive, (el) => el.on_mouse_down("left", (_e, cx) => cx.stop_propagation()))
     .when(!off, (el) => el.cursor_pointer()
       .transition("opacity", FADE).transition("background", FADE)
       .active((s) => s.opacity(0.7))
