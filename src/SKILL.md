@@ -86,9 +86,11 @@ Use `commands` to confirm the command's exact shape:
 herdr-app do pane.split '{"direction":"right","pane":"p12"}'
 ```
 
-`app.settings {section?}` opens or raises the movable Settings window. With a
+`app.settings {section?}` opens Settings, a page over the whole window. With a
 section, it selects that page. Escape backs out of the current picker, edit,
-or device page before it closes Settings.
+or device page, then goes back to the terminals; so does any command that
+shows a terminal, tab or space (unless `"focus": false`). `app.help` opens
+the keys as a page beside the sidebar.
 
 `pane.swap {pane?, direction | target}` trades the places of `pane` (default:
 the focused one) and its neighbor in a direction, or `target`, another pane of
@@ -159,6 +161,13 @@ older than 0.1.13, Herdr also ends hidden children when closing. `terminal.kill`
 always follows the sub-agent tree. Both walks stop at children with a pane or a
 `herdr.space` label. Core still applies parent-lifetime rules to every exit.
 
+A person who closes a pane, tab or space, or ends a terminal, is asked first
+unless only shells at their prompt with nothing behind it would end: agents in
+any state, running programs and a shell's background or stopped jobs are named.
+Your `herdr-app do` commands are never asked: check `herdr-app ls`
+and `hc get` before closing what you did not start. `space.close`, and closing
+a space's last tab, need `--confirmed true`.
+
 ## Customize layouts, keys, or mods
 
 First read `~/.config/herdr-app/AGENTS.md` (or `$HERDR_APP_HOME/AGENTS.md` if
@@ -166,7 +175,7 @@ set). It is the installed guide to settings, layouts, commands and mods.
 Read the generated `.d.ts` files beside it for full API details; do not edit
 those files or the generated guide. The app rewrites them on start.
 
-- Settings > Alerts chooses In-app or System delivery for app and agent
+- Settings > Notifications chooses In-app or System delivery for app and agent
   notifications (`notifications` in settings.json). Use
   `herdr-app do app.test_notification` to send a test system notification.
 - `terminal_line_height` (default 1, 0.8..2) adjusts terminal rows;

@@ -22,13 +22,13 @@
 //! materialization cost proportional to application activity rather than frame
 //! rate.
 
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 
-use gpui::{AnyElement, Context, EntityId, IntoElement, ParentElement as _, Render, Styled as _, Window, div};
+use gpui::{AnyElement, Context, EntityId, IntoElement, ParentElement as _, Render, Styled as _, Task, Window, div};
 
 use crate::{
     engine::{ShellRuntime, ViewObject},
-    materialize::materialize,
+    materialize::{materialize, materialize_framed},
     policy::Policy,
     runtime::{error_banner, error_overlay},
     snapshot::RenderSnapshot,
@@ -60,6 +60,8 @@ pub struct ScriptView {
     /// Set when the script-visible handle has been released. GPUI may retain
     /// the entity for an older frame, but it must never rebuild after release.
     retired: bool,
+    /// HERDR: the inner corner of the frame this view fills (see [`materialize_framed`]).
+    corner: gpui::Pixels,
     /// The tokens and appearance the current snapshot resolved against.
     theme: Option<crate::theme_tokens::ThemeSnapshotKey>,
     /// The failure of the most recent build, if it failed.
@@ -68,6 +70,10 @@ pub struct ScriptView {
     /// every frame: a broken render is exactly as frame-coupled as a working one
     /// if the failure re-triggers the build.
     error: Option<String>,
+    /// Builds in a row that were cut off for their time.
+    overruns: u32,
+    /// The next try after one of those.
+    retry: Option<Task<()>>,
     /// Whose authority this view's script runs under.
     ///
     /// Captured when the view is constructed rather than read when it is used:
@@ -86,6 +92,11 @@ enum ViewOwnership {
     /// A nested view owns only work keyed to its exact GPUI entity identity.
     Nested(EntityId),
 }
+
+/// Tries after a build that was cut off for its time, each later and with twice
+/// the time of the one before, until it counts as the mod's own failure.
+const RETRIES: u32 = 4;
+const RETRY_AFTER: Duration = Duration::from_millis(100);
 
 impl ScriptView {
     /// Under the policy in force where the view was constructed.
@@ -123,9 +134,12 @@ impl ScriptView {
             previous: None,
             dirty: true,
             retired: false,
+            corner: gpui::px(0.0),
             policy,
             theme: None,
             error: None,
+            overruns: 0,
+            retry: None,
             ownership,
             runtime,
         }
@@ -170,6 +184,8 @@ impl ScriptView {
     pub(crate) fn replace_object(&mut self, object: ViewObject) {
         self.object = object;
         self.dirty = true;
+        // How the old script did says nothing of this one.
+        self.overruns = 0;
     }
 
     /// The script state behind this view, for host code that needs to read it.
@@ -218,8 +234,36 @@ impl ScriptView {
         self.retired = true;
         self.dirty = false;
         self.error = None;
+        self.retry = None;
         self.previous = None;
         self.current = None;
+    }
+
+    /// How many times the render budget the next build may take: twice the last
+    /// at each retry. A script that failed them all holds up the whole
+    /// app each time it is run, so from then on it gets no more than any other.
+    pub(crate) fn room(&self) -> u32 {
+        if self.overruns > RETRIES { 1 } else { 1 << self.overruns.min(RETRIES - 1) }
+    }
+
+    /// A build was cut off for its time. That says how busy this machine is
+    /// before it says anything about the script, so the last good interface stays
+    /// as it is and the build is tried again.
+    fn overran(&mut self, error: String, cx: &mut Context<Self>) {
+        self.overruns = self.overruns.saturating_add(1);
+        if self.overruns > RETRIES {
+            // Many times the budget was not enough either.
+            self.error = Some(error);
+            return;
+        }
+        tracing::warn!("a view's render took too long and is tried again ({} of {RETRIES})", self.overruns);
+        // With nothing to show yet, the reader is told what is missing.
+        self.error = self.current.is_none().then_some(error);
+        let wait = RETRY_AFTER * (1 << (self.overruns - 1));
+        self.retry = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |this, cx| this.refresh(cx));
+        }));
     }
 
     /// Runs the script and publishes what it produced.
@@ -240,7 +284,15 @@ impl ScriptView {
         let policy = self.policy.clone();
         let entity = cx.entity();
 
-        match runtime.build_snapshot(&object, Some(entity), policy, window, cx) {
+        let room = self.room();
+        let (built, overran) = crate::engine::quickjs::sandbox::render_within(room, || {
+            runtime.build_snapshot(&object, Some(entity), policy, window, cx)
+        });
+        if !(overran && built.is_err()) {
+            self.overruns = 0;
+            self.retry = None;
+        }
+        match built {
             Ok(snapshot) => {
                 // Measured here rather than anywhere else because this is the
                 // only place two consecutive descriptions of one view exist at
@@ -260,6 +312,7 @@ impl ScriptView {
                 self.previous = self.current.replace(snapshot);
                 self.error = None;
             }
+            Err(error) if overran => self.overran(error.to_string(), cx),
             Err(error) => self.error = Some(error.to_string()),
         }
     }
@@ -302,8 +355,18 @@ impl Render for ScriptView {
 }
 
 impl ScriptView {
+    pub(crate) fn set_corner(&mut self, corner: gpui::Pixels, cx: &mut Context<Self>) {
+        if self.corner != corner {
+            self.corner = corner;
+            cx.notify();
+        }
+    }
+
     fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match (self.error.as_deref(), self.current.as_ref()) {
+            (None, Some(snapshot)) if self.corner > gpui::px(0.0) => {
+                materialize_framed(&self.runtime, snapshot, self.corner, window, cx)
+            }
             (None, Some(snapshot)) => materialize(&self.runtime, snapshot, window, cx),
             // A build that failed left the last good snapshot in place, so the
             // interface is still there to show. Reporting over it beats

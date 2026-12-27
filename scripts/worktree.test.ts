@@ -1,11 +1,12 @@
 import { test, expect } from "bun:test";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const source = (await readFile(new URL("../defaults/mods/worktree/main.js", import.meta.url), "utf8"))
-  .replace(/^import .*;\n/gm, "").replace("export default class Worktree", "class Worktree");
+import { loadMod } from "./mods.ts";
+
+const path = "defaults/mods/worktree/main.js";
 
 // Execute conditional builders and retain text, without native GPUI layout.
 function element() {
@@ -37,8 +38,9 @@ function harness(focusedMachine: string | null = null, raw: string | null = null
   const destinations: (string | null)[] = [];
   const executions: any[] = [];
   const globals = {
-    View: class {}, div: element, v_flex: element, h_flex: element,
-    Input: { new: element }, Scrollbar: { vertical: element }, theme: () => ({}),
+    View: class {}, div: element, svg: element, v_flex: element, h_flex: element, Button: { new: element }, ScrollHandle: { new: () => null },
+    terminals: () => [], machines: () => [], shared: () => null, window: () => ({ visible: true }), notify: () => {},
+    Input: { new: element }, Scrollbar: { vertical: element }, theme: () => ({ error: "#ff0000" }),
     appHome: () => "/app", readTextFile: async () => raw,
     spaces: () => { reads.spaces++; return structuredClone(spaceList); },
     panes: () => { reads.panes++; return structuredClone(paneList); },
@@ -53,7 +55,7 @@ function harness(focusedMachine: string | null = null, raw: string | null = null
     },
     ...overrides,
   };
-  const { Worktree, root } = new Function(...Object.keys(globals), `${source}; return { Worktree, root };`)(...Object.values(globals));
+  const { Worktree, root } = loadMod(path, "{ Worktree, root }", globals);
   const worktree = new Worktree();
   Object.assign(worktree, { opening: true, text: "", at: 0, repo: { name: "repo" }, userHome: "/home/user", root: "/home/user/.herdr/worktrees" });
   return { worktree, root, reads, writes, destinations, executions, snapshot: (spaces: unknown[], panes: unknown[]) => { spaceList = spaces; paneList = panes; } };
@@ -183,7 +185,7 @@ test("a bare repo hidden beside its worktrees is named after its project", async
   };
   const exec = async (_command: string, args: string[]) => ({ code: 0, stdout: replies[args.at(-1)!] + "\n", stderr: "" });
   const globals = { View: class {}, div: element, v_flex: element, h_flex: element, Input: { new: element }, Scrollbar: { vertical: element }, theme: () => ({}), exec };
-  const repoOf = new Function(...Object.keys(globals), `${source}; return repoOf;`)(...Object.values(globals));
+  const repoOf = loadMod(path, "repoOf", globals);
   expect(await repoOf("/home/user/project/topic", null)).toEqual({
     top: "/home/user/project/topic", main: "/home/user/project/.bare", name: "project", linked: true,
   });
@@ -244,17 +246,22 @@ async function withLinkedCheckout(runTest: (main: string, linked: string) => Pro
   }
 }
 
-function removeDialog(folder: string, { branch, exec = execute, terminals = () => [], sleep = async () => {} }: {
-  branch?: string; exec?: typeof execute; terminals?: () => { address: string; state: string }[]; sleep?: () => Promise<void>;
+type End = { terminal: string; name: string; state: string | null; helper: boolean; runs: boolean; job?: boolean; unread?: boolean; process: string; command?: string; held?: boolean };
+function removeDialog(folder: string, { branch, exec = execute, terminals = () => [], ends = () => null, sleep = async () => {} }: {
+  branch?: string; ends?: () => End[] | null; exec?: typeof execute; terminals?: () => { address: string; state: string; [more: string]: unknown }[]; sleep?: () => Promise<void>;
 } = {}) {
-  const closedSpaces: { id: string; checkoutPresent: boolean }[] = [];
+  const closedSpaces: { id: string; checkoutPresent: boolean }[] = [], confirmed: unknown[] = [];
   const closedOverlays: string[] = [];
   const { worktree, snapshot } = harness(null, null, {
     home: () => folder,
     props: () => ({ space: "target", action: "remove", overlay: "dialog", branch }),
     InputState: { new: () => ({ on() {}, focus() {} }) },
-    run: (command: string, args: { id: string }) => {
+    // What Herdr's close question would list.
+    wouldEnd: async (target: unknown) => { expect(target).toEqual({ space: "target" }); return ends(); },
+    run: (command: string, args: { id: string; confirmed: unknown }) => {
+      if (command === "space.close") confirmed.push(args.confirmed);
       if (command === "space.close") closedSpaces.push({ id: args.id, checkoutPresent: existsSync(folder) });
+      if (command === "space.close") snapshot([], []);
     },
     closeOverlay: (id: string) => closedOverlays.push(id),
     terminals,
@@ -270,8 +277,10 @@ function removeDialog(folder: string, { branch, exec = execute, terminals = () =
   };
   worktree.init({}, cx);
   return {
-    worktree, closedSpaces, closedOverlays, ready: pending,
-    enter: async () => { worktree.key({ key: "enter" }, cx); await pending; },
+    worktree, closedSpaces, confirmed, closedOverlays, ready: pending,
+    // Remove, reached from Cancel, where the keyboard starts.
+    enter: async () => { worktree.pick = "go"; worktree.key({ key: "enter" }, cx); await pending; },
+    press: (key: string) => worktree.key({ key }, { ...cx, stop_propagation() {} }),
   };
 }
 
@@ -350,6 +359,143 @@ test("remove reports a late Git refusal after closing the space", async () => {
   });
 });
 
+test("remove names every program it ends, and asks again about one it did not name", async () => {
+  await withLinkedCheckout(async (_main, linked) => {
+    let live = "live";
+    const ends: End[] = [
+      { terminal: "t1", name: "Codex (Add retry jitter)", process: "1 Codex", state: "working", helper: false, runs: true },
+      { terminal: "t2", name: "Claude Code (review)", process: "2 Claude", state: null, helper: true, runs: true },
+      { terminal: "t3", name: "python3 -m http.server", process: "3 python3", state: null, helper: false, runs: true },
+      { terminal: "t3", name: "sleep 1000", process: "4 sleep", state: null, helper: false, runs: true, job: true },
+      { terminal: "t4", name: "zsh", process: "5 zsh", state: null, helper: false, runs: false },
+    ];
+    const dialog = removeDialog(linked, {
+      ends: () => ends.map((end) => ({ ...end })),
+      terminals: () => [{ address: "t1", state: live }],
+      sleep: async () => { live = "finished"; },
+      exec: (command, args, options) => {
+        // Git was asked about the checkout; meanwhile the helper starts to ask, and a job starts.
+        if (args.includes("list") && args.includes("worktree") && ends.length === 5) {
+          ends[1].state = "question";
+          ends.push({ terminal: "t4", name: "make", process: "6 make", state: null, helper: false, runs: true, job: true });
+        }
+        return execute(command, args, options);
+      },
+    });
+    await dialog.ready;
+    const shown = () => textOf(dialog.worktree.render({}).node);
+    for (const said of ["Codex (Add retry jitter) is still working: it ends.", "Claude Code (review), a helper, is still open: it ends.", "python3 -m http.server is still open: it ends.", "sleep 1000 is still open: it ends."])
+      expect(shown()).toContain(said);
+    // A shell at its prompt loses nothing.
+    expect(shown()).not.toContain("zsh");
+    await dialog.enter();
+    expect(dialog.closedSpaces).toEqual([]);
+    expect(existsSync(linked)).toBe(true);
+    expect(dialog.worktree.error).toBe("Claude Code (review) waits for your answer. make is still open. Remove again ends them and removes the worktree.");
+    expect(shown()).toContain("make is still open: it ends.");
+    await dialog.enter();
+    // Herdr hears what was named, never a bare yes: this time (again: each of these
+    // terminals was named before too), and the first.
+    const first = [
+      { terminal: "t1", process: "1 Codex", state: "working", runs: true }, { terminal: "t2", process: "2 Claude", state: null, runs: true },
+      { terminal: "t3", process: "3 python3", state: null, runs: true }, { terminal: "t3", process: "4 sleep", state: null, runs: true },
+      { terminal: "t4", process: "5 zsh", state: null, runs: false },
+    ];
+    expect(dialog.confirmed).toEqual([[
+      ...first.map((end) => ({ ...end, state: end.terminal === "t2" ? "question" : end.state, again: true })),
+      { terminal: "t4", process: "6 make", state: null, runs: true, again: true }, ...first,
+    ]]);
+    expect(existsSync(linked)).toBe(false);
+  });
+});
+
+// What a real shell runs right now, as Herdr lists it.
+function loop(line: string) {
+  const shell = Bun.spawn(["bash", "-c", line], { stdout: "ignore", stderr: "ignore" });
+  const front = () => {
+    const listed = Bun.spawnSync(["ps", "-A", "-o", "pid=,ppid=,args="]).stdout.toString().split("\n").map((row) => row.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/));
+    const [, pid, , command] = listed.find((row) => row && Number(row[2]) === shell.pid) ?? [];
+    return pid ? { pid, command } : null;
+  };
+  const ends = (): End[] => {
+    for (;;) {
+      const now = front();
+      if (now) return [{ terminal: "t1", name: now.command, process: `${now.pid} ${now.command.split(" ")[0]}`, command: now.command, state: null, helper: false, runs: true, ...(now.command.startsWith("vi") ? { held: true } : {}) }];
+    }
+  };
+  const until = async (test: (command: string, pid: string) => boolean) => { for (;;) { const now = front(); if (now && test(now.command, now.pid)) return now; await Bun.sleep(5); } };
+  // What it runs ends, and the shell goes on: a round later, whenever that is.
+  const next = async (command: string) => { const before = front()!.pid; process.kill(Number(before)); await until((now, pid) => pid !== before && now === command); };
+  return { ends, until, next, stop: () => { const now = front(); shell.kill(9); if (now) try { process.kill(Number(now.pid)); } catch {} } };
+}
+
+test.skipIf(process.platform === "win32")("a worktree whose shell runs a loop is removed in one answer, or two where the commands differ, and an editor is always named", async () => {
+  for (const [line, answers] of [["while :; do sleep 107; done", ["sleep 107", "sleep 107"]], ["while :; do sleep 121; sleep 122; sleep 123; done", ["sleep 121", "sleep 122", "sleep 123"]]] as const) {
+    await withLinkedCheckout(async (_main, linked) => {
+      const shell = loop(line);
+      try {
+        await shell.until((command) => command === answers[0]);
+        const dialog = removeDialog(linked, { ends: shell.ends });
+        await dialog.ready;
+        for (const now of answers.slice(1)) {
+          expect(existsSync(linked), `${line}: ${now}`).toBe(true);
+          // Another round, and in the second loop another command.
+          await shell.next(now);
+          await dialog.enter();
+        }
+        expect([dialog.worktree.error, existsSync(linked)], line).toEqual(["", false]);
+      } finally { shell.stop(); }
+    });
+  }
+  await withLinkedCheckout(async (_main, linked) => {
+    const shell = loop("sleep 101; sleep 102; (exec -a vi perl -e 'sleep 103'); true");
+    try {
+      await shell.until((command) => command === "sleep 101");
+      const dialog = removeDialog(linked, { ends: shell.ends });
+      await dialog.ready;
+      for (const next of ["sleep 102", "vi -e sleep 103"]) {
+        await shell.next(next);
+        await dialog.enter();
+        expect([dialog.closedSpaces, existsSync(linked)], next).toEqual([[], true]);
+        expect(dialog.worktree.error).toContain("is still open. Remove again ends it");
+      }
+      await dialog.enter();
+      expect(existsSync(linked)).toBe(false);
+    } finally { shell.stop(); }
+  });
+});
+
+test("an editor that opened in a program already named is named, by what its screen tells where nothing else does", async () => {
+  for (const far of [false, true]) await withLinkedCheckout(async (_main, linked) => {
+    const commit: End = { terminal: "t1", name: "git commit -a", process: "9 git", command: "c1", state: null, helper: false, runs: true };
+    let ends: End[] = [commit];
+    const dialog = removeDialog(linked, { ends: () => ends });
+    await dialog.ready;
+    ends = far ? [{ ...commit, held: true, unread: true }] : [commit, { ...commit, name: "vi COMMIT_EDITMSG", process: "10 vi", command: "c2", job: true, held: true }];
+    await dialog.enter();
+    expect([dialog.closedSpaces, existsSync(linked)]).toEqual([[], true]);
+    expect(dialog.worktree.error).toStartWith(far ? "git commit -a may have an editor or a pager open. Remove again" : "vi COMMIT_EDITMSG is still open. Remove again");
+    await dialog.enter();
+    expect([dialog.worktree.error, existsSync(linked)]).toEqual(["", false]);
+    expect((dialog.confirmed[0] as End[]).filter((end) => end.held).length).toBe(1);
+  });
+});
+
+test("the title keeps the worktree's name while it is removed, though its space is closed first", async () => {
+  await withLinkedCheckout(async (_main, linked) => {
+    const titles: string[] = [];
+    const dialog = removeDialog(linked, { exec: async (...args: Parameters<typeof execute>) => {
+      if (args[1].includes("remove")) titles.push(textOf(dialog.worktree.render({}).node));
+      return execute(...args);
+    } });
+    await dialog.ready;
+    dialog.worktree.render({});
+    await dialog.enter();
+    expect(dialog.closedSpaces.length).toBe(1);
+    expect(titles).toEqual([expect.stringContaining("Remove worktree Worktree?")]);
+  });
+});
+
 test("remove warns about new changes and waits for the space's terminal before running Git", async () => {
   await withLinkedCheckout(async (main, linked) => {
     let state = "live";
@@ -378,4 +524,77 @@ test("remove warns about new changes and waits for the space's terminal before r
     expect(existsSync(linked)).toBe(false);
     expect(fixtureGit(main, "branch", "--list", "linked")).toBe("linked");
   });
+});
+
+test("Enter on the question a worktree's removal opens with destroys nothing", async () => {
+  await withLinkedCheckout(async (_main, linked) => {
+    const dialog = removeDialog(linked);
+    await dialog.ready;
+    dialog.press("enter");
+    expect([existsSync(linked), dialog.closedSpaces, dialog.closedOverlays]).toEqual([true, [], ["dialog"]]);
+  });
+});
+
+// A dialog on a repo another machine has, with git answering when the test says so.
+function remote(action = "new") {
+  const world = { layout: "ready" }, notices: any[] = [], answers: ((r: unknown) => void)[] = [], timers: ((cx: any) => void)[] = [], tasks: Promise<unknown>[] = [], closed: unknown[] = [];
+  const { worktree, snapshot, writes } = harness("laptop", null, {
+    home: () => "/home/user", props: () => ({ space: "s", action, overlay: "dialog" }), closeOverlay: (id: string) => closed.push(id), notify: (n: unknown) => notices.push(n),
+    machines: () => [{ name: "laptop", layout: world.layout }], shared: () => null,
+    InputState: { new: () => ({ on() {}, focus() {}, value: () => "", set_value() {} }) },
+    exec: async (command: string, args: string[]) => {
+      if (world.layout !== "ready") throw Error("cannot reach /x/via-laptop: the connection closed");
+      if (command === "sh") return { code: 0, stdout: "/home/me" };
+      if (args.includes("--show-toplevel")) return { code: 0, stdout: "/w/api" };
+      if (args.includes("--git-common-dir")) return { code: 0, stdout: "/w/api/.git" };
+      if (args[1] === "add") return new Promise((done) => answers.push(done));
+      return { code: 1, stdout: "" };
+    },
+  });
+  snapshot([{ id: "s", name: "api", machine: "laptop", folder: "/w/api", tabs: [] }], []);
+  const cx: any = { notify() {}, stop_propagation() {}, focus_handle: () => ({ focus() {} }), spawn: (fn: any) => { tasks.push(fn(cx)); }, timer: { after() {}, every: (_ms: number, fn: any) => timers.push(fn) } };
+  return { worktree, world, notices, answers, closed, writes, cx, start: () => { worktree.opening = false; worktree.init({}, cx); }, settle: async () => { while (tasks.length) await Promise.all(tasks.splice(0)); },
+    tick: () => timers.forEach((fn) => fn(cx)), said: () => textOf(worktree.render({}).node) };
+}
+
+test("a worktree that takes long says for how long, and leaving says what git still does", async () => {
+  const h = remote();
+  h.start();
+  await h.settle();
+  h.worktree.text = "feat-x";
+  h.worktree.go(h.cx);
+  await new Promise((r) => setTimeout(r));
+  expect(h.said()).toContain("Creating");
+  expect(h.said()).not.toContain("0:00");
+  h.worktree.busy -= 65_000;
+  expect(h.said()).toContain("Creating 1:05");
+  h.worktree.key({ key: "escape" }, h.cx);
+  expect(h.closed).toEqual(["dialog"]);
+  expect(h.notices).toEqual([{ title: "Not waiting for feat-x", body: "Git goes on. Once it is made, it is in Open worktree.", level: "warning" }]);
+});
+
+test("a repo on a machine that is away says so and starts nothing, then is read when it is back", async () => {
+  const h = remote();
+  h.world.layout = "unavailable";
+  h.start();
+  await h.settle();
+  h.tick();
+  expect(h.said()).toContain("laptop is offline. This can go on once it is back.");
+  expect(h.said()).not.toMatch(/via-laptop|not in a git repository/);
+  h.worktree.text = "feat-x";
+  h.worktree.go(h.cx);
+  expect(h.answers).toHaveLength(0);
+  h.world.layout = "ready";
+  h.tick();
+  await h.settle();
+  expect(h.said()).toContain("New worktree of api");
+  expect(h.said()).not.toContain("offline");
+});
+
+test("no worktree matches: it says so, with the way back to all", () => {
+  const { worktree } = harness();
+  worktree.list = [{ path: "/repo/a", branch: "main", main: true }];
+  worktree.text = "zzz";
+  worktree.input = { set_value() {}, focus() {} };
+  expect(textOf(worktree.render({}).node).replace(/ +/g, " ")).toContain('No results Nothing matches "zzz". Clear search');
 });

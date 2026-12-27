@@ -59,20 +59,20 @@ export function playSound(sound: string): null;
  * the call returns; terminal.keep/park finish in the background and toast on failure.
  * A rename without a name is asked for;
  * "" gives the space or tab Herdr's automatic name again. The main ones:
- * Spaces: space.new {name?, folder?, tab?, argv?, task?, machine?, focus?}, space.close {id?}, space.rename {id?, name},
+ * Spaces: space.new {name?, folder?, tab?, argv?, task?, machine?, focus?}, space.close {id?, confirmed?}, space.rename {id?, name},
  *   space.move {id, index}, space.select {index | id}, space.next, space.prev.
  * Tabs: tab.new {name?, space?, folder?, argv?, task?, focus?} (argv: an agent, task: its first message)
  *   or {name?, space?, mod, props?, focus?} (a tab whose only pane is a mod),
- *   tab.close {id?}, tab.rename {id?, name}, tab.move {id?, index | by} (by: -1 left, 1 right, wrapping), tab.select {index | id},
+ *   tab.close {id?, confirmed?}, tab.rename {id?, name}, tab.move {id?, index | by} (by: -1 left, 1 right, wrapping), tab.select {index | id},
  *   tab.next, tab.prev.
  * New spaces and tabs take focus by default. Boolean focus: false keeps the shown
  * space, selected tab and keyboard focus; background tabs are appended in creation order.
  * With no space shown, a new space is shown even with focus: false.
- * Panes: pane.split {direction: "right" | "down", pane?}, pane.close {pane?}, pane.zoom {pane?}, pane.rename {pane?, name},
+ * Panes: pane.split {direction: "right" | "down", pane?}, pane.close {pane?, confirmed?}, pane.zoom {pane?}, pane.rename {pane?, name},
  *   pane.resize {direction, pane?, px?},
- *   pane.focus {pane | terminal}, pane.go {direction}, pane.swap {pane?, direction | target}.
+ *   pane.focus {pane | terminal} (neither: gives the keyboard back to the pane the person was in), pane.go {direction}, pane.swap {pane?, direction | target}.
  *   Pane menus get target { pane, terminal }.
- * Terminals: terminal.open {argv?, folder?, place?: "tab" | "right" | "down"}, terminal.kill {terminal},
+ * Terminals: terminal.open {argv?, folder?, place?: "tab" | "right" | "down"}, terminal.kill {terminal, confirmed?},
  *   terminal.keep {terminal, place?} (a running one without a pane, e.g. a sub-agent, gets one),
  *   terminal.park {terminal} (its pane goes, it keeps running; the menu's "Send back"),
  *   terminal.peek {terminal} (peek over the tab, with keep-as-tab and close),
@@ -86,6 +86,9 @@ export function playSound(sound: string): null;
  *   terminal.select_all {terminal?} (whole screen and scrollback, or only the alternate screen; Cmd+A on macOS).
  *   terminal.right_click {to: "program" | "menu", terminal?} (right-clicks to a program that takes the mouse; Shift: the menu).
  *   terminal.scroll {lines | pages | to: "top" | "bottom", terminal?} (Herdr's view of the history: negative goes up; pages may be fractional).
+ * Closing or ending what runs something asks the person first, by one rule: only shells at their prompt
+ *   with nothing behind it go at once. confirmed: true skips the question (only when your own UI
+ *   named what ends: wouldEnd()). In close(cx), terminal.kill never asks.
  * Agents: agent.next, agent.prev, agent.select {index} (1 = first), agent.focus {terminal} (sub-agents too).
  * Layout (the shown layout's nodes by id): layout.toggle|show|hide {id}, layout.resize {id, px | weight},
  *   layout.select {stack, child}, layout.set {layout} (personal trees; shipped layouts: click/look fields only), layout.switch {name?} (no name: the next one).
@@ -385,7 +388,16 @@ export function placement(): {
  *  chrome (sidebars and bars), popover, raised, hover, selected, border, input, foreground,
  *  muted, dim, accent, accent_foreground, solid and solid_foreground (a primary button: ink on
  *  paper, paper on ink), selection, working, blocked, done, idle, unknown, ansi0..ansi15.
- *  Light and dark themes name the same colors, so a mod that uses them follows both. */
+ *  Light and dark themes name the same colors, so a mod that uses them follows both.
+ *  A theme may also name ask (an agent has a question) and error; not every theme does, so
+ *  read them as `t.ask ?? t.blocked` and `t.error ?? t.blocked`.
+ *  Finer names, always there (a theme that leaves one out gets the color in brackets):
+ *  hairline (the line between the sidebar, the work area and split panes [border]),
+ *  control and control_hover (a neutral button, a chosen segment [raised]), disabled (the
+ *  words of a control that is off [dim]), ring (the keyboard's focus), error_surface (behind a
+ *  button that ends something [error, or blocked, at 16%]), float and float_border (what lies
+ *  over everything: a toast, a find field, the note over a pane [popover, border]).
+ *  A theme read by an older Herdr lacks them: `t.control ?? t.raised`. */
 export function theme(): Record<string, string>;
 
 /** Every theme `app.theme` can use (presets, then `themes/*.json`), each with its colors and
@@ -469,23 +481,36 @@ export interface OverlaySpec {
    *  the mod); dragged by any press the mod doesn't stop (`cx.stop_propagation()` on its controls'
    *  mouse down) and stays where dropped; the one pressed last is on top; at `at` (its top left),
    *  else centered; as big as its content unless width/height. It doesn't take the keyboard
-   *  when it opens (a mod may focus itself). A layout switch closes windows. */
-  kind?: "dialog" | "popup" | "window";
+   *  when it opens (a mod may focus itself). A layout switch closes windows.
+   *  page: a screen in the window, in place of the layout (or of the node `over`): Settings, Keys
+   *  and Connect a machine are pages. It fills its place, hides what is under it and holds the
+   *  keyboard; one shows at a time. Esc leaves it (or `on_action("overlay.close")` in the mod),
+   *  and so does going to a terminal, tab or space. A mod whose mod.json says `"kind": "page"`
+   *  opens as one from anywhere. */
+  kind?: "dialog" | "popup" | "window" | "page";
+  /** A page: the id of the layout node it takes the place of, such as Herdr's `work` (all but the
+   *  sidebar). The whole window without it, or where the shown layout has no such node. */
+  over?: string;
   /** A dialog a click beside it doesn't close (Esc and its own buttons still do). */
   modal?: boolean;
   /** "none": no border, rounded corners, shadow or background around it; the mod draws its own. */
   frame?: "none";
+  /** The corner of the frame Herdr draws, px. Default: 14 for a popup, 24 for a dialog. */
+  radius?: number;
+  /** Whether the window behind is dimmed (black at 45%). Default: only for a dialog. */
+  dim?: boolean;
   /** A window's name: it remembers where it was dropped and opens there next time; opening the
    *  same key again replaces the open one, in its place. */
   key?: string;
   /** With `key`: the window also reopens on the next start (and when its layout shows again),
    *  until it's closed. Only the window comes back: a mod keeps its own state (`shared`). */
   keep?: boolean;
-  /** px, or up to 1: a share of the window. */
+  /** px, or up to 1: a share of the window. A popup's width 0: as wide as its content. */
   width?: number;
   height?: number;
-  /** Window-relative pixels, such as a TextView selection's `position`. */
-  at?: "pointer" | { x: number; y: number };
+  /** Window-relative pixels, such as a TextView selection's `position`. "corner": a window opens
+   *  at the lower right, where notices do; they stay clear of it. */
+  at?: "pointer" | "corner" | { x: number; y: number; /** "right": x is where a popup ends, not where it starts. */ align?: "right" };
 }
 
 /** Shows a mod (or a layout) above everything. Returns its id. The mod gets `props().overlay` = that id. */
@@ -540,11 +565,58 @@ export type HandleLink = (click: LinkClick) => "handled" | "pass" | Promise<"han
  * The exported View may implement async close(cx) for bounded final cleanup. */
 export function props(): any;
 
-/** Reads a value every mod can see (persisted). */
+/** Reads a value every mod can see (persisted). Live: a copy that read a key
+ *  (in render, a callback or a child) re-renders when that key changes. */
 export function shared(key: string): unknown;
 
-/** Sets a shared value; every mod re-renders so it can react. */
+/** Sets a shared value; the copies that read that key re-render so they can react. */
 export function setShared(key: string, value: unknown): null;
+
+/** What ends when a person closes this space, tab or pane, or ends this terminal, as Herdr's own
+ *  question lists it: agents that ask first, then working ones, then whatever else runs. null: only
+ *  shells at their prompt, so nothing would be asked. `state`: what a close would cut off, a
+ *  reason.js state or null. `runs`: false for an idle shell in the list. `helper`: it ends with its
+ *  parent. `job`: a program a shell runs behind its prompt (in the background, or stopped), or an
+ *  agent, an editor or a pager that the program in front opened. `unread`: a shell of which something
+ *  can't be seen from here, or with `held` a program that may have an editor or a pager open.
+ *  `process`: which process it is and what program, for `confirmed`. `command`: a mark that is the
+ *  same for each process of one command line, where that can be told. `held`: it is an agent, an
+ *  editor or a pager, or may have one open. Pass the entries as `confirmed` ({terminal, process,
+ *  command, state, runs, held}): that covers those processes and others of the same command there, and anything else that would end is asked about. With `again: true`
+ *  (you named that terminal's programs before) an entry covers whatever its terminal runs, except
+ *  what is `held` and was not named. `stays`: a job, or what is in front, that may go on after the
+ *  close, as no hangup reaches it (dash passes none on). */
+export function wouldEnd(target: { space: string } | { tab: string } | { pane: string } | { terminal: string }): Promise<{
+  terminal: string;
+  name: string;
+  state: string | null;
+  helper: boolean;
+  runs: boolean;
+  job?: boolean;
+  unread?: boolean;
+  process?: string | null;
+  command?: string;
+  held?: boolean;
+  stays?: boolean;
+}[] | null>;
+
+/** Leaves a note over the bottom of the pane that shows `terminal`: what became of something
+ *  the person did there, and one way on. Herdr draws it (34 high, centered) and lifts the last
+ *  lines above it; the terminal keeps its size and the keyboard. One per terminal: a new one
+ *  takes the old one's place, `null` takes it down. It goes by itself when the terminal reports
+ *  another state, after `ms` (default 10000, at most 60000), or with the view that left it.
+ *  Resolves "pressed" when the person presses the action, else "gone". `icon`s are drawings'
+ *  paths, `color` a theme color's name (default "muted"); `spin` turns the icon. With `since`
+ *  (ms since the epoch) the time since then is drawn in place of the text, as 1:02. */
+export function paneNote(terminal: string, note: {
+  text?: string;
+  since?: number;
+  icon: string;
+  color?: string;
+  spin?: boolean;
+  action?: { icon: string; label: string };
+  ms?: number;
+} | null): Promise<"pressed" | "gone">;
 
 /**
  * Waits for the next key command for this mod ("alt-s": "<mod>:<command>" in keys.json).

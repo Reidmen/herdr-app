@@ -206,7 +206,7 @@ pub fn of(app: Option<&str>, argv: &[String]) -> Value {
 /// How the app calls an agent ("Kiro finished"), from its 7501 `app`: the
 /// name `of` shows for it (the person's `programs.json` included), else the `app`.
 pub fn name(app: &str) -> String {
-    TABLE.with(|t| find(&t.borrow(), app).map(|(key, e)| e.name.clone().unwrap_or_else(|| key.to_owned()))).unwrap_or_else(|| app.to_owned())
+    TABLE.with(|t| find(&t.borrow(), app).map(|(key, e)| e.name.clone().unwrap_or_else(|| key.to_owned()))).unwrap_or_else(|| crate::model::plain(app, crate::model::MESSAGE_MAX))
 }
 
 /// An agent's 7501 `app` as a name Herdr ships (`claude` for `claude-code`),
@@ -234,6 +234,46 @@ pub fn agent_name(app: Option<&str>) -> String {
         None => "unknown".into(),
         Some(a) => names.get(&a.to_lowercase()).cloned().unwrap_or_else(|| "other".into()),
     }
+}
+
+/// Whether this is an agent, an editor or a pager: what a person sits in, which a
+/// close names before it ends it, however often it was asked about its terminal.
+pub fn held(argv: &[String]) -> bool { sits_in(argv).is_some() }
+
+pub fn is_agent(argv: &[String]) -> bool { sits_in(argv).as_deref() == Some("agent") }
+
+/// Whether `inner`, which `outer` started, is no program of its own to a person: man's
+/// less, an agent's own agents, sudo's second process and the `vim x` of `sudo vim x`. Another text in an editor is.
+pub fn part(outer: &[String], inner: &[String]) -> bool {
+    let (outer, kind) = (typed(outer), sits_in(inner));
+    let words = |line: &[String]| line.iter().filter(|word| !word.starts_with('-')).cloned().collect::<Vec<_>>();
+    let texts = words(inner.get(1..).unwrap_or_default());
+    kind.is_some() && kind == sits_in(outer) && (matches!(kind.as_deref(), Some("agent" | "pager")) || words(outer).ends_with(&texts))
+}
+
+/// A program that has the screen to itself and opens no editor.
+pub fn only_shows(argv: &[String]) -> bool {
+    of(None, argv)["key"] == "htop" || argv.first().is_some_and(|first| base(first) == "watch")
+}
+
+/// "agent", "pager" or which editor.
+fn sits_in(argv: &[String]) -> Option<String> {
+    // Agents the table can't start from a menu.
+    const AGENTS: &[&str] = &["mastracode", "muse", "command-code", "prime-agent"];
+    const EDITORS: &[&str] = &["vim", "nvim", "hx", "emacs", "nano"];
+    const PAGERS: &[&str] = &["most", "pager", "sensible-pager"];
+    const OTHERS: &[&str] = &["ed", "editor", "emacsclient", "ex", "gvim", "jed", "joe", "kak", "mcedit", "micro", "ne", "pico",
+        "rvim", "sensible-editor", "sudoedit", "vimdiff", "vis", "visudo"];
+    TABLE.with(|t| {
+        let t = t.borrow();
+        let program = resolve(&t, None, argv);
+        let key = program["key"].as_str().unwrap_or_default();
+        let word = |list: &[&str]| argv.iter().take(2).map(|word| base(word)).find(|word| list.contains(word)).map(str::to_owned);
+        if program["agent"] == true || AGENTS.contains(&key) || t.programs.get(key).is_some_and(|e| !e.run.is_empty()) { return Some("agent".into()); }
+        if key == "less" || word(PAGERS).is_some() { return Some("pager".into()); }
+        if EDITORS.contains(&key) { return Some(key.into()); }
+        word(OTHERS)
+    })
 }
 
 fn base(s: &str) -> &str {
@@ -307,6 +347,23 @@ fn find<'a>(t: &'a Table, name: &str) -> Option<(&'a str, &'a Entry)> {
     }
 }
 
+/// What Herdr's own launcher line starts; None: it is no such line. The app starts
+/// commands in the person's shell: `zsh -ic '"$@"; exec "$0" -i' zsh <cmd>...`, or fish's
+/// `command $argv[2..]; exec $argv[1] -i`; on macOS both as login shells (`-lic`, `-li`).
+fn launched<'a>(t: &Table, argv: &'a [String]) -> Option<&'a [String]> {
+    let ours = argv.len() > 4
+        && t.shells.iter().any(|s| s == base(&argv[0]))
+        && argv[1].starts_with('-')
+        && argv[1].ends_with('c')
+        && (argv[2].contains("\"$@\"") || matches!(argv[2].as_str(), "command $argv[2..]; exec $argv[1] -i" | "command $argv[2..]; exec $argv[1] -li"));
+    ours.then(|| &argv[4..])
+}
+
+/// A command line without Herdr's launcher in front of it.
+pub fn typed(argv: &[String]) -> &[String] {
+    TABLE.with(|t| launched(&t.borrow(), argv)).unwrap_or(argv)
+}
+
 fn resolve(t: &Table, app: Option<&str>, argv: &[String]) -> Value {
     if let Some(app) = app.filter(|a| !a.is_empty()) {
         return match find(t, app) {
@@ -314,16 +371,7 @@ fn resolve(t: &Table, app: Option<&str>, argv: &[String]) -> Value {
             None => shown("agent", t.programs.get("agent").unwrap_or(&Entry::default()), Some(app), false, true),
         };
     }
-    // The app starts commands in the person's shell: `zsh -ic '"$@"; exec "$0" -i' zsh <cmd>...`,
-    // or fish's `command $argv[2..]; exec $argv[1] -i`; on macOS both as login shells (`-lic`, `-li`).
-    if argv.len() > 4
-        && t.shells.iter().any(|s| s == base(&argv[0]))
-        && argv[1].starts_with('-')
-        && argv[1].ends_with('c')
-        && (argv[2].contains("\"$@\"") || matches!(argv[2].as_str(), "command $argv[2..]; exec $argv[1] -i" | "command $argv[2..]; exec $argv[1] -li"))
-    {
-        return resolve(t, None, &argv[4..]);
-    }
+    if let Some(started) = launched(t, argv) { return resolve(t, None, started); }
     // On Windows: `pwsh -NoExit -Command "& 'codex' ..."`.
     if argv.len() == 4
         && t.shells.iter().any(|s| s == base(&argv[0]))
@@ -362,7 +410,8 @@ fn resolve(t: &Table, app: Option<&str>, argv: &[String]) -> Value {
 fn shown(key: &str, e: &Entry, name: Option<&str>, shell: bool, agent: bool) -> Value {
     json!({
         "key": key,
-        "name": name.map(str::to_owned).or_else(|| e.name.clone()).unwrap_or_else(|| key.to_owned()),
+        // A name nobody listed is the program's own word for itself.
+        "name": name.map(|name| crate::model::plain(name, crate::model::MESSAGE_MAX)).or_else(|| e.name.clone()).unwrap_or_else(|| key.to_owned()),
         "icon": e.icon,
         "tint": e.tint.unwrap_or(true),
         "tile": e.tile,

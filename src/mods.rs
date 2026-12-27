@@ -560,6 +560,11 @@ pub enum Request {
     Refresh,
     /// Copies whose reads changed re-render (`snapshot_changed`).
     Changed,
+    /// A note over the bottom of a terminal's pane (None: take it down), how
+    /// long it may stay, and where a press on its action goes (pane_note.rs).
+    PaneNote { terminal: String, note: Option<(crate::pane_note::Note, Duration)>, pressed: async_channel::Sender<()> },
+    /// What closing a pane, tab or space, or ending a terminal, would end.
+    WouldEnd { target: Value, reply: async_channel::Sender<Value> },
     /// From `herdr-app do` / `herdr-app status` (control.rs); answer on `reply`.
     Control { cmd: Value, reply: std::sync::mpsc::Sender<Value> },
 }
@@ -568,6 +573,7 @@ static REQUESTS: OnceLock<async_channel::Sender<Request>> = OnceLock::new();
 
 thread_local! {
     static FINAL_KILLS: RefCell<Option<(std::sync::Arc<crate::hc::Core>, std::time::Instant)>> = const { RefCell::new(None) };
+    static TIDYING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The event loop stops before queued commands run at quit. Send final terminal
@@ -583,6 +589,17 @@ pub fn final_cleanup(core: std::sync::Arc<crate::hc::Core>, deadline: std::time:
     });
     let _reset = Reset;
     body();
+}
+
+/// Runs a mod's `close()`. A terminal it ends there is its own, so nobody is asked.
+pub fn tidying<T>(body: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) { TIDYING.set(false); }
+    }
+    TIDYING.set(true);
+    let _reset = Reset;
+    body()
 }
 
 /// Navigation order set by the mod that lists agents, with stale entries removed and new agents appended.
@@ -1355,6 +1372,10 @@ fn read_remote_with(
     Ok(Some(String::from_utf8_lossy(&out).into_owned()))
 }
 
+/// The answers of what mods ran don't come while this is set, as from a core that stands still.
+#[cfg(test)]
+pub(crate) static ANSWERS_WAIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn exec_future(command: String, args: Vec<String>, cwd: Option<String>, on: Option<String>, limit: Duration) -> impl std::future::Future<Output = Result<HostValue, HostError>> + Send {
     let (tx, rx) = async_channel::bounded(1);
     let run = move || {
@@ -1370,7 +1391,13 @@ fn exec_future(command: String, args: Vec<String>, cwd: Option<String>, on: Opti
     // before polling the receiver, without changing production dispatch.
     #[cfg(test)]
     run();
+    #[cfg(test)]
+    let clock = herdr_shell::with_current_app(|cx| cx.background_executor().clone());
     async move {
+        #[cfg(test)]
+        while let Some(clock) = clock.as_ref().filter(|_| ANSWERS_WAIT.load(std::sync::atomic::Ordering::SeqCst)) {
+            clock.timer(Duration::from_millis(10)).await;
+        }
         let (code, stdout, stderr) = rx.recv().await.map_err(|_| HostError::new("the command was lost"))?.map_err(HostError::new)?;
         Ok(HostObject::new().field("code", code as f64).field("stdout", stdout).field("stderr", stderr).into())
     }
@@ -1537,7 +1564,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         })
         .function("run", |a| {
             let name = a.string(0)?.to_owned();
-            let args = a.get(1).map(from_host).unwrap_or(Value::Null);
+            let mut args = a.get(1).map(from_host).unwrap_or(Value::Null);
             if let Some(command) = crate::commands::find(&name) {
                 crate::commands::validate_args(command, &args).map_err(HostError::new)?;
             }
@@ -1547,6 +1574,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                     tracing::warn!("final terminal.kill: {error:#}");
                 }
             } else {
+                if name == "terminal.kill" && TIDYING.get() { args["confirmed"] = json!(true); }
                 request(Request::Run { name, args });
             }
             Ok(HostValue::Null)
@@ -1582,7 +1610,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             if tag.is_empty() || title.is_empty() {
                 return Err(HostError::new("systemNotify needs { tag, title }"));
             }
-            request(Request::SystemNotify(crate::alert::notification(&notify_as, &tag, title, field("body"))));
+            request(Request::SystemNotify(crate::alert::notification(&notify_as, &tag, &title, &field("body"))));
             Ok(HostValue::Null)
         })
         .function("withdrawSystemNotification", move |a| {
@@ -1674,6 +1702,28 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                 result.map(|v| to_host(&json!(v))).map_err(HostError::new)
             })
         })
+        .async_function("wouldEnd", |a| {
+            let target = from_host(a.value(0)?);
+            if !["space", "tab", "pane", "terminal"].iter().any(|k| target[k].is_string()) {
+                return Err(HostError::new("wouldEnd needs { space }, { tab }, { pane } or { terminal }"));
+            }
+            let (reply, answer) = async_channel::bounded(1);
+            request(Request::WouldEnd { target, reply });
+            Ok(async move { Ok(to_host(&answer.recv().await.unwrap_or(Value::Null))) })
+        })
+        .async_function("paneNote", |a| {
+            let terminal = a.string(0)?.to_owned();
+            let note = match a.get(1).map(from_host).filter(|v| !v.is_null()) {
+                Some(note) => Some(crate::pane_note::Note::parse(&note).map_err(HostError::new)?),
+                None => None,
+            };
+            let (pressed, answer) = async_channel::bounded(1);
+            request(Request::PaneNote { terminal, note, pressed });
+            Ok(async move {
+                let word = if answer.recv().await.is_ok() { "pressed" } else { "gone" };
+                Ok(HostValue::Str(word.into()))
+            })
+        })
         .async_function("nextCommand", move |_| {
             let rx = commands.clone();
             Ok(async move { rx.recv().await.map(HostValue::Str).map_err(|_| HostError::new("herdr-app is shutting down")) })
@@ -1700,22 +1750,25 @@ pub fn init(cx: &mut App) {
     apply_theme(cx);
 }
 
-/// Maps the theme onto the tokens mods read through `cx.theme().colors`.
-pub fn apply_theme(cx: &mut App) {
-    let t = crate::settings::theme();
+/// The theme's colors under the names of the mod UI's tokens.
+fn color_tokens(t: &crate::settings::Theme) -> Value {
     let g = |k: &str| t.get(k).cloned().unwrap_or_default();
-    let palette = json!({
+    json!({
         "background": g("background"), "foreground": g("foreground"),
         "surface": g("surface"), "surface_foreground": g("foreground"),
         "primary": g("accent"), "primary_foreground": g("accent_foreground"),
         "secondary": g("raised"), "secondary_foreground": g("foreground"),
         "muted": g("raised"), "muted_foreground": g("muted"),
         "accent": g("hover"), "accent_foreground": g("foreground"),
-        "destructive": g("blocked"), "destructive_foreground": g("background"),
+        "destructive": t.get("error").cloned().unwrap_or_else(|| g("blocked")), "destructive_foreground": g("background"),
         "border": g("border"), "input": g("input"), "ring": g("ring"),
         "selection": g("selection"),
-    });
-    match serde_json::from_value::<gpui_base::ColorTokens>(palette) {
+    })
+}
+
+/// Maps the theme onto the tokens mods read through `cx.theme().colors`.
+pub fn apply_theme(cx: &mut App) {
+    match serde_json::from_value::<gpui_base::ColorTokens>(color_tokens(&crate::settings::theme())) {
         Ok(colors) => {
             let theme = gpui_base::Theme::global_mut(cx);
             theme.appearance = if crate::settings::get().dark { gpui_base::ThemeAppearance::Dark } else { gpui_base::ThemeAppearance::Light };
@@ -1945,6 +1998,14 @@ mod tests {
         assert!(found["example"].link_rules.is_empty());
         assert!(found["example"].manifest_error.is_none());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn destructive_follows_the_error_colour_when_a_theme_names_one() {
+        let mut theme = crate::settings::Theme::from([("blocked".to_owned(), "#ffb900".to_owned())]);
+        assert_eq!(color_tokens(&theme)["destructive"], "#ffb900");
+        theme.insert("error".to_owned(), "#ff6467".to_owned());
+        assert_eq!(color_tokens(&theme)["destructive"], "#ff6467");
     }
 
     #[test]

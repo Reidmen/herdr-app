@@ -1,64 +1,54 @@
-// Go to a tab. Drops from the Terminals layout's space chip (popup, at: "top"). Spaces with
-// something that needs you come first, quiet spaces (no agent running)
-// fold into "earlier". Type to filter, ↑/↓ and Enter to go, ctrl+d to close
-// a tab, Esc to leave. Last rows: new work (a tab here, a space on this
-// computer or on each connected machine).
+// Go to a tab, space or agent. The rows are the sidebar's: the program's mark,
+// its name, its state as a glyph and a word, then the machine and project.
+// They stand in the sidebar's order: those that call you first. Type to filter, pick a
+// chip (click, or Tab to it and Enter), ↑/↓ and Enter to go, Esc to leave.
+// Last rows: new work (a tab here, a space on this computer or on each
+// connected machine).
 
-import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { agents, spaces, terminals, run, hc, theme, settings, props, closeOverlay, openOverlay, shared, setShared } from "herdr";
+import { View, div, image, svg } from "gpui-kit";
+import { v_flex, h_flex, InputState } from "gpui-base";
+import { agents, spaces, panes, terminals, machines, run, hc, theme, settings, props, closeOverlay, layout, shared, window } from "herdr";
+import { age, elapsed, linkOf, stateMark } from "./reason.js";
+import { FILTERS, listRows } from "./list.js";
+import { pill } from "./button.js";
+import { finder, nothing, segmented } from "./controls.js";
+import { machineLabel } from "./machine.js";
 
-const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
+const icons = "mods/workspace-chrome/";
+// A row is the sidebar's: 57.5 high, a helper's 34. The app's own actions stand under a line.
+const HEIGHTS = { term: 57.5, helper: 34, empty: 196, new: 43, space: 32 };
+// The most of the list that shows at once, the share of the window the whole
+// may take (mod.json's height), and what stands around the list.
+const LIST = 460, MOST = 0.85, AROUND = 112;
+const heightOf = (r) => HEIGHTS[r.kind];
+// Whether the sidebar's list is on screen: only then is its order kept up.
+const hasSidebar = (node = layout()) => Boolean(node) && !node.hidden
+  && ((node.content?.mod?.startsWith("sheet-side") && node.content.props?.part === "agents") || (node.children ?? []).some((child) => hasSidebar(child)));
 
-// Space colors, kept by space id in shared "space.colors": a theme
-// color name ("ansi6") or a picked #rrggbb. A space seen without one gets
-// the theme color fewest spaces use, once; every mod does the same in the
-// same order, so they agree, and adding or renaming spaces moves nothing.
-const PROJECT_COLORS = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
-function spaceColors() {
-  const ids = new Set(spaces().map((p) => p.id));
-  const kept = Object.fromEntries(Object.entries(shared("space.colors") ?? {}).filter(([id]) => ids.has(id)));
-  let changed = Object.keys(kept).length !== Object.keys(shared("space.colors") ?? {}).length;
-  for (const p of spaces()) {
-    if (kept[p.id] || p.name === "~") continue;
-    const uses = (c) => Object.values(kept).filter((v) => v === c).length;
-    kept[p.id] = PROJECT_COLORS.reduce((best, c) => (uses(c) < uses(best) ? c : best));
-    changed = true;
-  }
-  if (changed) setShared("space.colors", kept);
-  return kept;
-}
-function spaceColor(t, p) {
-  if (p.name === "~") return t.dim;
-  const c = spaceColors()[p.id] ?? PROJECT_COLORS[0];
-  return c.startsWith("#") ? c : (MARK[c] ?? t[c]);
-}
-
-// Keep the whole leading emoji in the avatar (same rule in spaces and picker).
-// Newer pictographs such as 🖥 may be drawn as emoji without VS16. A trailing
-// selector, modifier or joiner can signal that we matched only part of a glyph.
-const EMOJI = /^(?:[#*0-9]\uFE0F?\u20E3|\p{Regional_Indicator}{2}|(?:\p{Emoji_Presentation}|(?=[\u{1F000}-\u{1FFFF}])\p{Extended_Pictographic}|\p{Extended_Pictographic}(?=\uFE0F)|\p{Emoji_Modifier_Base}(?=\p{Emoji_Modifier}))\uFE0F?[\p{Emoji_Modifier}\u{E0020}-\u{E007F}]*(?:\u200D\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?)*)(?![\p{Grapheme_Extend}\p{Emoji_Modifier}\u200D])/u;
-function spaceAvatar(name) {
-  return EMOJI.exec(name)?.[0] ?? ([...name][0]?.toUpperCase() ?? "?");
-}
+// A row's own name: the list sorts itself again as agents change, so a place
+// can hold another row a moment later.
+const keyOf = (r) => [r.kind, r.ctx?.id, r.address, r.machine].map((part) => part ?? "").join("/");
+const pickableOf = (rows) => rows.filter((r) => r.kind !== "empty");
 
 export default class Picker extends View {
   init(_props, cx) {
     this.filter = "";
+    this.chip = "all";
     this.input = InputState.new({ placeholder: "Go to a tab, space or agent…" });
     this.input.on("change", (_e, cx) => {
       this.filter = this.input.value();
-      this.at = this.filter ? Math.max(0, this.rows().filter(r => r.kind !== "head").findIndex(r => r.kind === "ctx")) : 0;
+      this.to(null);
       cx.notify();
     });
-    this.input.on("submit", (_e, cx) => this.go(this.rows().filter(r => r.kind !== "head")[this.at], cx));
+    this.input.on("submit", (_e, cx) => this.go(this.chosen(), cx));
     this.input.focus();
     cx.timer.after(600, () => this.input.focus());
-    this.at = null;
+    this.to(null);
     this.scroll = 0;
-    this.showEarlier = false;
     this.machines = [];
     this.handle = cx.focus_handle();
+    // A working row counts its turn to the second.
+    cx.timer.every(1000, (cx) => { if (this.counting && window()?.visible) cx.notify(); });
     cx.spawn(async (cx) => {
       try {
         const r = await hc(["machine", "ls", "--json"]);
@@ -68,168 +58,168 @@ export default class Picker extends View {
     });
   }
 
+  // Selects a row; null: the first of what is drawn next.
+  to(row) {
+    this.at = 0;
+    this.key = row ? keyOf(row) : null;
+  }
+
+  // The row Enter goes to: the one that was highlighted, or nothing once it is gone.
+  chosen() {
+    const rows = pickableOf(this.rows());
+    return this.key === null ? rows[0] : rows.find((r) => keyOf(r) === this.key);
+  }
+
   close() {
     closeOverlay(props().overlay);
   }
 
   rows() {
-    const f = this.filter.toLowerCase();
-    const all = agents();
-    const live = terminals().filter((x) => x.state === "live");
-    const teamOf = (addrs) => {
-      let n = 0;
-      const walk = (a) => live.filter((x) => x.parent === a).forEach((k) => (n++, walk(k.address)));
-      addrs.forEach(walk);
-      return n;
-    };
-    const groups = spaces().map((w) => {
-      const ctxs = w.tabs
-        .map((ctx) => {
-          const mine = all.filter((a) => a.tab === ctx.id);
-          return { w, ctx, mine, team: teamOf(mine.map((a) => a.address)) };
-        })
-        .filter((c) => !f || [w.name, c.ctx.name, ...c.mine.map((a) => a.program?.name ?? "")].join(" ").toLowerCase().includes(f));
-      return { w, ctxs };
+    const found = listRows({
+      spaces: spaces(), panes: panes(), agents: agents(), terminals: terminals(), slots: machines(),
+      links: shared("machines.link"), filter: this.chip, query: this.filter, now: Date.now(), sidebar: hasSidebar() ? shared("agents.order") ?? [] : [],
     });
-    const busy = groups.filter((p) => p.w.status && p.ctxs.length);
-    const quiet = groups.filter((p) => !p.w.status && p.ctxs.length);
-    busy.sort((a, b) => (b.w.status === "blocked") - (a.w.status === "blocked"));
-    const out = [];
-    const add = (p) => {
-      out.push({ kind: "head", w: p.w });
-      for (const c of p.ctxs) out.push({ kind: "ctx", ...c });
-    };
-    busy.forEach(add);
-    if (quiet.length) {
-      out.push({ kind: "earlier", count: quiet.length });
-      if (this.showEarlier || f) quiet.forEach(add);
-    }
+    // Nothing to show is said, with the way out, unless there is nothing at all.
+    const narrowed = Boolean(this.filter.trim()) || this.chip !== "all";
+    const out = !found.length && narrowed ? [{ kind: "empty" }] : found;
+    if (narrowed) return out;
     out.push({ kind: "new" });
     out.push({ kind: "space", machine: null });
-    for (const m of this.machines) out.push({ kind: "space", machine: m });
+    // One that went away while this is open has no room for a space.
+    for (const m of this.machines) if (!linkOf(m, machines(), shared("machines.link"))) out.push({ kind: "space", machine: m });
     return out;
   }
 
-  go(r, cx) {
+  go(r) {
     if (!r) return;
-    if (r.kind === "earlier") {
-      this.at = this.rows().filter(r => r.kind !== "head").findIndex(r => r.kind === "earlier");
-      this.showEarlier = !this.showEarlier;
-      this.input.focus();
-      cx.notify();
-      return;
-    }
     this.close();
-    if (r.kind === "ctx") run("tab.select", { id: r.ctx.id });
-    else if (r.kind === "new") run("tab.new");
+    if (r.kind === "new") run("tab.new");
     else if (r.kind === "space") run("space.new", { machine: r.machine ?? "" });
+    else if (!r.address) run("tab.select", { id: r.ctx.id });
+    else if (r.program?.agent || r.kind === "helper") run("agent.focus", { terminal: r.address });
+    else {
+      run("tab.select", { id: r.ctx.id });
+      run("pane.focus", { terminal: r.address });
+    }
   }
 
-  glyph(t, st) {
-    if (st === "working") return svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900);
-    return div().w(12).flex_none().text_color(t[st] ?? t.dim).child(st === "idle" ? "○" : st ? "●" : "·");
+  show(chip, cx) {
+    this.chip = chip;
+    this.to(null);
+    this.scroll = 0;
+    this.input.focus();
+    cx.notify();
+  }
+
+  clear(cx) {
+    this.filter = "";
+    this.input.set_value("");
+    this.show("all", cx);
+  }
+
+  chips(t) {
+    return segmented(t, "pk-chip", FILTERS, this.chip, (id, cx) => this.show(id, cx), { wide: true });
+  }
+
+  mark(t, program, size) {
+    if (!program?.icon) return svg("icons/shell.svg").size(size).flex_none().text_color(t.foreground);
+    return program.tint
+      ? svg(program.icon).size(size).flex_none().text_color(t.foreground)
+      : image(program.icon).size(size).flex_none();
+  }
+
+  // The state at a row's end: a working one shows its time, a seen one and a shell their age.
+  state(t, r, now) {
+    const since = r.since ? now - r.since : null;
+    if (r.state === "seen" || (!r.state && r.kind === "term")) return since === null ? null : div().flex_none().text_size(13).text_color(t.dim).child(age(since));
+    if (!r.state) return null;
+    if (r.state !== "working" || r.kind === "helper" || since === null) return stateMark(t, r.state);
+    this.counting = true;
+    return stateMark(t, r.state, { word: elapsed(since) });
   }
 
   render() {
     const t = theme();
+    const now = Date.now();
+    this.counting = false;
     const rows = this.rows();
-    const pickable = rows.filter((r) => r.kind !== "head");
-    // Opens on where you are.
-    if (this.at === null) this.at = Math.max(0, pickable.findIndex((r) => r.kind === "ctx" && r.w.active && r.ctx.active));
-    this.at = Math.min(this.at, pickable.length - 1);
+    const pickable = pickableOf(rows);
+    // The highlight stays on its row wherever that moved; once it is gone, its place has it.
+    const kept = this.key === null ? -1 : pickable.findIndex((r) => keyOf(r) === this.key);
+    this.at = kept >= 0 ? kept : Math.max(0, Math.min(this.at, pickable.length - 1));
     const sel = pickable[this.at];
-    // One continuous strip: each row (and the group title before it) at a fixed
-    // y. Scrolling moves the strip only as far as it takes to keep the selected
-    // row in view, so the arrows can't run the selection off the list.
-    const H = { head: 29, earlier: 35, new: 36, ctx: 32, space: 32 };
+    this.key = sel ? keyOf(sel) : null;
+    const select = (i) => { this.at = i; this.key = pickable[i] ? keyOf(pickable[i]) : null; };
+    // One continuous strip: each row at a fixed y. Scrolling moves the strip
+    // only as far as it takes to keep the selected row in view, so the arrows
+    // can't run the selection off the list.
     const tops = [];
     let y = 0;
-    rows.forEach((r) => { tops.push(y); y += H[r.kind] ?? 32; });
+    rows.forEach((r) => { tops.push(y); y += heightOf(r); });
     const total = y;
-    const height = Math.min(320, this.listHeight ?? 320);
+    // As tall as whole rows: none is cut in half at the end.
+    const window = globalThis.window?.viewport_size?.().height / settings().zoom;
+    const room = Math.min(LIST, Math.max(HEIGHTS.term, (window || Infinity) * MOST - AROUND));
+    const shown = total <= room ? total : tops.findLast((top) => top > 0 && top <= room) ?? room;
+    const height = Math.min(shown, this.listHeight ?? shown);
     const fixed = total > height;
     const maxScroll = Math.max(0, total - height);
     this.scroll = Math.max(0, Math.min(this.scroll, maxScroll));
     const si = rows.indexOf(sel);
     if (si >= 0) {
       if (tops[si] < this.scroll) this.scroll = tops[si];
-      if (tops[si] + (H[sel.kind] ?? 32) > this.scroll + height) this.scroll = tops[si] + (H[sel.kind] ?? 32) - height;
+      if (tops[si] + heightOf(sel) > this.scroll + height) this.scroll = tops[si] + heightOf(sel) - height;
     }
     const place = (el, i) =>
       fixed
-        ? el.absolute().left(0).right(0).top(tops[i] - this.scroll).bottom(height - (tops[i] + (H[rows[i].kind] ?? 32) - this.scroll))
+        ? el.absolute().left(0).right(0).top(tops[i] - this.scroll).bottom(height - (tops[i] + heightOf(rows[i]) - this.scroll))
         : el;
-    const visible = (i) => !fixed || (tops[i] + (H[rows[i].kind] ?? 32) > this.scroll && tops[i] < this.scroll + height);
+    const visible = (i) => !fixed || (tops[i] + heightOf(rows[i]) > this.scroll && tops[i] < this.scroll + height);
+    const pick = (el, r) => el.cursor_pointer().when(r === sel, (e) => e.bg(t.raised)).on_click(() => this.go(r));
 
-    const row = (r) => {
-      if (r.kind === "head") {
-        return h_flex()
-          .px(10)
-          .pt(10)
-          .pb(3)
-          .gap(8)
-          .items_center()
-          .text_size(11)
-          .font_semibold()
-          .text_color(t.dim)
-          .child(h_flex().size(18).rounded(5).bg(spaceColor(t, r.w)).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child(spaceAvatar(r.w.name)))
-          .child(r.w.name);
+    const row = (r, i) => {
+      if (r.kind === "empty") {
+        const query = this.filter.trim();
+        const [, label, icon] = FILTERS.find(([id]) => id === this.chip);
+        const [title, text] = query ? ["No results", `Nothing matches "${query}".`] : {
+          needs: ["Nobody needs you", "Agents that wait for you show here."],
+          working: ["Nothing is working", "Agents at work show here."],
+          shells: ["No shells", "Terminals without an agent show here."],
+        }[this.chip] ?? [label, ""];
+        return nothing(t, "pk-empty", { icon: query ? "search" : icon, title, text,
+          action: pill(t, "pk-clear", "x", query ? "Clear search" : "Show all", (_e, cx) => this.clear(cx)) });
       }
-      if (r.kind === "earlier") {
-        return h_flex()
-          .id("pk-earlier")
-          .mt(6)
-          .px(10)
-          .py(6)
-          .border_t(1)
-          .border_color(t.border)
-          .text_size(12)
-          .text_color(t.dim)
-          .cursor_pointer()
-          .when(r === sel, (el) => el.bg(t.hover).text_color(t.foreground))
-          .hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .on_click((_e, cx) => this.go(r, cx))
-          .child(`earlier: ${r.count} quiet space${r.count > 1 ? "s" : ""} ${this.showEarlier ? "▴" : "▾"}`);
-      }
-      const on = r === sel;
       if (r.kind === "new" || r.kind === "space") {
-        const label = r.kind === "new" ? "new tab" : r.machine ? `new space on ${r.machine}` : "new space";
-        return h_flex()
+        const label = r.kind === "new" ? "New tab" : r.machine ? `New space on ${r.machine}` : "New space";
+        const line = pick(h_flex()
           .id(r.kind === "new" ? "pk-new" : `pk-space-${r.machine ?? "here"}`)
-          .mx(4)
-          .when(r.kind === "new", (el) => el.mt(4))
-          .px(10)
-          .h(32)
-          .items_center()
-          .rounded(7)
-          .gap(8)
-          .text_color(t.muted)
-          .cursor_pointer()
-          .when(on, (el) => el.bg(t.hover))
-          .hover((s) => s.bg(t.hover))
-          .on_click(() => this.go(r))
-          .child(div().w(12).child("+"))
-          .child(label);
+          .h(32).px(12).gap(10).items_center().rounded(9).text_size(13.5).text_color(t.foreground)
+          .child(h_flex().w(20).flex_none().justify_center().child(svg(`${icons}${r.kind === "new" ? "app-window" : "folder"}.svg`).size(16).flex_none().text_color(t.muted)))
+          .child(label), r);
+        // The app's own actions, apart from what is open.
+        return r.kind === "space" ? line : v_flex().id("pk-actions").h(HEIGHTS.new)
+          .child(div().h(1).mx(12).my(5).flex_none().bg(i > 0 ? t.border : "#00000000")).child(line);
       }
-      const who = r.mine.map((a) => a.program?.name ?? "agent").join(" · ");
-      const here = r.w.active && r.ctx.active;
-      return h_flex()
-        .id(`pk-${r.ctx.id}`)
-        .mx(4)
-        .px(10)
-.h(32)
-        .rounded(7)
-        .gap(10)
-        .items_center()
-        .cursor_pointer()
-        .when(on, (el) => el.bg(t.hover))
-        .hover((s) => s.bg(t.hover))
-        .on_click(() => this.go(r))
-        .child(this.glyph(t, r.ctx.status))
-        .child(div().flex_1().truncate().text_color(t.foreground).when(here, (d) => d.font_semibold()).child(r.ctx.name))
-        .when(r.ctx.status === "blocked", (el) => el.child(div().text_size(11).text_color(t.blocked).child("needs you")))
-        .when(r.ctx.status === "done", (el) => el.child(div().text_size(11).text_color(t.done).child("finished")))
-        .child(div().text_size(11).text_color(t.dim).child(who + (r.team ? `  +${r.team}` : "")));
+      // A tab's only row is called by the tab's id; a split tab's rows add the terminal.
+      const id = r.kind === "helper" || r.many ? `pk-${r.ctx.id}-${r.address}` : `pk-${r.ctx.id}`;
+      if (r.kind === "helper") {
+        return pick(h_flex().id(id).h(HEIGHTS.helper).pl(40).pr(12).gap(10).items_center().rounded(10)
+          .child(h_flex().w(20).flex_none().justify_center().child(this.mark(t, r.program, 16)))
+          .child(div().flex_1().min_w(0).truncate().text_size(13.5).text_color(t.muted).child(r.name))
+          .when(Boolean(r.state), (el) => el.child(this.state(t, r, now))), r);
+      }
+      const state = this.state(t, r, now);
+      // One that was looked at, and a shell, stand back in grey.
+      const quiet = r.state === "seen" || !r.state;
+      return pick(v_flex().id(id).h(HEIGHTS.term).px(12).py(9).gap(2).rounded(10)
+        .child(h_flex().h(20).flex_none().gap(10).items_center()
+          .child(h_flex().w(20).flex_none().justify_center().when(quiet, (el) => el.opacity(0.55)).child(this.mark(t, r.program, 20)))
+          .child(div().flex_1().min_w(0).truncate().text_size(14).when(!quiet, (el) => el.font_medium()).text_color(quiet ? t.dim : t.foreground).child(r.name))
+          .when(Boolean(state), (el) => el.child(state)))
+        .child(h_flex().h(17.5).flex_none().pl(30).gap(5).items_center().text_size(13).text_color(t.dim)
+          .child(svg(`${icons}monitor.svg`).size(16).flex_none().text_color(t.dim))
+          .child(machineLabel(r.machine).flex_none().max_w(260).mr(9))
+          .child(div().min_w(0).truncate().child(r.w.name))), r);
     };
 
     return v_flex()
@@ -237,30 +227,20 @@ export default class Picker extends View {
       .track_focus(this.handle)
       .w_full()
       .min_h(0)
-      .p(18)
-      .gap(10)
-      .bg(t.popover)
+      .p(12)
       .text_size(13)
       .on_key_down((e, cx) => {
         const k = e.key;
+        const step = pickable.length || 1;
         if (k === "escape") return this.close();
-        if (k === "down") this.at = (this.at + 1) % pickable.length;
-        else if (k === "up") this.at = (this.at + pickable.length - 1) % pickable.length;
-        else if (k === "d" && e.modifiers.control) {
-          if (sel?.kind === "ctx") {
-            this.close();
-            run("tab.close", { id: sel.ctx.id });
-          }
-        } else return;
+        if (k === "down") select((this.at + 1) % step);
+        else if (k === "up") select((this.at + step - 1) % step);
+        else return;
         cx.stop_propagation();
         cx.notify();
       })
-      .child(h_flex().items_center().child(div().flex_1().text_size(15).font_semibold().text_color(t.foreground).child("Go to…")).child(div().id("picker-esc").px(6).py(2).rounded(5).text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => this.close()).child("Esc")))
-      .child(
-        h_flex().h(36).flex_none().px(10).gap(8).items_center().rounded(9).border_1().border_color(t.accent).bg(t.background)
-          .child(svg("mods/workspace-chrome/search.svg").size(15).text_color(t.dim))
-          .child(Input.new(this.input).flex_1().h_full().text_size(12.8).text_color(t.foreground)),
-      )
+      .child(finder(t, this.input))
+      .child(div().flex_none().pt(10).pb(6).child(this.chips(t)))
       .child(
         v_flex()
           .id("pk-list")
@@ -268,18 +248,18 @@ export default class Picker extends View {
             this.listHeight = size.height / settings().zoom;
             cx.notify();
           })
-          .h(Math.min(320, total))
+          .h(shown)
           .min_h(0)
-          .mb(6)
           .when(fixed, (el) =>
             el.overflow_hidden().on_scroll_wheel((e, cx) => {
               this.scroll = Math.max(0, Math.min(this.scroll - e.delta.y, maxScroll));
               // The selection follows the wheel, so the next frame doesn't scroll back to it.
               while (this.at < pickable.length - 1 && tops[rows.indexOf(pickable[this.at])] < this.scroll) this.at++;
-              while (this.at > 0 && tops[rows.indexOf(pickable[this.at])] + (H[pickable[this.at].kind] ?? 32) > this.scroll + height) this.at--;
+              while (this.at > 0 && tops[rows.indexOf(pickable[this.at])] + heightOf(pickable[this.at]) > this.scroll + height) this.at--;
+              select(this.at);
               cx.notify();
             }))
-          .children(rows.map((r, i) => (visible(i) ? place(row(r), i) : null)).filter(Boolean)),
+          .children(rows.map((r, i) => (visible(i) ? place(row(r, i), i) : null)).filter(Boolean)),
       );
   }
 }

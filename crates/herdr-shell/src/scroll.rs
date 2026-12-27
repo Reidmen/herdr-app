@@ -171,7 +171,7 @@ where
             .size_full()
             .refine_style(&root_style)
             .relative()
-            .child(scroll_area)
+            .child(crate::reveal::area(scroll_area, scroll_handle.clone(), self.axis.has_horizontal(), self.axis.has_vertical()))
             .child(render_scrollbar(
                 scrollbar_id,
                 &scroll_handle,
@@ -183,7 +183,7 @@ where
     }
 }
 
-fn reveal_delta(start: gpui::Pixels, end: gpui::Pixels, near: gpui::Pixels, far: gpui::Pixels) -> gpui::Pixels {
+pub(crate) fn reveal_delta(start: gpui::Pixels, end: gpui::Pixels, near: gpui::Pixels, far: gpui::Pixels) -> gpui::Pixels {
     if end - start > far - near || start < near {
         near - start
     } else if end > far {

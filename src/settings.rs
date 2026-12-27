@@ -80,8 +80,8 @@ const PAPER: Palette = Palette {
 pub const PRESETS: &[&str] = &["graphite", "ink", "moss", "paper"];
 
 /// The theme a layout without one shows, by appearance.
-pub const DEFAULT_DARK: &str = "graphite";
-pub const DEFAULT_LIGHT: &str = "paper";
+pub const DEFAULT_DARK: &str = "onyx";
+pub const DEFAULT_LIGHT: &str = "chalk";
 
 fn preset(name: &str) -> Option<&'static Palette> {
     match name {
@@ -96,9 +96,11 @@ fn preset(name: &str) -> Option<&'static Palette> {
 /// The shipped theme files (defaults/themes), written to `themes/` when missing.
 const THEMES: &[(&str, &str)] = &[
     ("atom-one-dark", include_str!("../defaults/themes/atom-one-dark.json")),
+    ("chalk", include_str!("../defaults/themes/chalk.json")),
+    ("onyx", include_str!("../defaults/themes/onyx.json")),
     ("win98", include_str!("../defaults/themes/win98.json")),
 ];
-pub const SHIPPED_THEMES: &[&str] = &["atom-one-dark", "win98"];
+pub const SHIPPED_THEMES: &[&str] = &["atom-one-dark", "chalk", "onyx", "win98"];
 
 /// `themes/<name>.json`: a palette, plus `colors` overrides like settings.json's.
 #[derive(Deserialize)]
@@ -176,13 +178,27 @@ fn install_theme(path: &std::path::Path, name: &str, text: &str) {
     }
 }
 
+/// The default theme as shipped, whatever became of its file.
+fn default_palette(dark: bool) -> (Palette, BTreeMap<String, String>) {
+    let name = if dark { DEFAULT_DARK } else { DEFAULT_LIGHT };
+    let (_, text) = THEMES.iter().find(|(shipped, _)| *shipped == name).expect("the default themes are shipped");
+    parse_theme_file(name, text).expect("the shipped themes are valid")
+}
+
+fn default_theme(dark: bool) -> Theme {
+    let (palette, colors) = default_palette(dark);
+    resolve(&palette, &colors)
+}
+
 /// A theme by name: a preset, or `themes/<name>.json`.
 fn palette(name: &str) -> Result<(Palette, BTreeMap<String, String>), String> {
     if let Some(p) = preset(name) {
         return Ok((p.clone(), BTreeMap::new()));
     }
     let path = theme_path(name);
-    let text = std::fs::read_to_string(&path)
+    // A shipped theme is known before its file is there: the main window writes
+    // it, and the screens before that window have the person's look too.
+    let text = std::fs::read_to_string(&path).or_else(|e| THEMES.iter().find(|(shipped, _)| *shipped == name && e.kind() == std::io::ErrorKind::NotFound).map(|(_, text)| text.to_string()).ok_or(e))
         .map_err(|_| format!("theme {name:?} is not one of {} and there is no themes/{name}.json", PRESETS.join(", ")))?;
     parse_theme_file(name, &text)
 }
@@ -290,11 +306,28 @@ fn hex(c: u32) -> String {
     format!("#{c:06x}")
 }
 
+/// The red, green and blue of a color as it is written, without its alpha.
+fn number(color: &str) -> u32 {
+    let Rgb(r, g, b) = rgb(color);
+    u32::from_be_bytes([0, r, g, b])
+}
+
 fn mix(a: u32, b: u32, t: f32) -> u32 {
     [16, 8, 0].iter().fold(0, |acc, s| {
         let (x, y) = (((a >> s) & 255) as f32, ((b >> s) & 255) as f32);
         acc | (((x * (1.0 - t) + y * t).round() as u32) << s)
     })
+}
+
+/// How much of `ink` a text's color takes, `least` or more, to be read (4.5:1) on each
+/// of `grounds`.
+fn readable(ground: u32, ink: u32, least: f32, grounds: &[u32]) -> f32 {
+    let of = |v: u32| rgb(&hex(v));
+    let mut share = least;
+    while share < 1.0 && grounds.iter().any(|under| crate::vt::contrast(of(mix(ground, ink, share)), of(*under)) < 4.5) {
+        share += 0.01;
+    }
+    share.min(1.0)
 }
 
 /// Every color the app and mods use, resolved. Values are `#rrggbb` or `#rrggbbaa`.
@@ -308,7 +341,7 @@ fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
     let light = is_light(bg);
     let fg = if light { 0x1b1b1e } else { 0xeeeeef };
     let [working, blocked, done] = p.status.unwrap_or([p.ansi[3], p.ansi[1], p.ansi[4]]);
-    let (popover, raised, hover, selected, border, input, canvas, chrome) = if light {
+    let (popover, raised, hover, selected, border, input, canvas, chrome): (String, String, String, String, String, String, u32, u32) = if light {
         let warm = 0xe8e8e2;
         (hex(bg), hex(mix(bg, 0, 0.035)), "#0000000c".into(), "#00000012".into(), "#00000017".into(), "#00000026".into(), mix(bg, warm, 0.2), mix(bg, warm, 0.6))
     } else {
@@ -323,6 +356,15 @@ fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
             mix(bg, 0, 0.32),
         )
     };
+    // Second lines, quiet names and the Idle word are small text on every one of these.
+    let over = |ground: u32, veil: &str| {
+        let (ink, alpha) = (number(veil), u32::from_str_radix(&veil[7..], 16).unwrap_or(0));
+        mix(ground, ink, alpha as f32 / 255.0)
+    };
+    let grounds: Vec<u32> = [bg, chrome, canvas, number(&popover), number(&raised)].into_iter()
+        .chain([bg, chrome, canvas].into_iter().flat_map(|ground| [over(ground, &hover), over(ground, &selected)])).collect();
+    let quiet = readable(bg, fg, if light { 0.56 } else { 0.38 }, &grounds);
+    let muted = quiet.max(if light { 0.66 } else { 0.6 }).max((quiet + 0.08).min(1.0));
     let mut t: Theme = [
         ("background", hex(bg)),
         ("terminal_foreground", hex(p.foreground)),
@@ -336,8 +378,8 @@ fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
         ("selected", selected),
         ("border", border),
         ("input", input),
-        ("muted", hex(mix(bg, fg, if light { 0.66 } else { 0.6 }))),
-        ("dim", hex(mix(bg, fg, if light { 0.56 } else { 0.38 }))),
+        ("muted", hex(mix(bg, fg, muted))),
+        ("dim", hex(mix(bg, fg, quiet))),
         ("accent", hex(p.ansi[4])),
         ("accent_foreground", hex(bg)),
         ("solid", hex(fg)),
@@ -348,8 +390,8 @@ fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
         ("working", hex(working)),
         ("blocked", hex(blocked)),
         ("done", hex(done)),
-        ("idle", hex(mix(bg, fg, 0.38))),
-        ("unknown", hex(mix(bg, fg, 0.38))),
+        ("idle", hex(mix(bg, fg, quiet))),
+        ("unknown", hex(mix(bg, fg, quiet))),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_owned(), v))
@@ -357,10 +399,45 @@ fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
     for (i, c) in p.ansi.iter().enumerate() {
         t.insert(format!("ansi{i}"), hex(*c));
     }
+    // What is chosen in a segmented control lies on `popover`, and is seen there. A theme
+    // that names a `raised` of its own has that (`fill_in`).
+    if !overrides.contains_key("raised") {
+        let mut share = 0.0;
+        let ground = |share: f32| hex(mix(number(&t["raised"]), fg, share));
+        while share < 1.0 && crate::vt::contrast(rgb(&ground(share)), rgb(&t["popover"])) < 1.25 { share += 0.01; }
+        let control = ground(share);
+        t.insert("control".into(), control);
+    }
     for (k, v) in overrides {
         t.insert(k.clone(), v.clone());
     }
+    fill_in(&mut t);
     t
+}
+
+/// The finer names of the onyx and chalk themes, for a theme that leaves them
+/// out: what each part was drawn with before it had a name of its own, so a
+/// preset or a person's theme looks the same.
+fn fill_in(t: &mut Theme) {
+    let danger = t.get("error").unwrap_or(&t["blocked"]).clone();
+    let (raised, ink) = (t.get("control").unwrap_or(&t["raised"]), &t["foreground"]);
+    let six = |v: &str| u32::from_str_radix(v.trim().trim_start_matches('#').get(..6)?, 16).ok();
+    let control_hover = match (six(raised), six(ink)) {
+        (Some(raised), Some(ink)) => hex(mix(raised, ink, 0.06)),
+        _ => raised.clone(),
+    };
+    let names = [
+        ("control", raised.clone()),
+        ("control_hover", control_hover),
+        ("disabled", t["dim"].clone()),
+        ("error_surface", format!("{}29", danger.get(..7).unwrap_or(&danger))),
+        ("hairline", t["border"].clone()),
+        ("float", t["popover"].clone()),
+        ("float_border", t["border"].clone()),
+    ];
+    for (name, value) in names {
+        t.entry(name.to_owned()).or_insert(value);
+    }
 }
 
 /// settings.json: preferences used where a layout leaves its look unset.
@@ -736,7 +813,7 @@ pub fn path() -> std::path::PathBuf {
 
 thread_local! {
     static CURRENT: RefCell<(Rc<Settings>, Rc<Theme>)> =
-        RefCell::new((Rc::new(Settings::default()), Rc::new(resolve(&GRAPHITE, &BTreeMap::new()))));
+        RefCell::new((Rc::new(Settings::default()), Rc::new(default_theme(true))));
 }
 
 const ZOOM_MIN: f32 = 0.5;
@@ -752,6 +829,11 @@ pub fn theme() -> Rc<Theme> {
 }
 
 const MISSING_COLOR: Hsla = gpui::hsla(0.83, 1.0, 0.5, 1.0);
+
+/// Whether the theme showing has a light ground.
+pub fn light_ground() -> bool {
+    theme().get("background").and_then(|v| u32::from_str_radix(v.trim_start_matches('#').get(..6)?, 16).ok()).is_some_and(is_light)
+}
 
 /// A theme color as GPUI paint (magenta if missing, so mistakes show).
 pub fn color(name: &str) -> Hsla {
@@ -946,10 +1028,13 @@ pub fn set(s: Settings) -> bool {
         OptionAsAlt::Left => Some(gpui_macos::OptionAsAlt::Left),
         OptionAsAlt::Right => Some(gpui_macos::OptionAsAlt::Right),
     });
+    // What a mod draws in the terminals' font has their ligatures, or none.
+    herdr_shell::set_ui_font(s.ui_font_family.clone());
+    herdr_shell::set_terminal_font(s.font_family.clone(), crate::terminal::ligature_features(s.font_ligatures));
     CURRENT.with(|c| {
         // Read the theme even when the settings are the same: its file may
         // have new colors under the same name.
-        let (p, mut colors) = palette(&s.theme).unwrap_or_else(|_| (GRAPHITE.clone(), BTreeMap::new()));
+        let (p, mut colors) = palette(&s.theme).unwrap_or_else(|_| default_palette(s.dark));
         colors.extend(s.colors.clone());
         let theme = resolve(&p, &colors);
         if *c.borrow().0 == s && *c.borrow().1 == theme {
@@ -1071,9 +1156,17 @@ pub fn terminal_font() -> String {
 pub const BUNDLED_FONTS: &[&[u8]] = &[
     include_bytes!("../assets/fonts/GeistMono-Variable.ttf"),
     include_bytes!("../assets/fonts/GeistMono-Italic-Variable.ttf"),
+    // One file per weight: the Linux text system draws a variable font only at its default.
     include_bytes!("../assets/fonts/Geist.ttf"),
+    include_bytes!("../assets/fonts/Geist-Medium.ttf"),
+    include_bytes!("../assets/fonts/Geist-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/Geist-Bold.ttf"),
     include_bytes!("../assets/fonts/JetBrainsMono-Variable.ttf"),
     include_bytes!("../assets/fonts/JetBrainsMono-Italic-Variable.ttf"),
+    // The weight of a key's cap and what a program prints bold, for the same reason as Geist's.
+    include_bytes!("../assets/fonts/JetBrainsMono-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf"),
+    include_bytes!("../assets/fonts/JetBrainsMono-BoldItalic.ttf"),
     SYMBOLS_FONT_FILE,
 ];
 
@@ -1138,21 +1231,168 @@ mod tests {
     }
 
     #[test]
-    fn dim_text_uses_a_stronger_light_theme_color_and_respects_overrides() {
-        let contrast = |palette| {
+    fn a_preset_s_quiet_text_can_be_read_on_every_ground_and_respects_overrides() {
+        for name in PRESETS {
+            let palette = preset(name).unwrap();
             let theme = resolve(palette, &BTreeMap::new());
-            let rgb = |name: &str| {
-                let color = u32::from_str_radix(&theme[name][1..], 16).unwrap();
-                crate::vt::Rgb((color >> 16) as u8, (color >> 8) as u8, color as u8)
-            };
-            crate::vt::contrast(rgb("dim"), rgb("chrome"))
-        };
-        let light = contrast(&PAPER);
-        let dark = contrast(&GRAPHITE);
-        assert!(light >= dark, "light sidebar contrast {light:.2} is below dark {dark:.2}");
+            let least = |color: &str| ["background", "chrome", "canvas", "popover", "raised"].into_iter()
+                .flat_map(|ground| std::iter::once(theme[ground].clone()).chain(["hover", "selected"].into_iter().filter(|_| ["background", "chrome", "canvas"].contains(&ground)).map(|veil| {
+                    let (under, veil) = (number(&theme[ground]), &theme[veil]);
+                    hex(mix(under, number(veil), u32::from_str_radix(&veil[7..], 16).unwrap() as f32 / 255.0))
+                })).collect::<Vec<_>>())
+                .map(|ground| crate::vt::contrast(rgb(&theme[color]), rgb(&ground))).fold(f32::MAX, f32::min);
+            for color in ["muted", "dim", "idle", "unknown"] {
+                assert!(least(color) >= 4.5, "{name}: {color} {:.2}", least(color));
+            }
+            // Still three steps: the text, what is said beside it, what is quiet.
+            assert!(least("foreground") > least("muted") + 1.0 && least("muted") > least("dim") + 0.5, "{name}");
+            // Its own colors are as they were chosen.
+            assert_eq!(theme["background"], hex(palette.background), "{name}");
+            assert_eq!((&theme["accent"], &theme["selection"]), (&hex(palette.ansi[4]), &hex(palette.selection)), "{name}");
+            assert_eq!([&theme["working"], &theme["blocked"], &theme["done"]], palette.status.unwrap().map(hex).each_ref(), "{name}");
+        }
 
         let overrides = BTreeMap::from([("dim".into(), "#123456".into())]);
         assert_eq!(resolve(&PAPER, &overrides)["dim"], "#123456");
+    }
+
+    #[test]
+    fn onyx_and_chalk_are_the_default_and_a_saved_theme_still_wins() {
+        // Before any settings are read.
+        assert_eq!(theme()["background"], "#0a0a0a");
+        let look = crate::layout::Look::default();
+        let shown = |person: &Person| [true, false].map(|dark| Settings::compose(person, &look, dark).theme);
+        assert_eq!(shown(&Person::default()), ["onyx", "chalk"]);
+        let one: Person = serde_json::from_str(r#"{"theme":"graphite"}"#).unwrap();
+        assert_eq!(shown(&one), ["graphite", "graphite"]);
+        let pair: Person = serde_json::from_str(r#"{"theme":{"light":"paper","dark":"moss"}}"#).unwrap();
+        assert_eq!(shown(&pair), ["moss", "paper"]);
+        // A theme whose file is gone falls back to the default of its appearance.
+        let before = get();
+        for (dark, ground) in [(true, DEFAULT_DARK), (false, DEFAULT_LIGHT)] {
+            set(Settings { theme: "gone".into(), dark, ..(*before).clone() });
+            assert_eq!(*super::theme(), default_theme(dark), "{ground}");
+        }
+        set((*before).clone());
+    }
+
+    #[test]
+    fn black_themes_share_one_ground_and_stay_readable() {
+        for (name, light) in [("onyx", false), ("chalk", true)] {
+            let text = THEMES.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("{name} is not shipped")).1;
+            let (palette, overrides) = parse_theme_file(name, text).unwrap();
+            assert_eq!(is_light(palette.background), light, "{name}");
+            let theme = resolve(&palette, &overrides);
+            for ground in ["surface", "canvas", "chrome"] {
+                assert_eq!(theme[ground], theme["background"], "{name}: {ground}");
+            }
+            let check = |color: &str, ground: &str, least: f32| {
+                let ratio = crate::vt::contrast(rgb(&theme[color]), rgb(&theme[ground]));
+                assert!(ratio >= least, "{name}: {color} on {ground} is {ratio:.2}, below {least}");
+            };
+            let states = ["blocked", "ask", "working", "done", "error", "idle", "unknown"];
+            for color in ["foreground", "terminal_foreground", "muted", "dim", "accent"].into_iter().chain(states) {
+                // Text sits on the ground and in menus; icons also sit on hovered and selected rows.
+                for ground in ["background", "popover"] {
+                    check(color, ground, 4.5);
+                }
+                for ground in ["raised", "hover", "selected"] {
+                    check(color, ground, 3.0);
+                }
+            }
+            check("solid_foreground", "solid", 4.5);
+            check("accent_foreground", "accent", 4.5);
+            // Second lines, places and the Idle word are small text on every one of these.
+            for color in ["dim", "idle", "unknown"] {
+                for ground in ["background", "popover", "raised", "hover", "selected", "float"] {
+                    check(color, ground, 4.5);
+                }
+            }
+            for ground in ["control", "control_hover", "float"] {
+                check("foreground", ground, 4.5);
+            }
+            check("error", "error_surface", 4.5);
+            // The ring is a mark, not text.
+            for ground in ["background", "popover", "raised", "float"] {
+                check("ring", ground, 3.0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_theme_without_the_finer_names_draws_those_parts_as_before() {
+        for name in PRESETS {
+            let theme = resolve(preset(name).unwrap(), &BTreeMap::new());
+            for (part, before) in [("hairline", "border"), ("float", "popover"), ("float_border", "border"), ("disabled", "dim")] {
+                assert_eq!(theme[part], theme[before], "{name}: {part}");
+            }
+            assert_eq!(theme["error_surface"], format!("{}29", theme["blocked"]), "{name}");
+            // A chosen segment is told from the ground it lies on, and its word can be read.
+            assert!(crate::vt::contrast(rgb(&theme["control"]), rgb(&theme["popover"])) >= 1.25, "{name}");
+            assert!(crate::vt::contrast(rgb(&theme["foreground"]), rgb(&theme["control"])) >= 4.5, "{name}");
+            assert!(parse_hex(&theme["control_hover"]).is_some() && theme["control_hover"] != theme["control"], "{name}");
+        }
+        // They follow a person's own colors, and give way to a value of their own.
+        let own = |colors: &[(&str, &str)]| resolve(&GRAPHITE, &colors.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect());
+        assert_eq!(own(&[("raised", "#123456")])["control"], "#123456");
+        assert_eq!(own(&[("error", "#aa0000")])["error_surface"], "#aa000029");
+        assert_eq!(own(&[("raised", "#123456"), ("control", "#654321")])["control"], "#654321");
+    }
+
+    #[test]
+    fn onyx_and_chalk_carry_the_guide_s_values() {
+        let guide = [
+            ("onyx", [("control", "#292a2a"), ("control_hover", "#313232"), ("disabled", "#8a8a8a"), ("error_surface", "#301214"), ("ring", "#7ea2f8"),
+                ("hairline", "#191919"), ("float", "#262626"), ("float_border", "#454545"), ("dim", "#9da1aa"), ("idle", "#9da1aa"), ("unknown", "#9da1aa")]),
+            ("chalk", [("control", "#eeeef1"), ("control_hover", "#e6e6ea"), ("disabled", "#6f6f79"), ("error_surface", "#fcebec"), ("ring", "#1b4ed8"),
+                ("hairline", "#e4e4e7"), ("float", "#ffffff"), ("float_border", "#d4d4d8"), ("dim", "#62636c"), ("idle", "#62636c"), ("unknown", "#62636c")]),
+        ];
+        for (name, colors) in guide {
+            let text = THEMES.iter().find(|(n, _)| *n == name).unwrap().1;
+            let (palette, overrides) = parse_theme_file(name, text).unwrap();
+            let theme = resolve(&palette, &overrides);
+            for (color, value) in colors {
+                assert_eq!(theme[color], value, "{name}: {color}");
+            }
+        }
+    }
+
+    // The other platforms' text systems pick a face themselves; this one is where a missing weight showed.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_bundled_fonts_draw_the_weights_the_guide_asks_for_as_themselves() {
+        use gpui::PlatformTextSystem as _;
+        let family = Settings::default().ui_font_family;
+        let system = gpui_wgpu::CosmicTextSystem::new_without_system_fonts(&family);
+        system.add_fonts(BUNDLED_FONTS.iter().map(|f| std::borrow::Cow::Borrowed(*f)).collect()).unwrap();
+        let styled = |family: &str, weight: f32, style: gpui::FontStyle| {
+            let id = system.font_id(&gpui::Font { weight: gpui::FontWeight(weight), style, ..gpui::font(family.to_owned()) }).unwrap();
+            let (gpui::FontWeight(drawn), drawn_style) = system.font_weight_and_style(id).unwrap();
+            assert_eq!(drawn_style, style, "{family} {weight}");
+            drawn
+        };
+        let face = |family: &str, weight: f32| styled(family, weight, gpui::FontStyle::Normal);
+        // Names, states and pills in the UI font; a key's cap in the terminals'.
+        for (family, weight) in [(family.as_str(), 400.0), (&family, 500.0), (&family, 600.0), (&family, 700.0), (DEFAULT_FONT, 400.0), (DEFAULT_FONT, 600.0)] {
+            assert_eq!(face(family, weight), weight, "{family}");
+        }
+        // Terminal text (font_weight 500 unless the person says otherwise) keeps its face.
+        let person = Settings::default();
+        assert_eq!(face(DEFAULT_FONT, person.font_weight.into()), 400.0);
+        assert_eq!(styled(DEFAULT_FONT, person.font_weight.into(), gpui::FontStyle::Italic), 400.0);
+        // What a program prints bold is bold, slanted or not.
+        assert_eq!(face(DEFAULT_FONT, person.font_weight_bold.into()), 700.0);
+        assert_eq!(styled(DEFAULT_FONT, person.font_weight_bold.into(), gpui::FontStyle::Italic), 700.0);
+    }
+
+    #[test]
+    fn presets_leave_the_ask_and_error_colors_to_the_mod() {
+        // Mods write `t.ask ?? t.blocked` and `t.error ?? t.blocked`.
+        for name in PRESETS {
+            let theme = resolve(preset(name).unwrap(), &BTreeMap::new());
+            assert!(!theme.contains_key("ask") && !theme.contains_key("error"), "{name}");
+            assert!(theme.contains_key("blocked") && theme.contains_key("idle"), "{name}");
+        }
     }
 
     #[test]
@@ -1341,7 +1581,7 @@ mod tests {
         let main: Node = serde_json::from_str(include_str!("../defaults/layouts/main.json")).unwrap();
         assert!(main.look.theme.is_none() && main.look.colors.is_none() && main.look.font.is_none() && main.look.font_size.is_none() && main.look.ui_font.is_none());
         assert_eq!(Settings::compose(&Person::default(), &main.look, true).font_size, 14.0);
-        assert_eq!(main.look.terminal_padding, Some([6.0, 18.0]));
+        assert_eq!(main.look.terminal_padding, Some([15.0, 6.0]));
         let terminals: Node = serde_json::from_str(include_str!("../defaults/layouts/terminals.json")).unwrap();
         assert_eq!(Settings::compose(&person, &terminals.look, true).font_size, 15.0);
         let main_settings = Settings::compose(&person, &main.look, true);

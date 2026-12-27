@@ -1,60 +1,25 @@
-import { View, div, svg, image } from "gpui-kit";
+// New: what to start, and where it will start. Opened by the + beside Search,
+// the New after the tabs and `mod.open new-menu`. Arrows and Enter choose, a
+// digit starts the agent at that place.
+import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, spaces, panes, knownAgents, run, openOverlay, closeOverlay, props, window, keys, shared, setShared } from "herdr";
+import { theme, spaces, panes, knownAgents, run, openOverlay, closeOverlay, props, shared, setShared, home, machines, window } from "herdr";
+import { machineName } from "./here.js";
+import { machineLabel } from "./machine.js";
+import { linkOf, stateMark } from "./reason.js";
+import { MenuKeys, ROW, keyOf, menuRow } from "./menu-panel.js";
+import { shortcut } from "./shortcut.js";
 
 // The last agents each machine reported, shown at once while knownAgents() checks again.
 const KNOWN = "new-menu.agents";
+// Rows kept for the agents of a machine nobody asked yet.
+const FIRST = 5;
 
-function formatShortcut(keys, mac) {
-  const labels = mac
-    ? { control: "⌃", alt: "⌥", shift: "⇧", platform: "⌘", function: "Fn" }
-    : { control: "Ctrl", alt: "Alt", shift: "⇧", platform: "Super", function: "Fn" };
-  const modifier = new Map([
-    ["ctrl", "control"], ["alt", "alt"], ["shift", "shift"], ["fn", "function"],
-    ["cmd", "platform"], ["super", "platform"], ["win", "platform"],
-    ["secondary", mac ? "platform" : "control"],
-  ]);
-  const keyLabels = new Map([...Object.entries(labels), ["escape", "Esc"], ["pageup", "Page Up"], ["pagedown", "Page Down"]]);
-  const lowerAscii = text => text.replace(/[A-Z]/g, letter => letter.toLowerCase());
-
-  return (keys ?? "").split(/\p{White_Space}+/u).filter(Boolean).map(stroke => {
-    const parts = stroke.split("-");
-    const held = new Set();
-    let key;
-    for (let i = 0; i < parts.length; i++) {
-      const part = parts[i];
-      const lower = lowerAscii(part);
-      const mod = modifier.get(lower);
-      if (mod) {
-        held.add(mod);
-      } else if (i === parts.length - 1) {
-        if (/^[A-Z]$/.test(part)) held.add("shift");
-        key = lower;
-      } else if (parts[i + 1] === "" && stroke.endsWith("-")) {
-        key = "-";
-        break;
-      } else if (parts[i + 1].length > 1 && parts[i + 1].startsWith(">")) {
-        key = part;
-        i++;
-      } else {
-        return stroke;
-      }
-    }
-    // A modifier-only stroke presses the first held key in GPUI's priority order.
-    if (key === undefined) {
-      key = ["shift", "control", "alt", "platform", "function"].find(mod => held.has(mod));
-      if (key === undefined) return stroke;
-      held.delete(key);
-    }
-    const first = [...key][0] ?? "";
-    const label = keyLabels.get(key) ?? first.toUpperCase() + key.slice(first.length);
-    return [...Object.keys(labels).filter(mod => held.has(mod)).map(mod => labels[mod]), label].join(mac ? "" : " ");
-  }).join(", ");
-}
-
-function shortcut(name) {
-  const k = keys().find(b => b.section === "global" && b.action === name);
-  return formatShortcut(k?.keys, window()?.platform === "macos");
+// A folder from its home on. Another machine's home isn't known, so there it is
+// the usual places of one.
+export function fromHome(folder, machine, mine) {
+  const own = machine ? /^(\/(?:home|Users)\/[^/]+|\/root)(?=\/|$)/.exec(folder)?.[0] : mine;
+  return own && (folder === own || folder.startsWith(`${own}/`)) ? `~${folder.slice(own.length)}` : folder;
 }
 
 export default class NewMenu extends View {
@@ -62,48 +27,115 @@ export default class NewMenu extends View {
     const machine = spaces().find(s => s.active)?.machine;
     const where = machine ?? "";
     this.agents = shared(KNOWN)?.[where] ?? [];
-    this.handle = cx.focus_handle();
-    this.handle.focus();
-    cx.spawn(async cx => {
+    this.keys = new MenuKeys(cx);
+    // Its rows stay where they are first drawn and do what they did then. This one
+    // goes to the other place there is when the machine was away from the start.
+    this.elsewhere = Boolean(this.away());
+    // The places stand under as many rows as there are now, or a few where that
+    // isn't known yet. A machine that is away names none, so none is waited for.
+    this.room = ROW * Math.max(this.agents.length || this.elsewhere ? 0 : FIRST, this.lists()[0].length);
+    const ask = cx => cx.spawn(async cx => {
+      this.failed = false;
       try {
         this.agents = await knownAgents({ on: machine });
         setShared(KNOWN, { ...shared(KNOWN), [where]: this.agents });
+        // Its agents come with the machine: what they need is made then, once.
+        if (this.back) this.room = Math.max(this.room, ROW * this.lists()[0].length);
+        this.back = false;
       }
       catch { this.failed = true; }
       cx.notify();
     });
+    ask(cx);
+    // A machine that came back while this is open is asked again.
+    let was = this.away();
+    cx.timer.every(1000, cx => {
+      const now = this.away();
+      if (was && !now && window()?.visible) { this.back = true; ask(cx); }
+      was = now;
+    });
   }
-  row(id, icon, name, action, hint = "", enabled = true) {
-    const t = theme();
-    return h_flex().id(id).h(31).px(9).gap(10).rounded(7).items_center().flex_none()
-      .text_color(enabled ? t.foreground : t.dim).when(enabled, el => el.hover(s => s.bg(t.selected)))
-      .on_click(() => { if (enabled) { closeOverlay(props().overlay); action(); } })
-      .child(icon).child(div().flex_1().child(name)).child(div().text_size(11).text_color(t.dim).child(hint));
+
+  // Why the machine this would start on can't be reached, or null.
+  away() {
+    return linkOf(spaces().find(s => s.active)?.machine, machines(), shared("machines.link"));
   }
+
+  installed() {
+    return this.agents.filter(a => a.installed);
+  }
+
+  // The two lists of the sheet: what runs in a terminal, then the places.
+  lists() {
+    const space = spaces().find(s => s.active), away = Boolean(this.away());
+    const start = agent => run("tab.new", { space: space?.id, argv: agent.run });
+    const worktree = (action, size) => openOverlay({ mod: "worktree", kind: "dialog", ...size,
+      props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action } });
+    const installed = this.installed();
+    // With no agent here, the first two are named, so it is clear what is missing.
+    const known = installed.length ? installed : this.agents.slice(0, 2);
+    // Terminal and the agents: one that went is off in its place, one that came is last.
+    const rows = [
+      { key: "terminal", label: "Terminal", icon: "icons/shell.svg", off: away, action: () => run("tab.new", { space: space?.id }) },
+      ...known.map(a => ({ key: `agent:${a.key}`, label: a.name, picture: a, off: away || !a.installed, note: a.installed ? "" : "not installed", action: () => start(a) })),
+    ];
+    const now = new Map(rows.map(row => [row.key, row]));
+    this.first = [...(this.first ?? []), ...rows.map(row => row.key).filter(key => !this.first?.includes(key))];
+    this.was = { ...this.was, ...Object.fromEntries(now) };
+    return [this.first.map(key => now.get(key) ?? { ...this.was[key], off: true, note: "not installed" }), [
+      { key: "tab", label: "New tab", icon: "app-window", off: away, hint: shortcut("tab.new"), action: () => run("tab.new", { space: space?.id }) },
+      // The one that has another place to go to: this computer.
+      { key: "space", label: "New space", icon: "folder", off: away && !this.elsewhere, note: this.elsewhere ? `on ${machineName(null)}` : "", hint: shortcut("space.new"), action: () => run("space.new", this.elsewhere ? { machine: "" } : {}) },
+      { key: "worktree", label: "New worktree", icon: "git-branch", off: !space || away, action: () => worktree("new", { width: 380 }) },
+      { key: "worktree-open", label: "Open worktree", icon: "git-branch", off: !space || away, action: () => worktree("open", { width: 560, height: 480 }) },
+    ]];
+  }
+
+  choose(drawn) {
+    const item = this.lists().flat().find(now => keyOf(now) === keyOf(drawn));
+    if (!item || item.off) return;
+    closeOverlay(props().overlay);
+    item.action();
+  }
+
+  // Where what you pick will start: the machine, and the folder new terminals in
+  // this space start in (its focused pane's, else the folder it was made in).
+  where(t, space) {
+    const tabs = new Set((space?.tabs ?? []).filter(c => c.active).map(c => c.id));
+    const shown = panes().filter(p => tabs.has(p.tab));
+    const folder = fromHome((shown.find(p => p.focused) ?? shown[0])?.cwd || space?.folder || "", space?.machine, home());
+    const part = (icon, text) => h_flex().gap(5).items_center().min_w(0)
+      .child(svg(`mods/workspace-chrome/${icon}.svg`).size(16).flex_none().text_color(t.muted)).child(text);
+    // Which folder it is stands at the end of its path: what leads there gives way.
+    const last = folder.lastIndexOf("/") + 1, cut = folder.indexOf("/") + 1 < last ? last - 1 : 0, away = this.away();
+    const path = h_flex().min_w(0).when(cut > 0, el => el.child(div().min_w(0).truncate().child(folder.slice(0, cut))))
+      .child(div().flex_none().max_w(200).truncate().child(folder.slice(cut)));
+    return h_flex().id("where").flex_none().h(20).mx(20).mb(14).gap(10).min_w(0).text_size(14).line_height("20px").text_color(t.muted)
+      .tooltip([machineName(space?.machine), folder].filter(Boolean).join(" · "))
+      .child(part("monitor", machineLabel(space?.machine)).flex_none().max_w(200))
+      .when(Boolean(folder), el => el.child(part("folder", path).flex_initial()))
+      // Nothing can start there now, and this is why.
+      .when(Boolean(away), el => el.child(div().flex_1()).child(stateMark(t, away)));
+  }
+
   render() {
     const t = theme();
-    const space = spaces().find(s => s.active);
-    const startAgent = agent => run("tab.new", { space: space?.id, argv: agent.run });
-    const installed = this.agents.filter(a => a.installed);
-    const choices = this.failed ? installed : [...installed, ...this.agents.filter(a => !a.installed).slice(0, 2)];
-    return v_flex().min_h(0).w_full().h(Math.min(491, 167 + Math.max(1, choices.length + (this.failed ? 1 : 0)) * 31)).bg(t.popover).p(5).text_size(12.8)
-      .id("new-menu").track_focus(this.handle)
-      .on_key_down((e) => {
-        if (e.modifiers.control || e.modifiers.platform || e.modifiers.alt) return;
-        const agent = /^[1-9]$/.test(e.key) ? installed[Number(e.key) - 1] : null;
-        if (!agent) return;
-        closeOverlay(props().overlay);
-        startAgent(agent);
+    const [first, second] = this.lists();
+    const all = [...first, ...second];
+    const press = item => this.choose(item);
+    const draw = item => menuRow(t, item, this.keys.on(item), press, { side: 20, corner: 0 });
+    const said = this.away() ? null : this.failed ? "Could not check installed agents" : this.agents.length === 0 ? "Checking installed agents…" : null;
+    return v_flex().id("new-menu").track_focus(this.keys.handle).role("menu").accessibility_label("New").min_h(0).w_full().bg(t.popover).pt(16).pb(12)
+      .on_key_down((e, cx) => {
+        const agent = !e.modifiers.control && !e.modifiers.platform && !e.modifiers.alt && /^[1-9]$/.test(e.key) ? first.filter(row => row.key !== "terminal" && !row.note)[Number(e.key) - 1] : null;
+        if (agent) { cx.stop_propagation(); this.choose(agent); }
+        else this.keys.press(e, all, press, () => closeOverlay(props().overlay), cx);
       })
-      .child(this.row("terminal", svg("icons/shell.svg").size(14), "Terminal", () => run("tab.new", { space: space?.id }), shortcut("tab.new")))
-      .child(div().px(9).pt(8).pb(4).text_size(11).text_color(t.dim).child("Start an agent"))
-      .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar()
-        .children(choices.map((a, i) => this.row(a.key, a.tint ? svg(a.icon).size(14).text_color(t.foreground) : image(a.icon).size(14), a.name,
-          () => startAgent(a), a.installed ? (i < 9 ? String(i + 1) : "") : "not installed", a.installed)))
-        .when(this.failed || this.agents.length === 0, el => el.child(div().px(9).py(6).text_color(t.dim).child(this.failed ? "Could not check installed agents" : "Checking installed agents…"))))
-      .child(div().h(1).mx(4).my(5).bg(t.border))
-      .child(this.row("space", div().w(14).child("+"), "New space", () => run("space.new"), shortcut("space.new")))
-      .child(this.row("worktree", svg("mods/workspace-chrome/branch.svg").size(14), "New worktree…", () => openOverlay({ mod: "worktree", kind: "dialog", width: 460, height: 280, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "new" } }), "", Boolean(space)))
-      .child(this.row("worktree-open", svg("mods/workspace-chrome/branch.svg").size(14), "Open worktree\u2026", () => openOverlay({ mod: "worktree", kind: "dialog", width: 560, height: 480, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "open" } }), "", Boolean(space)));
+      .child(div().flex_none().h(23).mt(4).mx(20).mb(6).text_size(18).line_height("23px").font_bold().text_color(t.foreground).child("New"))
+      .child(this.where(t, spaces().find(s => s.active)))
+      // Many agents scroll here; the places under them stay in sight.
+      .child(v_flex().id("new-agents").flex_initial().h(this.room).min_h(Math.min(this.room, 2 * ROW)).overflow_y_scrollbar().mode("hover").children(first.map(draw))
+        .when(Boolean(said), el => el.child(h_flex().flex_none().h(32).pl(48).items_center().text_size(12.5).text_color(t.dim).child(said))))
+      .child(v_flex().flex_none().mt(6).pt(6).border_t(1).border_color(t.border).children(second.map(draw)));
   }
 }

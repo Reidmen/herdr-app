@@ -1,14 +1,14 @@
 import { div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Popup } from "gpui-base";
+import { segmented } from "../controls.js";
 import { run, theme, themes, fonts, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile } from "herdr";
 
-const I = (name) => `frame/settings/${name}.svg`;
 
 const LOOKS = { main: "Herdr", terminals: "Terminals", win98: "Herdr 98" };
 const APPEARANCES = [
-  [null, "System"],
-  ["light", "Light"],
-  ["dark", "Dark"],
+  [null, "System", "monitor"],
+  ["light", "Light", "sun"],
+  ["dark", "Dark", "moon"],
 ];
 
 // What the app uses when settings.json names no font (settings.rs).
@@ -53,14 +53,16 @@ export const lookPage = {
     const line = (w, c = t.dim) => div().h(3).w(w).flex_none().rounded(2).bg(c);
     const lines = (n, c) => col().gap(4).p(5).children([...Array(n)].map((_, i) => line(i % 2 ? 22 : 32, c)));
     const frame = (el) => el.size_full().rounded(6).overflow_hidden().border_1().border_color(t.border).bg(t.surface);
+    // One ground, split by hairlines: the list, the breadcrumb, two panes.
     if (name === "main")
-      return frame(row()).bg(t.chrome)
-        .child(col().w(36).child(lines(4)))
-        .child(col().flex_1().min_w(0).pr(5).pb(6)
-          .child(row().h(14).items_end().gap(4).pl(8)
-            .child(div().w(24).h(10).rounded_t(3).bg(t.background))
-            .child(line(14).self_center()))
-          .child(row().flex_1().rounded(3).overflow_hidden().bg(t.background)
+      return frame(row()).bg(t.background)
+        .child(col().w(36).flex_none().border_r(1).border_color(t.border)
+          .child(row().h(12).items_center().px(5).child(line(20)))
+          .child(lines(3)))
+        .child(col().flex_1().min_w(0)
+          .child(row().h(12).items_center().gap(4).px(6).border_b(1).border_color(t.border)
+            .child(line(16)).child(line(22, t.foreground)))
+          .child(row().flex_1()
             .child(col().flex_1().border_r(1).border_color(t.border).child(lines(2)))
             .child(col().flex_1().child(lines(2)))));
     if (name === "terminals") {
@@ -79,8 +81,8 @@ export const lookPage = {
   pickerTile(t, selected) {
     return v_flex().gap(4).p(3).rounded(8).border_2()
       .border_color(selected ? t.accent : "#00000000")
-      .cursor_pointer()
-      .hover((s) => s.bg(t.controlHover));
+      .cursor_pointer().tab_index(0).focus_ring(t.ring)
+      .hover((s) => s.bg(t.control_hover));
   },
 
   layoutTitle(name) {
@@ -116,25 +118,25 @@ export const lookPage = {
     const others = names.filter((name) => name !== current);
     const title = layout()?.title?.trim() || this.layoutTitle(current);
     const options = this.layoutOptionRows(t);
-    const active = h_flex().w_full().px(16).py(14).gap(16).items_center().flex_wrap()
+    const active = h_flex().w_full().px(20).py(8).gap(16).items_center().flex_wrap()
       .child(this.layoutTile(t, current, true, title).w(162).max_w_full().child(this.layoutThumbnail(t, current, 86)))
       .child(v_flex().flex_grow(1).flex_basis(125).min_w(0).gap(5)
         .child(h_flex().items_center().flex_wrap().gap(8)
-          .child(div().text_size(15).font_semibold().text_color(t.foreground).child(title))
+          .child(div().text_size(14).font_medium().text_color(t.foreground).child(title))
           .child(div().px(7).py(2).rounded(6).bg(t.control).text_size(11).font_medium().text_color(t.accent).child("In use")))
-        .when(!options, (el) => el.child(div().text_size(12).text_color(t.muted).child("This layout has no options."))));
-    return v_flex().w_full().gap(20)
+        .when(!options, (el) => el.child(div().text_size(12.5).text_color(t.muted).child("This layout has no options."))));
+    return v_flex().w_full().gap(28)
       .child(this.group(t, "Layout", options ? [active, options] : [active]))
       .when(others.length > 0, (el) => el.child(v_flex().w_full()
         .child(this.heading(t, "Other layouts", others.length))
-        .child(h_flex().w_full().flex_wrap().gap(6)
+        .child(h_flex().w_full().px(17).flex_wrap().gap(6)
           .children(others.map((name) => {
             const title = this.layoutTitle(name);
             return this.layoutTile(t, name, false, title)
               .w(98)
               .max_w_full()
               .child(this.layoutThumbnail(t, name, 50))
-              .child(div().w_full().truncate().text_size(12).text_color(t.muted).child(title));
+              .child(div().w_full().truncate().text_size(12.5).text_color(t.muted).child(title));
           })))));
   },
 
@@ -162,9 +164,9 @@ export const lookPage = {
 
     return v_flex()
       .w_full()
-      .child(h_flex().px(16).pt(10).gap(8).flex_wrap().items_center()
-        .child(div().text_size(12).font_medium().text_color(t.muted).child(`${title} options`))
-        .child(div().text_size(12).text_color(t.muted).child("Only affects this layout.")))
+      .child(h_flex().px(20).pt(10).pb(8).gap(8).flex_wrap().items_center()
+        .child(div().text_size(12.5).font_medium().text_color(t.muted).child(`${title} options`))
+        .child(div().text_size(12.5).text_color(t.muted).child("Only affects this layout.")))
       .child(this.rows(t, entries.map(([key, option]) => {
         const id = `st-opt-${key}`;
         const value = Object.hasOwn(active, key) ? active[key] : option.default;
@@ -175,7 +177,7 @@ export const lookPage = {
         const isSwitch = option.kind === "switch";
         const choose = (value, cx) => change(key, () => isSwitch ? value === "on" : value, cx);
         if (isSwitch && !availability) {
-          const control = this.toggle(t, id, value, (_e, cx) => change(key, (saved) => !(typeof saved === "boolean" ? saved : option.default), cx));
+          const control = this.toggle(t, id, value, (_e, cx) => change(key, (saved) => !(typeof saved === "boolean" ? saved : option.default), cx), option.label);
           return this.row(t, option.label, description, control, `layout:${name}:${key}`);
         }
         const choices = isSwitch ? [{ value: "off", label: "Off" }, { value: "on", label: "On" }] : option.choices;
@@ -184,38 +186,11 @@ export const lookPage = {
       })));
   },
 
+  // Positions that need a mod that isn't here stay, off, and say what they need.
   layoutOptionPicker(t, id, choices, selected, choose, blocked) {
-    return h_flex()
-      .max_w(256)
-      .flex_wrap()
-      .p(2)
-      .gap(2)
-      .rounded(8)
-      .border_1()
-      .border_color(t.subtleBorder)
-      .bg(t.rail)
-      .children(
-        choices.map(({ value, label }, index) => {
-          const enabled = !Object.hasOwn(blocked, value);
-          return div()
-            .id(`${id}-${index}`)
-            .max_w(240)
-            .truncate()
-            .tooltip(label)
-            .px(12)
-            .py(4)
-            .rounded(6)
-            .text_size(13)
-            .when(selected === value, (el) => el.bg(t.control).text_color(t.foreground).border_1().border_color(t.border))
-            .when(selected !== value, (el) => el.text_color(enabled ? t.muted : t.dim))
-            .when(enabled, (el) => el.cursor_pointer()
-              .hover((s) => s.bg(t.controlHover).text_color(t.foreground))
-              .on_click((_e, cx) => choose(value, cx)))
-            .child(label);
-        }),
-      );
+    return segmented(t, id, choices.map(({ value, label }) => [value, label]), selected, choose,
+      { off: (value) => (Object.hasOwn(blocked, value) ? `Requires mod: ${[blocked[value]].flat().join(", ")}` : null) });
   },
-
 
   appearancePicker(t) {
     return this.segmented(t, "st-ap", APPEARANCES, this.person.appearance ?? null, (value, cx) =>
@@ -282,12 +257,13 @@ export const lookPage = {
       .max_w_full()
       .px(12)
       .py(6)
-      .rounded(7)
+      .rounded(9)
       .border_1()
-      .border_color(open ? t.accent : t.border)
+      .border_color(open ? t.ring : "#00000000")
       .bg(t.control)
+      .role("button").accessibility_label(family).tab_index(0).focus_ring(t.ring)
       .cursor_pointer()
-      .hover((s) => s.bg(t.controlHover))
+      .hover((s) => s.bg(t.control_hover))
       .on_click((_e, cx) => {
         this.picking = open ? null : which;
         this.filter = "";
@@ -319,8 +295,9 @@ export const lookPage = {
         .px(10)
         .py(5)
         .rounded(6)
+        .role("list_box_option").accessibility_label(label).tab_index(0).focus_ring(t.ring, -2)
         .cursor_pointer()
-        .hover((s) => s.bg(t.rowHover))
+        .hover((s) => s.bg(t.raised))
         .on_click(onClick)
         .child(div().font_family(family).text_size(13.5).text_color(t.foreground).child(label));
     return v_flex()
@@ -331,10 +308,10 @@ export const lookPage = {
         this.handle.focus();
         cx.notify();
       })
-      .rounded(8)
+      .rounded(14)
       .border_1()
       .border_color(t.border)
-      .bg(t.card)
+      .bg(t.popover)
       // Let the child's native scroll run before stopping the page's wheel event.
       .on_scroll_wheel((_e, cx) => cx.stop_propagation())
       .child(
@@ -343,7 +320,7 @@ export const lookPage = {
           .py(8)
           .border_b(1)
           .border_color(t.border)
-          .text_size(13)
+          .text_size(13.5)
           .child(Input.new(this.fontInput).h(28).text_color(t.foreground)),
       )
       .child(
@@ -393,7 +370,7 @@ export const lookPage = {
           .gap(8)
           .items_center()
           .child(this.stepper(t, "st-zoom", `${Math.round(s.zoom * 100)}%`, () => run("app.zoom_out"), () => run("app.zoom_in")))
-          .child(this.button(t, "st-zoom-reset", "Reset", () => run("app.zoom_reset"))),
+          .child(this.button(t, "st-zoom-reset", "Reset", () => run("app.zoom_reset"), "secondary", "refresh-cw")),
       ),
       fontRow("font", "font_size", "Terminal font", s.font_family, DEFAULT_FONT, s.font_size),
       this.row(
@@ -420,7 +397,7 @@ export const lookPage = {
     ];
     return v_flex()
       .w_full()
-      .gap(20)
+      .gap(28)
       .child(this.layoutPicker(t, cx))
       .child(this.group(t, "Appearance", [
         this.row(t, "Color mode", "Applies across layouts.", this.appearancePicker(t), "appearance"),

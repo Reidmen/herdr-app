@@ -114,6 +114,7 @@ fn read_fields(raw: &Value, path: &mut Vec<String>, fields: &mut Vec<Field>) -> 
                 [],
                 "hidden"
                 | "size"
+                | "default_size"
                 | "min"
                 | "max"
                 | "background"
@@ -134,7 +135,9 @@ fn read_fields(raw: &Value, path: &mut Vec<String>, fields: &mut Vec<Field>) -> 
                 | "terminal_scroll_speed"
                 | "ui_font"
                 | "terminal_padding"
-                | "terminal_opacity",
+                | "terminal_opacity"
+                // Does nothing since the window has one style; copied layouts still set it.
+                | "pane_line",
             ) => true,
             (
                 ["content", "pane"],
@@ -231,7 +234,7 @@ fn validate_literal(path: &[String], value: &Value) -> Result<(), &'static str> 
         return Err("corner radii must be four finite nonnegative numbers");
     }
     let allowed: &[&str] = match field {
-        "size" if object.len() == 1 => &["px", "weight"],
+        "size" | "default_size" if object.len() == 1 => &["px", "weight"],
         "background" if object.contains_key("gradient") => &["gradient", "angle"],
         "background" if object.contains_key("image") => &["image", "fit"],
         "border" => &["width", "color"],
@@ -259,7 +262,9 @@ impl Patch {
         let options = target.options.take();
         let edited = (|| {
             let mut json = serde_json::to_value(&*target).map_err(|error| error.to_string())?;
-            for (path, value) in &self.fields {
+            // A default size is not a field of the node: `project_options` gives
+            // it to a node whose size nobody has changed.
+            for (path, value) in self.fields.iter().filter(|(path, _)| path[0] != "default_size") {
                 if path.len() > 1 && json.pointer("/content/pane").is_none() {
                     return Err(
                         "content.pane requires an existing pane style on a tab block".into(),
@@ -278,6 +283,13 @@ impl Patch {
         }
         target.options = options;
         result
+    }
+
+    fn default_size(&self) -> Option<super::Size> {
+        self.fields
+            .iter()
+            .find(|(path, _)| path[0] == "default_size")
+            .and_then(|(_, value)| serde_json::from_value(value.clone()).ok())
     }
 
     fn apply(&self, root: &mut Node) {
@@ -577,6 +589,16 @@ impl Node {
                 }
             }
         }
+        // After every set: a saved size, or one a set names, wins over a default.
+        for patch in &applied {
+            let Some(size) = patch.default_size() else { continue };
+            let written = authored.walk().into_iter().find(|node| node.id == patch.id).map(|node| node.size);
+            if let Some(node) = tree.find_mut(&patch.id)
+                && written == Some(node.size)
+            {
+                node.size = Some(size);
+            }
+        }
         for item in &suppressed {
             match item {
                 Suppression::Block(id) => {
@@ -639,6 +661,79 @@ mod tests {
                     "set": {"on": {"side": {"hidden": false, "size": {"px": 160}}}}}
             }
         })
+    }
+
+    #[test]
+    fn a_default_size_yields_to_a_saved_size_and_leaves_it_resizable() {
+        let mut raw = layout();
+        raw["children"][0]["size"] = json!({"px": 268});
+        raw["options"]["spacing"]["set"]["wide"]["main"]["default_size"] = json!({"px": 290});
+        let authored: Node = serde_json::from_value(raw).unwrap();
+        let size = |chrome: &Node, spacing: &str| {
+            let values = chrome.resolve_options(&json!({ "spacing": spacing }));
+            let projection = chrome.project_options(&authored, &values, |_| true).unwrap();
+            assert!(!projection.binds("main", "size"), "a default must not lock the size");
+            projection.tree.walk().into_iter().find(|n| n.id == "main").unwrap().size
+        };
+        let px = |px| Some(crate::layout::Size::Px { px });
+        assert_eq!(size(&authored, "wide"), px(290.0));
+        assert_eq!(size(&authored, "tight"), px(268.0));
+        let mut saved = authored.clone();
+        saved.find_mut("main").unwrap().size = px(320.0);
+        assert_eq!(size(&saved, "wide"), px(320.0));
+    }
+
+    #[test]
+    fn the_shipped_window_is_one_design_and_a_saved_style_changes_nothing() {
+        let authored: Node = serde_json::from_str(include_str!("../../defaults/layouts/main.json")).unwrap();
+        // A settings.json from when the window had two styles.
+        for style in ["card", "flat"] {
+            let person: crate::settings::Person = serde_json::from_value(json!({ "layouts": { "main": { "style": style } } })).unwrap();
+            let values = authored.resolve_options(&person.layouts["main"]);
+            assert_eq!(values, authored.resolve_options(&Value::Null), "{style}");
+            assert!(values.get("style").is_none());
+            assert_eq!(authored.project_options(&authored, &values, |_| true).unwrap().tree, authored);
+        }
+        // The person's theme, or the app's default: the layout names none.
+        assert!(authored.walk().into_iter().all(|n| n.look.theme.is_none()));
+        let node = |id: &str| authored.walk().into_iter().find(|n| n.id == id).unwrap().clone();
+        assert!(node("sheet").corners.is_none());
+        // Terminal text starts 16 from a pane's edge (15 and the pane's 1px).
+        assert_eq!(authored.look.terminal_padding, Some([15.0, 6.0]));
+        for id in ["spaces", "sidebar-footer", "sheet-right-margin", "work-bottom"] {
+            assert!(authored.walk().into_iter().find(|n| n.id == id).is_none_or(|n| n.hidden), "{id}");
+        }
+        // One hairline between the sidebar and the panes, and one under the breadcrumb.
+        let hairline = Some((1.0, "hairline".to_owned()));
+        let line = |n: &crate::layout::Node| n.divider.as_ref().map(|d| (d.width, d.color.clone()));
+        assert_eq!(line(&authored), hairline);
+        assert_eq!(line(&node("work")), hairline);
+        // The same line between split panes and beside the panel.
+        assert_eq!(line(&node("sheet")), hairline);
+        assert!(matches!(node("main").background, Some(crate::layout::Background::Color(ref color)) if color == "hairline"));
+        // 290 with the hairline.
+        assert_eq!(node("sidebar").size, Some(crate::layout::Size::Px { px: 289.0 }));
+        let main = node("main");
+        let Some(crate::layout::Content::Context { pane: Some(pane), .. }) = main.content() else {
+            panic!("main shows the tab's panes")
+        };
+        // The guide's 40, with the pane's own line of 1 over it.
+        assert_eq!(pane.header.as_ref().and_then(|h| h.height).zip(pane.border.as_ref().map(|b| b.width)), Some((39.0, 1.0)));
+        assert!(pane.focus.is_some(), "the focused pane keeps its line");
+    }
+
+    /// Layouts people copied from the shipped one may still set `pane_line`.
+    #[test]
+    fn a_layout_that_still_sets_pane_line_loads_and_the_key_does_nothing() {
+        let mut raw = layout();
+        raw["pane_line"] = json!("flat");
+        raw["options"]["spacing"]["set"]["wide"]["root"] = json!({"pane_line": "flat", "terminal_padding": [15, 6]});
+        let copy: Node = serde_json::from_value(raw).expect("an old copy loads");
+        let values = copy.resolve_options(&json!({ "spacing": "wide" }));
+        let shown = copy.project_options(&copy, &values, |_| true).unwrap().tree;
+        // What is set beside it still applies.
+        assert_eq!(shown.look.terminal_padding, Some([15.0, 6.0]));
+        assert!(serde_json::to_value(&shown).unwrap().get("pane_line").is_none());
     }
 
     #[test]

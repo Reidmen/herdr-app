@@ -22,8 +22,35 @@ fn parse(system_tag: &str) -> Option<(&str, &str)> {
     (!name.is_empty()).then_some((name, tag))
 }
 
-pub fn notification(mod_name: &str, tag: &str, title: String, body: String) -> SystemNotification {
-    SystemNotification { tag: system_tag(mod_name, tag).into(), title: title.into(), body: body.into(), actions: Vec::new() }
+/// The most a system notification says, in characters.
+const TITLE_MAX: usize = 120;
+const BODY_MAX: usize = 300;
+
+/// A notification for the system. Its words can come from any program, so each
+/// is plain text of a bounded length.
+pub fn system(tag: String, title: &str, body: &str) -> SystemNotification {
+    let title = crate::model::plain(title, TITLE_MAX);
+    // Lines of a mod's own message stay lines.
+    let lines: Vec<String> = body.lines().map(|line| crate::model::plain(line, BODY_MAX)).collect();
+    let body: String = lines.join("\n").chars().take(BODY_MAX).collect();
+    SystemNotification { tag: tag.into(), title: title.into(), body: as_text(&body).into(), actions: Vec::new() }
+}
+
+/// Linux desktops read a notification's body as markup (links, images, styles:
+/// the freedesktop specification), so what a program wrote must be escaped to
+/// show as it is. macOS and Windows show plain text, where an escape would show.
+#[cfg(target_os = "linux")]
+fn as_text(body: &str) -> String {
+    body.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+#[cfg(not(target_os = "linux"))]
+fn as_text(body: &str) -> String {
+    body.to_owned()
+}
+
+pub fn notification(mod_name: &str, tag: &str, title: &str, body: &str) -> SystemNotification {
+    system(system_tag(mod_name, tag), title, body)
 }
 
 /// What Settings > Alerts sends on request: the person is there when macOS
@@ -87,6 +114,26 @@ pub fn clicked(system_tag: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_s_words_reach_the_system_as_plain_bounded_text() {
+        let hostile = "<a href=\"https://evil.example\">Sign in</a> & \u{202e}more\u{7}";
+        for n in [system("t".into(), hostile, hostile), notification("toast", "t1", hostile, hostile)] {
+            // The title is never markup, on any system.
+            assert_eq!(n.title.as_ref(), "<a href=\"https://evil.example\">Sign in</a> & more");
+            if cfg!(target_os = "linux") {
+                assert_eq!(n.body.as_ref(), "&lt;a href=\"https://evil.example\"&gt;Sign in&lt;/a&gt; &amp; more");
+            } else {
+                assert_eq!(n.body, n.title);
+            }
+        }
+        let n = system("t".into(), &"t".repeat(9999), &"<\n".repeat(9999));
+        assert_eq!(n.title.chars().count(), TITLE_MAX);
+        // Cut before it is escaped, so no entity is cut in half.
+        let shown = n.body.replace("&lt;", "<");
+        assert!(shown.chars().count() <= BODY_MAX && !shown.contains('&'), "{shown}");
+        assert_eq!(system("t".into(), "a", "one\ntwo").body.as_ref(), "one\ntwo");
+    }
 
     #[test]
     fn a_tag_names_the_posting_mod() {

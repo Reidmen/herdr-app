@@ -33,7 +33,7 @@ Make a space: its name (default: none, so it's called after where its first term
 
 ## `space.close`
 
-Close a space and end its terminals (asks first unless confirmed).
+Close a space and end its terminals. A person is asked first unless what ends is only shells at their prompt with nothing behind it, or it is confirmed (true, or the programs a question named: a new one asks again); scripts and agents pass confirmed.
 
 | Argument | Required |
 |---|---|
@@ -75,7 +75,7 @@ Make a tab in a space (default: the selected one; name default: none, so it's ca
 
 ## `tab.close`
 
-Close a tab and end its terminals.
+Close a tab and end its terminals. A person is asked first unless what ends is only shells at their prompt with nothing behind it, or it is confirmed (true, or the programs a question named: a new one asks again); scripts and agents are not asked. A space's last tab closes the space (space.close).
 
 | Argument | Required |
 |---|---|
@@ -115,11 +115,12 @@ Split a pane (default: the focused one) "right" or "down" with a new terminal, o
 
 ## `pane.close`
 
-Close a pane and end its terminal.
+Close a pane and end its terminal. A person is asked first unless what ends is only shells at their prompt with nothing behind it, or it is confirmed (true, or the programs a question named: a new one asks again); scripts and agents are not asked. A tab's last pane closes the tab (tab.close).
 
 | Argument | Required |
 |---|---|
 | `pane` | no |
+| `confirmed` | no |
 
 ## `terminal.open`
 
@@ -169,11 +170,12 @@ Pin an agent to the top of the agent lists (pinned true) or unpin it (false). Pi
 
 ## `terminal.kill`
 
-End a terminal and its sub-agents. Spare branches whose first sub-agent has a pane or a herdr.space label. Core still applies parent-lifetime rules.
+End a terminal and its sub-agents. A person (a mod's run too) is asked first by the rule of pane.close; scripts and agents, and a mod's close(), are not. Spare branches whose first sub-agent has a pane or a herdr.space label. Core still applies parent-lifetime rules.
 
 | Argument | Required |
 |---|---|
 | `terminal` | yes |
+| `confirmed` | no |
 
 ## `space.select`
 
@@ -252,7 +254,7 @@ Name a pane (default: the focused one; asks the person when no name; an empty na
 
 ## `pane.focus`
 
-Focus a pane (or the pane showing a terminal).
+Focus a pane (or the pane showing a terminal). With neither, the keyboard goes back to the pane that is focused, from a mod or a window over it.
 
 | Argument | Required |
 |---|---|
@@ -289,7 +291,7 @@ Swap a pane (default: the focused one) with its neighbor in a direction, or with
 
 ## `terminal.peek`
 
-Peek at a running terminal over the tab, with keep-as-tab and close controls.
+Peek at a running terminal: its last lines in a card at the lower right, with Show (go to its pane, or give it a tab) and close.
 
 | Argument | Required |
 |---|---|
@@ -515,7 +517,7 @@ Close an overlay (default: the top dialog or popup).
 
 ## `app.help`
 
-Toggle the keys dialog.
+Open the keys by name, a page beside the sidebar; calling again closes it.
 
 No arguments.
 
@@ -548,7 +550,7 @@ No arguments.
 
 ## `app.settings`
 
-Open Settings. Sections are look, machines, alerts, updates, privacy, and keyboard (macOS only).
+Open Settings, a page in the window. Sections are machines (the default), look, keyboard (Input: the keys), alerts (Notifications), updates and privacy.
 
 | Argument | Required |
 |---|---|

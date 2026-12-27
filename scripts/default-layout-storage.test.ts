@@ -1,27 +1,21 @@
 import { expect, test } from "bun:test";
-import { readFile } from "node:fs/promises";
+import { loadMod } from "./mods.ts";
 
-async function load(mod: string, file: string, name: string, bindings = {}) {
-  const url = new URL("../defaults/mods/" + mod + "/" + file, import.meta.url);
-  const source = (await readFile(url, "utf8")).replace(/^import .*;\n/gm, "").replace(/^export (default )?/gm, "");
-  return new Function(...Object.keys(bindings), source + "\nreturn " + name)(...Object.values(bindings));
-}
+const load = (mod: string, file: string, name: string, bindings = {}) => loadMod(`defaults/mods/${mod}/${file}`, name, bindings);
 
 async function harness() {
   const data = new Map<string, string>();
   const tasks: Promise<void>[] = [];
-  const labels: string[][] = [];
   const actions: unknown[] = [];
   const after = new Map<number, ((context: unknown) => void)[]>();
-  const delay = Promise.withResolvers<void>();
   const globals = {
-    View: class {}, checking: () => false, props: () => null, ScrollHandle: { new: () => ({}) },
+    View: class {}, nextCommand: () => new Promise(() => {}), checking: () => false, props: () => null, window: () => null, shared: () => null, exec: async () => ({ code: 1 }), ScrollHandle: { new: () => ({}) },
     localStorage: {
       getItem: (key: string) => data.get(key),
       setItem: (key: string, value: string) => data.set(key, value),
     },
     run: (...args: unknown[]) => actions.push(args),
-    hc: async (args: string[]) => { labels.push(args); await delay.promise; return { code: 0 }; },
+    agents: () => [], terminals: () => [], machines: () => [], Keeper: class { count() {} },
   };
   const cx = {
     notify() {},
@@ -34,16 +28,16 @@ async function harness() {
   const AgentList = await load("sheet-side", "agents.js", "AgentList", globals);
   const Tabs = await load("sheet-tabs", "main.js", "Tabs", globals);
   return {
-    data, labels, actions, cx, release: delay.resolve,
+    data, actions, cx,
     agents: () => new AgentList(cx, true),
-    tabs() { const view = new Tabs(); view.init(); return view; },
+    tabs() { const view = new Tabs(); view.init(undefined, cx); return view; },
     expire(ms: number) { const callbacks = after.get(ms) ?? []; after.delete(ms); for (const call of callbacks) call(cx); },
     async settled() { await Promise.all(tasks.splice(0)); },
   };
 }
 
 test("the sidebar formats shortcut chords and secondary modifiers like the key guide", async () => {
-  const formatShortcut = await load("sheet-side", "menus.js", "formatShortcut");
+  const formatShortcut = await load("sheet-side", "shortcut.js", "formatShortcut");
   const chord = "secondary-shift-PageDown ctrl--";
   expect(formatShortcut(chord, false)).toBe("Ctrl ⇧ Page Down, Ctrl -");
   expect(formatShortcut(chord, true)).toBe("⇧⌘Page Down, ⌃-");
@@ -81,27 +75,13 @@ test("closing a panel that is unavailable in this layout preserves its saved cho
   expect(JSON.parse(h.data.get("panels")!)).toEqual({ s1: "files", s2: "prs" });
 });
 
-test("expiring optimistic feedback cannot drop an unpin queued behind a slow pin", async () => {
+test("a pin saved by an older version is written again until the core says it has it", async () => {
   const h = await harness();
+  h.data.set("agents.pendingPins", '["cloud/t1"]');
   const list = h.agents();
-  const agent = { address: "cloud/t1", pinned: false };
-  list.togglePin(agent, h.cx);
-  list.togglePin(agent, h.cx);
-  h.expire(4000);
-  expect(h.labels).toEqual([["label", "cloud/t1", "herdr.pinned=1"]]);
-  h.release();
-  await h.settled();
-  expect(h.labels).toEqual([["label", "cloud/t1", "herdr.pinned=1"], ["label", "cloud/t1", "herdr.pinned="]]);
-});
-
-test("a click after feedback expires follows the pin state shown by the row", async () => {
-  const h = await harness();
-  const list = h.agents();
-  const agent = { address: "cloud/t1", pinned: true };
-  list.togglePin(agent, h.cx);
-  h.expire(4000);
-  list.togglePin(agent, h.cx);
-  h.release();
-  await h.settled();
-  expect(h.labels).toEqual([["label", "cloud/t1", "herdr.pinned="], ["label", "cloud/t1", "herdr.pinned="]]);
+  list.restorePins([{ address: "cloud/t1", state: "live", labels: {} }]);
+  list.restorePins([{ address: "cloud/t1", state: "live", labels: {} }]);
+  expect(h.actions).toEqual([["terminal.pin", { terminal: "cloud/t1", pinned: true }]]);
+  list.restorePins([{ address: "cloud/t1", state: "live", labels: { "herdr.pinned": "1" } }]);
+  expect(JSON.parse(h.data.get("agents.pendingPins")!)).toEqual([]);
 });

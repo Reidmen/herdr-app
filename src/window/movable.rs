@@ -92,6 +92,13 @@ impl AppWindow {
         let at = match (&self.win_drag, o.place) {
             (Some(d), _) if d.id == o.id && d.moving => d.pointer - d.grab,
             (_, Some(p)) => p,
+            _ if o.corner => {
+                let inset = settings::z(ui::EDGE);
+                // Over a pane's line or a panel's foot, as the notices are.
+                let bottom = inset + self.floats_in_corner(viewport, px(0.0), inset, settings::z(8.0)).max(self.corner_lift);
+                // By its own size: what was measured lies inside its line.
+                point(viewport.width - inset - settings::z(o.size.width), viewport.height - bottom - settings::z(o.size.height))
+            }
             _ => point((viewport.width - size.width) / 2.0, (viewport.height - size.height) / 2.0),
         };
         let keep = px(KEEP_SHOWN);

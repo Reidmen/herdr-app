@@ -8,8 +8,10 @@ import { h_flex, v_flex } from "gpui-base";
 import { spaces, panes, agents, run, shared, setShared, nextCommand, exec, layouts, home, settings, openOverlay, closeOverlay } from "herdr";
 import {
   C, ASSETS, unit, root, bevel, button, etch, grip, icon, programIcon, sfx, apps, setApp, label, own,
-  fitLayout, openMenu, openDialog, dither, perform,
+  fitLayout, openMenu, openDialog, dither, perform, badgeFor, lookAgents, stateOfTabs, wordOf,
 } from "./kit.js";
+import { asks, calls } from "./reason.js";
+import { Keeper } from "./keeper.js";
 
 // Agents the Start menu offers when installed: [command, name, icon].
 const AGENTS = [
@@ -70,6 +72,8 @@ export default class Taskbar {
     this.installed = [];
     this.zoom = null;
     this.scale = null;
+    // The taskbar is always there: it keeps the badge and why a machine is away.
+    this.keeper = new Keeper(cx);
     const tick = (cx) => {
       this.now = new Date();
       cx.notify();
@@ -140,10 +144,12 @@ export default class Taskbar {
         if (s) openDialog("prompt", { title: "Rename", text: "Type a new name for this space:", icon: "folder", value: s.name, command: { name: "space.rename", args: { id: s.id } } });
         return;
       case "close_tab":
-        if (tab) openDialog("confirm", closeTabAsk(s, tab));
+        // Herdr asks, once, when anything but a shell at its prompt would end.
+        if (tab) run("tab.close", { id: tab.id });
         return;
       case "close_space":
-        if (s) openDialog("confirm", closeSpaceAsk(s));
+        // By the same rule: it names what ends.
+        if (s) run("space.close", { id: s.id });
         return;
       case "taskman":
         return openDialog("taskman", {});
@@ -264,6 +270,10 @@ export default class Taskbar {
   }
 
   toggleStart(bounds) {
+    // The press that just closed the menu; the next one counts again.
+    const left = shared("win98.start.left");
+    if (left) setShared("win98.start.left", null);
+    if (left && Date.now() - left < 100) return;
     if (shared("win98.start")) {
       setShared("win98.start", null);
       return;
@@ -277,10 +287,12 @@ export default class Taskbar {
 
   tabButton(u, t, all) {
     const p = lead(all, t.id);
-    const flash = t.status === "blocked";
+    const state = stateOfTabs([t.id]);
+    const flash = calls(state);
     const pressed = t.active && !t.settled;
     const fg = flash ? C.selectText : C.text;
-    const badge = t.status === "working" ? "hourglass" : t.status === "done" ? "check-badge" : null;
+    // A request flashes the button; a failure also carries its own badge.
+    const badge = asks(state) ? null : badgeFor(state);
     const face = h_flex()
       .relative()
       .flex_1()
@@ -319,7 +331,7 @@ export default class Taskbar {
         toggled: pressed,
         pad: [0, 3],
         h: 22,
-        tooltip: `${t.name}${p?.program ? ` - ${p.program.name}` : ""}${t.status ? ` (${t.status})` : ""}`,
+        tooltip: `${t.name}${p?.program ? ` - ${p.program.name}` : ""}${state ? ` (${wordOf(state)})` : ""}`,
         onRight: () =>
           openMenu([
             { label: "&Restore", act: { run: ["tab.select", { id: t.id }] }, disabled: pressed },
@@ -400,14 +412,16 @@ export default class Taskbar {
   tray(u) {
     const list = agents().slice(0, 10);
     const mute = shared("win98.mute") === true;
+    const look = lookAgents();
     const icons = list.map((a) => {
-      const badge = a.status === "working" ? "hourglass" : a.status === "blocked" ? "warn-badge" : a.status === "done" ? "check-badge" : null;
+      const { state } = look(a.address);
+      const badge = badgeFor(state);
       return own(
         div()
           .id(`tray-${a.address}`)
           .relative()
           .flex_none()
-          .tooltip(`${a.program?.name ?? a.app ?? "Agent"}: ${a.status} - ${a.space_name} \\ ${a.tab_name}`)
+          .tooltip(`${a.program?.name ?? a.app ?? "Agent"}: ${wordOf(state) || "Idle"} - ${a.space_name} \\ ${a.tab_name}`)
           .on_click(() => run("agent.focus", { terminal: a.address }))
           .child(programIcon(u, a.program, 16))
           .when(Boolean(badge), (el) =>
@@ -417,7 +431,7 @@ export default class Taskbar {
                 .right(u(-2))
                 .bottom(u(-2))
                 .child(icon(u, badge, 9))
-                .when(a.status === "blocked", (b) => b.loop("opacity", { from: 0, to: 1, period: 900 })),
+                .when(calls(state), (b) => b.loop("opacity", { from: 0, to: 1, period: 900 })),
             ),
           ),
       );
@@ -444,6 +458,7 @@ export default class Taskbar {
 
   render(cx) {
     const u = unit();
+    this.keeper?.count();
     // Keep the bars whole Win98 pixels when the zoom or the scale changes.
     const z = settings()?.zoom;
     const sc = shared("win98.scale");
@@ -514,28 +529,4 @@ export default class Taskbar {
           .child(this.tray(u)),
       );
   }
-}
-
-export function closeTabAsk(s, tab) {
-  return {
-    title: "Close Tab",
-    icon: "warning",
-    text: `Are you sure you want to close '${tab.name}'?\nIts programs will be ended.`,
-    buttons: [
-      { label: "&Yes", default: true, act: { run: ["tab.close", { id: tab.id }] } },
-      { label: "&No" },
-    ],
-  };
-}
-
-export function closeSpaceAsk(s) {
-  return {
-    title: "Confirm Folder Delete",
-    icon: "warning",
-    text: `Are you sure you want to close the space '${s.name}' and all its tabs?\nEvery program in it will be ended.`,
-    buttons: [
-      { label: "&Yes", default: true, act: { run: ["space.close", { id: s.id, confirmed: true }] } },
-      { label: "&No" },
-    ],
-  };
 }

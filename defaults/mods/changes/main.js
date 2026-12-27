@@ -1,6 +1,13 @@
-import { View, div } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props } from "herdr";
+// What changed in the focused folder's working tree: a block for each file, its
+// lines under it, and a box to commit them all. Read with git, never by itself
+// written to: only Commit changes the repository.
+import { View, div, svg } from "gpui-kit";
+import { v_flex, h_flex, InputState, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
+import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, shared, setShared, window, props, machines, notify, run } from "herdr";
+import { alpha, pill } from "./button.js";
+import { field, nothing } from "./controls.js";
+import { inBar, inSight, panelHead, tellWidth } from "./panel-head.js";
+import { LOST, STATES, elapsed, linkOf, stateMark } from "./reason.js";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
@@ -53,6 +60,10 @@ function location() {
   return { cwd: pane?.cwd || f?.cwd || space?.folder, on };
 }
 const key = () => JSON.stringify(location());
+// Why the machine the folder is on can't be reached, or null.
+const awayOf = (on) => linkOf(on, machines(), shared("machines.link"));
+// Hooks can take minutes; a commit that is quick says no time.
+const COMMIT = 600000, QUICK = 2000;
 // Reads write nothing under .git (no index refresh or lock, no fsmonitor cookie):
 // the folder watch would see it, and every refresh would start the next one.
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
@@ -68,8 +79,17 @@ function displayColumns(text) {
   return columns;
 }
 
-// The diff was laid out for 11px text: 20px rows, 7px characters.
-const rowHeight = size => Math.ceil(size * 1.8), charWidth = size => size * 0.64;
+// The guide's block: a head of 44, lines of 20 in 11.5 where the terminals' text
+// is 14; both follow the person's size.
+const HEAD = 44, TEXT = 11.5 / 14, LINE = 1.75;
+const charWidth = size => size * 0.6;
+// What came and what went. A theme that names the grounds of the two (`added`,
+// `removed`) has them in its done and error colors; in another, done may be any
+// color, so the terminal's own green and red say it.
+const sides = t => (t.added && t.removed ? { in: t.done, out: t.error ?? t.blocked, added: t.added, removed: t.removed }
+  : { in: t.ansi2, out: t.ansi1, added: alpha(t.ansi2, 0.16), removed: alpha(t.ansi1, 0.18) });
+// So many files open by themselves; the rest wait for a click.
+const OPEN = 20;
 
 // Text draws a tab as nothing: pad each to the next 4-column stop.
 const untab = (text) => text.replace(/[^\t]*\t/g, (s) => s.slice(0, -1).padEnd((s.length - 1) - (s.length - 1) % 4 + 4));
@@ -88,20 +108,51 @@ function diffRows(lines) {
   });
 }
 
+// What was typed and not committed yet, by repository: it waits there while the
+// person looks at another folder, closes the panel or restarts Herdr.
+const DRAFTS = "drafts";
+function drafts() {
+  try {
+    const kept = JSON.parse(localStorage.getItem(DRAFTS) ?? "{}");
+    if (kept && typeof kept === "object" && !Array.isArray(kept)) return kept;
+  } catch {}
+  return {};
+}
+function keepDraft(repo, text) {
+  const { [repo]: before, ...others } = drafts();
+  if ((before ?? "") !== text) localStorage.setItem(DRAFTS, JSON.stringify(text ? { ...others, [repo]: text } : others));
+}
+// How long the panel says that a commit is made.
+const COMMITTED = 4000;
+
+const said = (error) => String(error?.message ?? error).trim();
+
+// How much of this panel's foot (the Commit button) notices leave in sight.
+function tellFoot({ height }) {
+  const px = Math.round(height / settings().zoom), kept = shared("notices.clear") ?? {};
+  if (kept.changes !== px) setShared("notices.clear", { ...kept, changes: px });
+}
+
 export default class Changes extends View {
   init(_props, cx) {
-    this.files = []; this.rows = []; this.longest = 0; this.gutterChars = 4; this.message = ""; this.handle = cx.focus_handle();
-    this.input = InputState.new({ placeholder: "Commit message" });
-    this.input.on("change", (_e, cx) => {
-      const hadMessage = Boolean(this.message.trim());
-      this.message = this.input.value();
-      if (hadMessage !== Boolean(this.message.trim())) cx.notify();
-    });
+    this.files = []; this.diffs = new Map(); this.folds = new Map(); this.rows = []; this.longest = 0; this.shift = 0; this.gutterChars = 2;
+    this.commits = new Map(); // folder -> when its commit began
+    this.failed = new Map(); // repository -> why its last commit failed
+    this.committed = null; // { repo, subject }, for a moment
+    this.repo = null; // the repository on screen, with its machine
+    this.message = ""; this.handle = cx.focus_handle(); this.list = VirtualListScrollHandle?.new?.();
+    this.input = InputState.new({ placeholder: "Message" });
+    this.input.on("change", (_e, cx) => { this.message = this.input.value(); if (this.repo) keepDraft(this.repo, this.message); cx.notify(); });
     this.input.on("submit", (_e, cx) => this.commit(cx));
     this.input.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
     this.input.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
     this.refresh(cx);
-    cx.timer.every(500, cx => this.refreshIfDue(cx));
+    cx.timer.every(500, cx => { if (this.busySince()) cx.notify(); this.refreshIfDue(cx); });
+  }
+
+  // When the commit that runs in the folder on screen began; another folder's holds nothing up here.
+  busySince() {
+    return this.commits.get(this.context?.key);
   }
 
   refreshIfDue(cx) {
@@ -109,8 +160,17 @@ export default class Changes extends View {
     const refocused = active && this.windowActive === false;
     this.windowActive = active;
     if (!context) return;
+    if (this.busySince()) return;
+    // Closed, git is left alone; what changed is read at once when it opens.
+    if (!inSight("changes")) { context.closed = true; return; }
+    if (context.closed) { context.closed = false; context.catchUp = true; }
+    // A machine that is back is read at once.
+    const away = Boolean(awayOf(context.on));
+    if (context.away && !away) context.catchUp = true;
+    context.away = away;
+    if (away) return;
     if (refocused && (context.dirtyAt || !context.watch)) context.catchUp = true;
-    if (!active || this.loading || this.busy) return;
+    if (!active || this.loading) return;
     const now = Date.now();
     if (context.catchUp || (context.dirtyAt && now >= context.watchAt) || now >= context.pollAt) this.refresh(cx);
   }
@@ -146,8 +206,9 @@ export default class Changes extends View {
     const visiting = next !== this.context?.key;
     if (visiting) {
       this.context?.watch?.pending?.cancel();
-      this.context = { key: next, on, dirtyAt: 0 }; this.root = null; this.files = []; this.open = null;
-      this.setLines([]); this.message = ""; this.input.set_value(""); this.error = null; this.note = null; this.closed = false; this.limited = false;
+      this.context = { key: next, on, dirtyAt: 0 }; this.root = null; this.files = [];
+      this.diffs = new Map(); this.folds = new Map(); this.at = null; this.shift = 0; this.lay();
+      this.repo = null; this.show(""); this.error = null; this.limited = false;
       this.loading = false;
     }
     // A load left behind in another folder (a slow git, a read that never ends) must not hold this one.
@@ -159,7 +220,7 @@ export default class Changes extends View {
       context.pollAt = now + 10000;
       return;
     }
-    if (this.loading || this.busy) return;
+    if (this.loading || (this.busySince() && !visiting)) return;
     if (force || (context.catchUp && !context.dirtyAt)) context.dirtyAt = now + 1;
     const request = {
       after: visiting ? now + 1 : context.dirtyAt || (context.lastStatus ?? -1) + 1,
@@ -174,7 +235,7 @@ export default class Changes extends View {
       try {
         const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on });
         if (!this.current(context)) return;
-        if (top.code !== 0) { this.root = null; this.files = []; this.setLines([]); this.open = null; this.error = "Not a git repository"; return; }
+        if (top.code !== 0) { this.root = null; this.files = []; this.lay(); this.error = "Not a git repository"; return; }
         const root = top.stdout.trim(), git = (args) => exec("git", [...READ, ...args], { cwd: root, on });
         this.watch(root, context, cx);
         const scan = await repoStatus(root, on, request, cx, () => this.context === context);
@@ -211,20 +272,38 @@ export default class Changes extends View {
           files.push({ path, status: s, fresh, ...stat });
         }
         if (!this.current(context)) return;
+        const repo = JSON.stringify([on ?? null, root]);
+        if (repo !== this.repo) { this.repo = repo; this.show(drafts()[repo] ?? ""); }
         this.root = root; this.on = on; this.hasHead = hasHead; this.files = files; this.limited = entries.length > 1000; this.error = null;
-        if (this.open && !files.some((f) => f.path === this.open)) { this.open = null; this.setLines([]); }
-        // The first file's diff shows until you pick another.
-        if (!this.open && !this.closed && files.length) this.open = files[0].path;
-        if (this.open) {
-          try { await this.load(this.open, context); }
-          catch { if (this.current(context)) this.setLines(["Cannot preview this diff (too large or unreadable)"]); }
+        for (const path of this.diffs.keys()) if (!files.some((f) => f.path === path)) this.diffs.delete(path);
+        this.lay();
+        for (const file of files.filter((f) => this.isOpen(f.path))) {
+          await this.preview(file.path, context);
+          if (!this.current(context)) return;
         }
-      } catch (e) { if (this.current(context)) this.error = String(e); }
+      } catch (e) { if (this.current(context)) this.error = said(e); }
       finally {
         if (this.context === context) this.loading = false;
         cx.notify();
       }
     });
+  }
+
+  // The message box's text, as this folder has it.
+  show(text) {
+    if (text === this.message) return;
+    this.message = text;
+    this.input.set_value(text);
+  }
+
+  // Whether a file's lines show: what the person said, else the first ones do.
+  isOpen(path) {
+    return this.folds.get(path) ?? this.files.findIndex((f) => f.path === path) < OPEN;
+  }
+
+  async preview(path, context) {
+    try { await this.load(path, context); }
+    catch { if (this.current(context)) this.setLines(path, ["Cannot preview this diff (too large or unreadable)"]); }
   }
 
   async load(path, context) {
@@ -245,92 +324,156 @@ export default class Changes extends View {
       const all = r.stdout.replace(/\n$/, "").split("\n"), first = all.findIndex((l) => l.startsWith("@@"));
       lines = first < 0 ? [file.binary ? "Binary file changed" : "No text diff available"] : all.slice(first);
     }
-    if (this.current(context) && this.open === path) this.setLines(lines.slice(0, 1500).map(line => line.length > 4000 ? line.slice(0, 4000) + "… (line truncated)" : line));
+    if (this.current(context) && this.isOpen(path)) this.setLines(path, lines.slice(0, 1500).map(line => line.length > 4000 ? line.slice(0, 4000) + "… (line truncated)" : line));
   }
 
-  setLines(lines) {
-    this.rows = diffRows(lines);
-    this.longest = Math.max(0, ...this.rows.map(row => displayColumns(row.text)));
-    this.gutterChars = Math.max(4, String(Math.max(0, ...this.rows.map(row => row.number ?? 0))).length);
+  setLines(path, lines) {
+    this.diffs.set(path, diffRows(lines));
+    this.lay();
   }
 
-  pick(path, cx) {
-    this.open = this.open === path ? null : path; this.setLines([]); this.note = null;
-    this.closed = !this.open;
-    const context = this.context;
-    if (this.open) cx.spawn(async (cx) => {
-      try { await this.load(path, context); }
-      catch (e) { if (this.current(context) && this.open === path) this.note = `Cannot preview this diff (too large or unreadable): ${e}`; }
-      cx.notify();
-    });
+  // Every row of the list, a file's lines under its head.
+  lay() {
+    this.rows = this.files.flatMap((file) => [{ kind: "file", file }, ...(this.isOpen(file.path) ? this.diffs.get(file.path) ?? [] : [])]);
+    const lines = this.rows.filter((row) => row.kind !== "file");
+    this.longest = lines.reduce((most, row) => Math.max(most, displayColumns(row.text)), 0);
+    this.gutterChars = Math.max(2, String(lines.reduce((most, row) => Math.max(most, row.number ?? 0), 0)).length);
+  }
+
+  fold(path, cx) {
+    const open = !this.isOpen(path), context = this.context;
+    this.folds.set(path, open);
+    this.at = path;
+    this.lay();
+    if (open && !this.diffs.has(path)) cx.spawn(async (cx) => { await this.preview(path, context); cx.notify(); });
+    cx.notify();
+  }
+
+  // The arrows walk the files, Enter or Space folds one. Esc goes back to the pane
+  // the person was in, also from the message.
+  key(e, cx) {
+    if (e.key === "escape") run("pane.focus", {});
+    else if (this.typing || !this.files.length) return;
+    else if (e.key === "down" || e.key === "up") {
+      const from = this.files.findIndex((f) => f.path === this.at), last = this.files.length - 1;
+      this.at = this.files[from < 0 ? 0 : Math.max(0, Math.min(last, from + (e.key === "down" ? 1 : -1)))].path;
+      this.list?.scroll_to_item?.(this.rows.findIndex((row) => row.kind === "file" && row.file.path === this.at));
+    } else if ((e.key === "enter" || e.key === "space") && this.at) this.fold(this.at, cx);
+    else return;
+    cx.stop_propagation();
     cx.notify();
   }
 
   commit(cx) {
-    if (!this.message.trim() || !this.root || this.busy || this.loading || this.context?.key !== key()) return;
-    const root = this.root, on = this.on, context = this.context, message = this.message.trim();
-    this.busy = true; this.note = null;
+    if (!this.root || this.loading || this.context?.key !== key() || this.busySince() || awayOf(this.on)) return;
+    // A commit is named first.
+    if (!this.message.trim()) { this.input.focus(); return; }
+    const root = this.root, on = this.on, repo = this.repo, context = this.context, message = this.message.trim();
+    const subject = message.split("\n", 1)[0], folder = root.split("/").pop();
+    // The person may have left and come back.
+    const here = () => this.context?.key === context.key && key() === context.key;
+    this.commits.set(context.key, Date.now()); this.failed.delete(repo); this.committed = null;
     cx.spawn(async (cx) => {
       try {
         for (const args of [["add", "-A"], ["commit", "-m", message]]) {
-          const r = await exec("git", args, { cwd: root, on });
+          const r = await exec("git", args, { cwd: root, on, timeout: COMMIT });
           if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
         }
-        if (this.current(context)) { this.message = ""; this.input.set_value(""); }
-      } catch (e) { if (this.current(context)) this.note = `Commit failed: ${e}`; }
-      finally { this.busy = false; this.refresh(cx, true); cx.notify(); }
+        // What was written meanwhile is the next commit's.
+        if ((drafts()[repo] ?? "").trim() === message) keepDraft(repo, "");
+        if (this.repo === repo && this.message.trim() === message) this.show("");
+        if (here() && inSight("changes")) {
+          const done = this.committed = { repo, subject };
+          cx.timer.after(COMMITTED, (cx) => { if (this.committed === done) { this.committed = null; cx.notify(); } });
+        } else notify({ title: `Committed in ${folder}`, body: subject, level: "success" });
+      } catch (e) {
+        this.failed.set(repo, `Commit failed: ${said(e)}`);
+        // Another folder is on screen by now, or the panel is closed: said where it is seen, with its folder.
+        if (!here() || !inSight("changes")) notify({ title: `Commit failed in ${folder}`, body: said(e).split("\n", 1)[0], level: "error" });
+      } finally {
+        this.commits.delete(context.key);
+        if (here()) this.refresh(cx, true);
+        cx.notify();
+      }
     });
     cx.notify();
   }
 
-  gutter(size) { return Math.ceil(this.gutterChars * charWidth(size)) + 2; }
+  // A line: a bar of its color at the edge, its number, its sign, its text.
+  diffRow({ kind, number, text }, t, size, height) {
+    const { in: came, out: went, added, removed } = sides(t);
+    const [ground, bar] = { "+": [added, came], "-": [removed, went] }[kind] ?? ["#00000000", "#00000000"];
+    const quiet = kind === "@" || kind === "";
+    return h_flex().w_full().h(height).flex_none().overflow_hidden().items_center().bg(ground)
+      .child(div().w(3).h_full().flex_none().bg(bar))
+      .child(div().w(Math.max(28, Math.ceil(this.gutterChars * charWidth(size)) + 6)).mr(8).flex_none().text_right().text_color(t.dim).child(number === undefined ? "" : String(number)))
+      .child(div().w(14).flex_none().text_color(bar).child(kind === "+" || kind === "-" ? kind : ""))
+      // Long lines move under the numbers with a sideways scroll.
+      .child(div().flex_1().min_w(0).overflow_hidden().child(div().relative().left(-this.shift).whitespace_nowrap().text_color(quiet ? t.dim : t.foreground).child(text)));
+  }
 
-  diffRow({ kind, number, text }, t, size) {
-    const height = rowHeight(size);
-    if (kind === "@") return div().w_full().px(12).h(height).flex_none().truncate().bg(t.raised).text_color(t.dim).child(text);
-    return h_flex().w_full().h(height).flex_none().gap(10).when(kind === "+", (e) => e.bg(t.ansi2 + "18")).when(kind === "-", (e) => e.bg(t.ansi1 + "18"))
-      .child(div().w(this.gutter(size)).flex_none().text_right().text_color(t.dim).child(number === undefined ? "" : String(number)))
-      .child(div().flex_1().min_w(0).truncate().child(text));
+  fileRow({ file }, t, size) {
+    const on = file.path === this.at && this.handle.is_focused?.();
+    return h_flex().relative().w_full().h(HEAD).flex_none().px(14).gap(8).items_center()
+      .child(svg("mods/workspace-chrome/file-text.svg").size(20).flex_none().text_color(t.muted))
+      .child(div().flex_1().min_w(0).truncate().text_size(size).text_color(t.foreground).child(file.path))
+      .child(h_flex().flex_none().gap(8).text_size(13).font_medium()
+        .when(file.add > 0, (e) => e.child(div().text_color(sides(t).in).child(`+${file.add}`)))
+        .when(file.del > 0, (e) => e.child(div().text_color(sides(t).out).child(`-${file.del}`))))
+      .child(svg(`mods/workspace-chrome/chevron-${this.isOpen(file.path) ? "down" : "right"}.svg`).size(16).flex_none().text_color(t.dim))
+      .when(Boolean(on), (e) => e.child(div().absolute().left(3).right(3).top(3).bottom(3).rounded(12).border_2().border_color(t.ring)));
   }
 
   render(cx) {
     if (key() !== this.context?.key) this.refresh(cx);
     else this.refreshIfDue(cx);
-    const t = theme(), size = settings().font_size, add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
-    const enabled = Boolean(this.message.trim() && this.root && !this.busy && !this.loading);
+    const t = theme(), { font_size, font_family } = settings(), size = font_size * TEXT, line = Math.round(size * LINE);
     const bare = props()?.bare === true;
-    return v_flex().id("changes").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(13)
-      .when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border))
-      .track_focus(this.handle)
-      .on_key_down((e, cx) => {
-        if (e.key === "escape" && this.typing) { this.typing = false; this.handle.focus(); cx.stop_propagation(); cx.notify(); }
-      })
-      .child(h_flex().h(bare ? 32 : 42).flex_none().px(14).gap(8).items_center()
-        .when(bare, el => el.text_size(12.5))
-        .when(!bare, el => el.border_b(1).border_color(t.border))
-        .child((bare ? div().font_medium() : div().font_semibold()).child("Changes"))
-        .child(div().px(5).py(1).rounded(4).border_1().border_color(t.border).text_size(10).text_color(t.muted).child(`${this.files.length} files`))
-        .child(div().flex_1()).child(div().text_size(11).text_color(t.ansi2).child(`+${add}`)).child(div().text_size(11).text_color(t.ansi1).child(`−${del}`)))
-      // overflow_y_scrollbar() wraps the list, so its flex sizing never reached the panel's layout.
-      .child(div().flex_1().min_h(44).max_h(this.files.length * 28 + 12).relative().border_b(1).border_color(t.border)
-        .child(v_flex().id("changes-list").absolute().inset_0().overflow_y_scroll().p(6).children(this.files.map((f) => {
-        const parts = f.path.split("/"), name = parts.pop();
-        return h_flex().id(`change-${f.path}`).h(28).flex_none().px(8).gap(8).items_center().rounded(7).cursor_pointer().when(this.open === f.path, (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.pick(f.path, cx))
-          .child(div().w(14).text_size(11).text_color(f.status === "A" ? t.ansi2 : f.status === "D" ? t.ansi1 : f.status === "U" ? t.ansi1 : t.blocked).child(f.status))
-          .child(h_flex().flex_1().min_w(0).child(div().text_color(t.dim).truncate().child(parts.length ? parts.join("/") + "/" : "")).child(div().max_w(260).min_w(0).truncate().child(name)))
-          .when(f.add > 0, (e) => e.child(div().text_size(11).text_color(t.ansi2).child(`+${f.add}`))).when(f.del > 0, (e) => e.child(div().text_size(11).text_color(t.ansi1).child(`−${f.del}`)));
-      })).when(!this.files.length, (e) => e.child(div().p(8).text_color(t.dim).child(this.error || (this.loading ? "Loading changes…" : this.root ? "No uncommitted changes" : "No folder")))))
-        .child(Scrollbar.vertical("changes-list").absolute().inset_0()))
-      .when(this.limited, el => el.child(div().px(12).py(4).text_size(11).text_color(t.dim).child("Showing the first 1,000 changed files")))
-      .child(div().flex_1().min_h(0).relative().font_family(settings().font_family ?? "JetBrains Mono").text_size(size)
-        .child(div().id("changes-diff-x").size_full().overflow_x_scrollbar()
-          .child(div().w_full().min_w(Math.max(300, this.longest * charWidth(size) + this.gutter(size) + 20)).h_full().child(v_virtual_list("changes-diff", this.rows.length, rowHeight(size), (i) => String(i),
-            (range) => this.rows.slice(range.start, range.end).map((row) => this.diffRow(row, t, size))).size_full())))
-        .child(Scrollbar.vertical("changes-diff").viewport_from_layout().absolute().inset_0())
-        .when(!this.open && this.files.length > 0, (e) => e.child(div().absolute().top(6).px(12).text_size(11).text_color(t.dim).child("Select a file to view its changes"))))
-      .when(Boolean(this.note), (e) => e.child(div().px(10).pb(8).text_size(11).text_color(t.ansi1).child(this.note)))
-      .child(h_flex().flex_none().p(10).gap(8).border_t(1).border_color(t.border)
-        .child(div().id("commit-message").flex_1().min_w(0).h(32).px(10).flex().items_center().rounded(8).border_1().border_color(this.typing ? t.accent : t.border).cursor_text().on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(Input.new(this.input).h_full().text_size(12).text_color(t.foreground)))
-        .child(div().id("commit").h(32).px(14).flex().items_center().rounded(8).bg(enabled ? t.solid : t.raised).text_color(enabled ? t.solid_foreground : t.dim).text_size(12).when(enabled, (e) => e.cursor_pointer()).on_click((_e, cx) => this.commit(cx)).child(this.busy ? "Committing…" : "Commit")));
+    const why = this.error || (this.loading ? null : this.root ? "" : "No folder");
+    const away = awayOf(location().on), busy = this.busySince(), ran = busy ? Date.now() - busy : 0;
+    const done = this.committed?.repo === this.repo ? this.committed : null, note = this.failed.get(this.repo);
+    const none = away ? { icon: STATES[away].icon, title: `${location().on} ${LOST[away]}`, text: "Changes show once it is back." }
+      : done ? { icon: STATES.done.icon, tint: t.done, title: "Committed", text: done.subject }
+      : why && !["Not a git repository", "No folder"].includes(why) ? { icon: "folder", title: "Not read", text: why }
+        : why ? { icon: "folder", title: why, text: "Changes show for a folder that git keeps." }
+          : { icon: "mods/changes/changes.svg", title: "No changes", text: "Files edited since the last commit show here." };
+    return v_flex().id("changes").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(13)
+      .when(!bare, el => el.rounded(10).border_1().border_color(t.border))
+      .when(bare, el => el.on_size_change(tellWidth))
+      .track_focus(this.handle).tab_index(0)
+      // A click folds a file and leaves the keyboard with the terminal; the message takes it itself.
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_mouse_down("right", (_e, cx) => cx.stop_propagation())
+      .on_key_down((e, cx) => this.key(e, cx))
+      .when(!bare || !inBar(), el => el.child(panelHead(t, "changes")))
+      .child(div().id("changes-area").flex_1().min_h(0).relative()
+        .on_scroll_wheel((e, cx) => {
+          // What is past the edge at most: a wide list needs no more.
+          const most = Math.max(0, (this.longest + 2) * charWidth(size) - ((this.width ?? 300) - 56));
+          const next = Math.max(0, Math.min(most, this.shift - e.delta.x));
+          if (next !== this.shift) { this.shift = next; cx.notify(); }
+        })
+        .on_size_change(({ width }) => { this.width = width; })
+        .when(this.files.length > 0, el => el.font_family(font_family ?? "JetBrains Mono").text_size(size)
+          .child(v_virtual_list("changes-list", this.rows.length, this.rows.map((row) => (row.kind === "file" ? HEAD : line)),
+            (i) => (this.rows[i]?.kind === "file" ? `file:${this.rows[i].file.path}` : `line:${i}`),
+            (range) => this.rows.slice(range.start, range.end).map((row) => (row.kind === "file" ? this.fileRow(row, t, size) : this.diffRow(row, t, size, line))))
+            .size_full().when(Boolean(this.list), (list) => list.track_scroll(this.list))
+            .on_item_click((name, cx) => { if (name.startsWith("file:")) this.fold(name.slice(5), cx); }))
+          .child(Scrollbar.vertical("changes-list").mode("hover").absolute().inset_0()))
+        .when(!this.files.length, el => el.child(why === null && !away ? div().p(24).text_center().text_size(14).text_color(t.muted).child("Loading changes…")
+          : nothing(t, "changes-none", none))))
+      .when(this.limited, el => el.child(div().flex_none().px(14).py(4).text_size(12.5).text_color(t.dim).child("Showing the first 1,000 changed files")))
+      // Always there, so its height is told when it empties too: Herdr's notices keep off it.
+      .child(v_flex().id("changes-foot").flex_none().on_size_change(tellFoot)
+        .when(Boolean(note), (e) => e.child(div().flex_none().px(14).pb(this.files.length ? 0 : 14).pt(8).text_size(12.5).text_color(t.error ?? t.blocked)
+          // A hook can say a lot: the files keep their room.
+          .id("changes-note").max_h(120).overflow_y_scroll().child(note)))
+        .when(this.files.length > 0, el => el.pt(10).px(14).pb(14).gap(12)
+        .when(Boolean(away || this.error), (e) => e.child(h_flex().id("changes-kept").flex_none().gap(8).items_center().text_size(12.5).text_color(t.muted)
+          .when(Boolean(away), (line) => line.child(stateMark(t, away))).child(div().min_w(0).truncate().child("last list kept"))))
+        // What is left was edited meanwhile: that the commit is made is said beside it.
+        .when(Boolean(done), (e) => e.child(h_flex().id("changes-committed").flex_none().child(stateMark(t, "done", { word: "Committed" }))))
+        .child(div().id("commit-message").on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(field(t, this.input)))
+        .child(pill(t, "commit", "git-branch", busy ? `Committing${ran > QUICK ? ` ${elapsed(ran)}` : ""}` : "Commit", (_e, cx) => this.commit(cx), { off: Boolean(busy || away) }).w_full())));
   }
 }

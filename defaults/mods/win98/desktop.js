@@ -7,8 +7,7 @@
 import { div } from "gpui-kit";
 import { v_flex } from "gpui-base";
 import { spaces, run } from "herdr";
-import { C, unit, root, icon, openMenu, openDialog, perform, sfx } from "./kit.js";
-import { closeSpaceAsk } from "./taskbar.js";
+import { C, unit, root, icon, openMenu, openDialog, perform, sfx, badgeFor, stateOfTabs, wordOf } from "./kit.js";
 
 export default class Desktop {
   init() {
@@ -53,7 +52,7 @@ export default class Desktop {
                 .left(u(-2))
                 .bottom(u(-2))
                 .child(icon(u, badge, 16))
-                .when(badge === "warn-badge", (b) => b.loop("opacity", { from: 0, to: 1, period: 900 })),
+                .when(badge === "warn-badge" || badge === "error-badge", (b) => b.loop("opacity", { from: 0, to: 1, period: 900 })),
             ),
           ),
       )
@@ -73,21 +72,21 @@ export default class Desktop {
   render(_cx) {
     const u = unit();
     const all = spaces();
-    const badgeOf = (s) => (s.status === "blocked" ? "warn-badge" : s.status === "working" ? "hourglass" : s.status === "done" ? "check-badge" : null);
+    const stateOf = (s) => stateOfTabs(s.tabs.map((tab) => tab.id));
     const items = [
       this.item(u, "computer", "computer", "My Computer", { open: () => openDialog("mycomputer", {}) }),
       this.item(u, "bin", "bin", "Recycle Bin", { open: () => openDialog("bin", {}) }),
       ...all.map((s) =>
         this.item(u, s.id, s.machine ? "netfolder" : s.active ? "folder-open" : "folder", s.name, {
           selected: s.active,
-          badge: badgeOf(s),
+          badge: badgeFor(stateOf(s)),
           open: () => run("space.select", { id: s.id }),
           menu: () => [
             { label: "&Open", bold: true, act: { run: ["space.select", { id: s.id }] } },
             { label: "New &Tab...", act: { dialog: { kind: "prompt", title: "New Tab", text: `Type a name for the new tab in '${s.name}':`, icon: "dos", command: { name: "tab.new", args: { space: s.id } } } } },
             { sep: true },
             { label: "Re&name", act: { dialog: { kind: "prompt", title: "Rename", text: "Type a new name for this space:", icon: "folder", value: s.name, command: { name: "space.rename", args: { id: s.id } } } } },
-            { label: "&Delete", act: { dialog: { kind: "confirm", ...closeSpaceAsk(s) } } },
+            { label: "&Delete", act: { run: ["space.close", { id: s.id }] } },
             { sep: true },
             {
               label: "P&roperties",
@@ -96,7 +95,7 @@ export default class Desktop {
                   kind: "message",
                   title: `${s.name} Properties`,
                   icon: "folder",
-                  text: `Type:  Space\nLocation:  ${s.machine ?? "This computer"}\nFolder:  ${s.folder || "~"}\nBranch:  ${s.branch ?? "(none)"}\nContains:  ${s.tabs.length} tab(s)\nStatus:  ${s.status ?? "idle"}`,
+                  text: `Type:  Space\nLocation:  ${s.machine ?? "This computer"}\nFolder:  ${s.folder || "~"}\nBranch:  ${s.branch ?? "(none)"}\nContains:  ${s.tabs.length} tab(s)\nStatus:  ${wordOf(stateOf(s)) || "Idle"}`,
                 },
               },
             },

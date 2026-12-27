@@ -235,11 +235,12 @@ impl<'a> ChildSpecs<'a> {
     fn parts(&self, id: SpecId, window: &mut Window, cx: &mut App) -> Option<NodeParts> {
         let node = self.arena.node(id)?;
         let component = node.component()?;
-        let (mut refinement, behavior, states, motions, slots) = resolve_ops(self.arena, node);
+        let (mut refinement, mut behavior, states, motions, slots) = resolve_ops(self.arena, node);
         apply_motion(
             motion_element_id(id, behavior.key.clone(), component),
             &motions,
             &mut refinement,
+            &mut behavior,
             window,
             cx,
         );
@@ -311,6 +312,14 @@ struct Behavior {
     loops: SmallVec<[Loop; 1]>,
     /// HERDR: `spin(ms)`: an svg turning once every `ms`.
     spin: Option<f64>,
+    /// HERDR: `scale(factor)` and `rotate(degrees)`: how an svg is drawn in its box.
+    scale: Option<f32>,
+    rotate: Option<f32>,
+    /// HERDR: `focus_ring(color, offset)`: the outline while the keyboard is on it.
+    focus_ring: Option<(gpui::Hsla, f32)>,
+    /// HERDR: the pointer over this element, when a hover or pressed look moves
+    /// to its value (see [`track_pointer`]).
+    pointer: Option<gpui::Entity<Pointer>>,
     disabled: bool,
     selectable: Option<bool>,
     text_scrollable: Option<bool>,
@@ -591,6 +600,7 @@ impl Behavior {
             || self.on_scroll_wheel.is_some()
             || self.on_pinch.is_some()
             || self.on_hover.is_some()
+            || self.pointer.is_some()
     }
 
     /// Whether focus or accessibility gave this element a reason to be
@@ -621,7 +631,16 @@ impl Behavior {
             || self.on_pinch.is_some()
             || !self.on_action.is_empty()
             || self.key_context.is_some()
+            || self.focus_ring.is_some()
+            || self.pointer.is_some()
     }
+}
+
+/// Where the pointer is on an element whose hover or pressed look is a transition.
+#[derive(Clone, Copy, Default)]
+struct Pointer {
+    hovered: bool,
+    pressed: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -631,6 +650,10 @@ enum MotionProperty {
     Height,
     Left,
     Top,
+    Background,
+    /// An svg's drawing, not its box.
+    Scale,
+    Rotate,
 }
 
 impl MotionProperty {
@@ -641,6 +664,9 @@ impl MotionProperty {
             "height" => Some(Self::Height),
             "left" => Some(Self::Left),
             "top" => Some(Self::Top),
+            "background" => Some(Self::Background),
+            "scale" => Some(Self::Scale),
+            "rotate" => Some(Self::Rotate),
             _ => None,
         }
     }
@@ -652,6 +678,9 @@ impl MotionProperty {
             Self::Height => "height",
             Self::Left => "left",
             Self::Top => "top",
+            Self::Background => "background",
+            Self::Scale => "scale",
+            Self::Rotate => "rotate",
         }
     }
 }
@@ -735,6 +764,27 @@ pub(crate) fn checking() -> bool {
     CHECKING.with(|c| c.get())
 }
 
+/// HERDR: `materialize` for a view inside a frame with round corners. GPUI
+/// clips to rectangles, so a root that paints its own background is given the
+/// frame's corner, unless it chose one.
+pub(crate) fn materialize_framed(
+    runtime: &Rc<ShellRuntime>,
+    snapshot: &RenderSnapshot,
+    corner: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    ROOT_CORNER.with(|c| c.set(Some(corner)));
+    let element = materialize(runtime, snapshot, window, cx);
+    ROOT_CORNER.with(|c| c.set(None));
+    element
+}
+
+thread_local! {
+    /// Taken by the first node materialized: the root.
+    static ROOT_CORNER: std::cell::Cell<Option<Pixels>> = const { std::cell::Cell::new(None) };
+}
+
 /// Materializes one described subtree from an arena that is not a snapshot's.
 ///
 /// The public entry above takes a [`RenderSnapshot`] because that is what a
@@ -783,6 +833,7 @@ fn materialize_node(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    let root_corner = ROOT_CORNER.with(|c| c.take());
     let Some(node) = arena.node(id) else {
         return div().into_any_element();
     };
@@ -790,11 +841,18 @@ fn materialize_node(
         return div().into_any_element();
     };
 
-    let (mut refinement, mut behavior, states, motions, slot_specs) = resolve_ops(arena, node);
+    let (mut refinement, mut behavior, mut states, motions, slot_specs) = resolve_ops(arena, node);
     let motion_identity = motion_element_id(id, behavior.key.clone(), &component);
-    apply_motion(motion_identity, &motions, &mut refinement, window, cx);
+    if let Some(corner) = root_corner
+        && refinement.background.is_some()
+        && refinement.corner_radii.top_left.is_none()
+    {
+        refinement = refinement.rounded(corner);
+    }
+    track_pointer(&component, &motion_identity, &motions, &mut refinement, &mut behavior, &mut states, window, cx);
+    apply_motion(motion_identity, &motions, &mut refinement, &mut behavior, window, cx);
     let scene_animation = match component {
-        Component::Svg(_) => svg_animation(&mut behavior, &mut refinement),
+        Component::Svg(_) => svg_animation(&mut behavior, &mut refinement, window),
         // Only the background quad fades. Anything else painted by the div
         // must continue to inherit the sampled element opacity.
         Component::Div
@@ -1102,7 +1160,7 @@ fn materialize_component(
         Component::Module(spec) => materialize_module_component(spec, parts, window, cx),
         Component::TextView(spec) => materialize_text_view(runtime, spec, parts, cx),
         Component::Text(value) => materialize_text_run(value, parts),
-        Component::Button(id) => materialize_button(runtime, id, parts, window),
+        Component::Button(id) => materialize_button(runtime, id, parts, window, cx),
         Component::Link(id) => materialize_link(runtime, id, parts),
         Component::Checkbox(id) => materialize_checkbox(runtime, id, parts),
         Component::Switch(id) => materialize_switch(runtime, id, parts),
@@ -1332,12 +1390,13 @@ fn materialize_button(
     id: String,
     parts: Box<MaterializeParts>,
     window: &mut Window,
+    cx: &mut App,
 ) -> AnyElement {
     let MaterializeParts {
         refinement,
         behavior,
         states,
-        children,
+        mut children,
         ..
     } = *parts;
     warn_ignored_key(&behavior, "Button");
@@ -1346,7 +1405,7 @@ fn materialize_button(
         "Button",
         &["track_focus", "tab_index", "tab_stop", "role"],
     );
-    let mut button = Button::new(SharedString::from(id))
+    let mut button = Button::new(SharedString::from(id.clone()))
         .disabled(behavior.disabled)
         .selected(behavior.selected);
 
@@ -1357,7 +1416,13 @@ fn materialize_button(
     // Base's own builders, not GPUI's: `Button::render` builds the
     // focus handle it tracks from these three fields, so the trait
     // methods of the same name would be overwritten a moment later.
-    if let Some(focus) = tracked_focus(runtime, &behavior, "Button") {
+    let mut focus = tracked_focus(runtime, &behavior, "Button");
+    if behavior.focus_ring.is_some() && !checking() {
+        let handle = ring_focus(focus, gpui::ElementId::Name(id.into()), window, cx);
+        children.extend(ring_child(&behavior, &refinement, &handle, window));
+        focus = Some(handle);
+    }
+    if let Some(focus) = focus {
         button = button.track_focus(&focus);
     }
     if let Some(index) = behavior.tab_index {
@@ -1792,6 +1857,8 @@ fn materialize_media_component(
             image.style().text.color = Some(inherited);
             if let Some(animation) = scene_animation {
                 image = image.with_timed_transformation(animation);
+            } else if let Some(transformation) = drawn(&behavior) {
+                image = image.with_transformation(transformation);
             }
             image.into_any_element()
         }
@@ -2183,6 +2250,88 @@ fn with_gpui_focus<E: InteractiveElement>(
     element
 }
 
+fn set_pointer(pointer: &gpui::Entity<Pointer>, change: impl FnOnce(&mut Pointer), cx: &mut App) {
+    pointer.update(cx, |pointer, cx| {
+        let before = (pointer.hovered, pointer.pressed);
+        change(pointer);
+        if before != (pointer.hovered, pointer.pressed) {
+            cx.notify();
+        }
+    });
+}
+
+/// The width of a focus outline, px at zoom 1.
+const RING: f32 = 2.0;
+
+/// HERDR: a 2 px outline `offset` px outside an element's edge (inside when
+/// negative), drawn while `focus` has the keyboard and was reached with it: a
+/// click shows none. It takes no room; what clips the element clips it. The
+/// element holds it as a child and must be a positioned box. `border` is the
+/// element's own, since a child is placed inside it.
+pub fn focus_ring(
+    focus: gpui::FocusHandle,
+    color: gpui::Hsla,
+    offset: Pixels,
+    corner: Pixels,
+    border: Pixels,
+) -> impl IntoElement {
+    let width = gpui::px(RING * crate::value::pixel_scale());
+    let reached = focus.clone();
+    gpui::canvas(
+        move |bounds, window, _| {
+            // With what the outline takes outside the edge.
+            let around = (offset + width).max(gpui::px(0.0));
+            crate::reveal::laid_out(&reached, bounds.dilate(border + around), window);
+        },
+        move |bounds, _, window, _| {
+            if !focus.is_focused(window) || !window.last_input_was_keyboard() {
+                return;
+            }
+            let edge = bounds.dilate(border);
+            let corner = corner.min(edge.size.width.min(edge.size.height) / 2.0);
+            let corner = if corner > gpui::px(0.0) { (corner + offset + width).max(gpui::px(0.0)) } else { corner };
+            window.paint_quad(gpui::quad(
+                edge.dilate(offset + width),
+                corner,
+                gpui::transparent_black(),
+                width,
+                color,
+                gpui::BorderStyle::Solid,
+            ));
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// The outline an element asked for with `focus_ring`, as its last child.
+fn ring_child(
+    behavior: &Behavior,
+    refinement: &StyleRefinement,
+    focus: &gpui::FocusHandle,
+    window: &Window,
+) -> Option<AnyElement> {
+    let (color, offset) = behavior.focus_ring?;
+    let rem = window.rem_size();
+    let corner = refinement.corner_radii.top_left.map_or(gpui::px(0.0), |corner| corner.to_pixels(rem));
+    let border = refinement.border_widths.top.map_or(gpui::px(0.0), |width| width.to_pixels(rem));
+    let offset = crate::value::scaled_px(offset);
+    Some(focus_ring(focus.clone(), color, offset, corner, border).into_any_element())
+}
+
+/// The handle whose focus the outline shows: the script's, or one kept under
+/// the element's own name.
+fn ring_focus(
+    tracked: Option<gpui::FocusHandle>,
+    identity: gpui::ElementId,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::FocusHandle {
+    tracked.unwrap_or_else(|| {
+        window.use_keyed_state((identity, "focus-ring"), cx, |_, cx| cx.focus_handle()).read(cx).clone()
+    })
+}
+
 /// GPUI's own input listeners, for the components that can carry them.
 ///
 /// One function for the whole family rather than one per kind. The alternative
@@ -2251,17 +2400,33 @@ where
         element = element.on_prepaint(move |value, _, _| writer.set(Some(value)));
 
         // HERDR: controls need the same hover callbacks as plain layout elements.
-        if let Some(callback) = behavior.on_hover {
+        if behavior.on_hover.is_some() || behavior.pointer.is_some() {
+            let callback = behavior.on_hover;
+            let pointer = behavior.pointer.clone();
             let runtime = Rc::downgrade(runtime);
-            let bounds = Rc::clone(&bounds);
-            element = element.on_hover(move |hovered, window, cx| {
-                if !should_dispatch_hover(*hovered, bounds.get(), window.mouse_position()) {
-                    return;
+            // Every exit is told: also one with the pointer still in the box, where something
+            // came to lie over it or a key took over. GPUI says nothing more of the pointer
+            // leaving after that, so an exit held back here would never come. A press that
+            // moves within the element is no exit.
+            element = element.hover_listener_mode(gpui::HoverListenerMode::KeptWhilePressed).on_hover(move |hovered, window, cx| {
+                if let Some(pointer) = &pointer {
+                    set_pointer(pointer, |pointer| pointer.hovered = *hovered, cx);
                 }
-                if let Some(runtime) = runtime.upgrade() {
+                if let (Some(callback), Some(runtime)) = (callback, runtime.upgrade()) {
                     runtime.dispatch_change(callback, *hovered, window, cx);
                 }
             });
+        }
+        if let Some(pointer) = &behavior.pointer {
+            let press = |pressed: bool| {
+                let pointer = pointer.clone();
+                move |cx: &mut App| set_pointer(&pointer, |pointer| pointer.pressed = pressed, cx)
+            };
+            let (down, up, away) = (press(true), press(false), press(false));
+            element = element
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| down(cx))
+                .on_mouse_up(MouseButton::Left, move |_, _, cx| up(cx))
+                .on_mouse_up_out(MouseButton::Left, move |_, _, cx| away(cx));
         }
         for (button, callback) in behavior.on_mouse_down.iter().copied() {
             let runtime = Rc::downgrade(runtime);
@@ -2645,8 +2810,14 @@ fn flex_element(
     // the whole of what it can carry — and they are exactly what a script
     // needs to build the thing base has no component for: a listbox option, a
     // toolbar, a composite whose keyboard focus stays on its container.
-    let focus = tracked_focus(runtime, &behavior, "div");
+    let mut focus = tracked_focus(runtime, &behavior, "div");
     let identity = element_id(id, behavior.key.clone());
+    let mut children = children;
+    if behavior.focus_ring.is_some() && !checking() {
+        let handle = ring_focus(focus, identity.clone(), window, cx);
+        children.extend(ring_child(&behavior, &refinement, &handle, window));
+        focus = Some(handle);
+    }
     let stateful = element.id(identity.clone());
     let stateful = with_gpui_focus(stateful, &behavior, focus.as_ref());
     let stateful = with_input_handlers(stateful, &behavior, runtime);
@@ -2712,22 +2883,21 @@ fn flex_element(
     // tree looks in when the script gives it the same name. The
     // `overflow_*_scrollbar` path above is deliberately left out of this: its
     // `Scrollable` owns a position of its own, on the inner area it builds.
+    if !scroll_x && !scroll_y {
+        return observe_size(finish(stateful, refinement, children), identity, behavior.on_size_change, runtime, window, cx);
+    }
+    let (stateful, handle) = components::scrollbar::track_scroll_position(stateful, &identity, scroll_handle, window, cx);
     let stateful = match (scroll_x, scroll_y) {
-        (true, true) => {
-            components::scrollbar::track_scroll_position(stateful, &identity, scroll_handle.clone(), window, cx)
-                .overflow_scroll()
-        }
-        (true, false) => {
-            components::scrollbar::track_scroll_position(stateful, &identity, scroll_handle.clone(), window, cx)
-                .overflow_x_scroll()
-        }
-        (false, true) => {
-            components::scrollbar::track_scroll_position(stateful, &identity, scroll_handle.clone(), window, cx)
-                .overflow_y_scroll()
-        }
-        (false, false) => stateful,
+        (true, true) => stateful.overflow_scroll(),
+        (true, false) => stateful.overflow_x_scroll(),
+        _ => stateful.overflow_y_scroll(),
     };
-    observe_size(finish(stateful, refinement, children), identity, behavior.on_size_change, runtime, window, cx)
+    let area = finish(stateful, refinement, children);
+    let area = match handle {
+        Some(handle) => crate::reveal::area(area, handle, scroll_x, scroll_y).into_any_element(),
+        None => area,
+    };
+    observe_size(area, identity, behavior.on_size_change, runtime, window, cx)
 }
 
 fn observe_size(
@@ -2791,20 +2961,6 @@ impl gpui::Element for SizeObserver {
     ) {
         self.element.paint(window, cx);
     }
-}
-
-/// Whether a hover transition from this snapshot still describes the pointer.
-///
-/// GPUI can deliver an outgoing snapshot's `false` after a callback rebuilt
-/// the element under a stationary pointer. The outgoing bounds still describe
-/// that pointer, so only that exit is stale; entries and exits outside the box
-/// remain real transitions.
-fn should_dispatch_hover(
-    hovered: bool,
-    bounds: Option<Bounds<Pixels>>,
-    mouse_position: gpui::Point<Pixels>,
-) -> bool {
-    hovered || !bounds.is_some_and(|bounds| bounds.contains(&mouse_position))
 }
 
 /// Materializes the children of a described node.
@@ -2872,11 +3028,12 @@ pub(in crate::materialize) fn resolve_slot(
             SlotSpecs::new(),
         );
     };
-    let (mut refinement, behavior, states, motions, inner) = resolve_ops(arena, node);
+    let (mut refinement, mut behavior, states, motions, inner) = resolve_ops(arena, node);
     apply_motion(
         element_id(slot, behavior.key.clone()),
         &motions,
         &mut refinement,
+        &mut behavior,
         window,
         cx,
     );
@@ -3276,18 +3433,85 @@ thread_local! {
         RefCell::new(std::collections::HashMap::new());
 }
 
+/// How often a turning svg is drawn in this window. 30 a second is 48 steps in a
+/// 1.6 s turn, which reads as turning; 10 is 16 jumps, at a third of the frames.
+/// A window that gains or loses the focus draws everything anew, and so changes over.
+pub fn spin_fps(window: &Window) -> f32 {
+    if window.is_window_active() { 30.0 } else { 10.0 }
+}
+
+/// The svg's own `scale` and `rotate`, about its middle.
+fn drawn(behavior: &Behavior) -> Option<gpui::Transformation> {
+    if behavior.scale.is_none() && behavior.rotate.is_none() {
+        return None;
+    }
+    let scale = behavior.scale.unwrap_or(1.0);
+    let turned = gpui::radians(behavior.rotate.unwrap_or(0.0).to_radians());
+    Some(gpui::Transformation::scale(gpui::size(scale, scale)).with_rotation(turned))
+}
+
+/// A hover or pressed look whose property has a `transition` moves there: GPUI
+/// paints state styles at once, so the value is taken out of the state style
+/// and becomes the element's own while the pointer is there.
+#[allow(clippy::too_many_arguments)]
+fn track_pointer(
+    component: &Component,
+    identity: &gpui::ElementId,
+    motions: &[Motion],
+    refinement: &mut StyleRefinement,
+    behavior: &mut Behavior,
+    states: &mut StateStyles,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let moves = |property| motions.iter().any(|motion| motion.property == property);
+    let (opacity, background) = (moves(MotionProperty::Opacity), moves(MotionProperty::Background));
+    let taken = |style: &Option<StyleRefinement>| {
+        style.as_ref().is_some_and(|style| {
+            (opacity && style.opacity.is_some()) || (background && style.background.is_some())
+        })
+    };
+    if checking()
+        || behavior.disabled
+        || !(taken(&states.hover) || taken(&states.active))
+        || !matches!(component, Component::Div | Component::HFlex | Component::VFlex | Component::Button(_))
+    {
+        return;
+    }
+    let pointer = window.use_keyed_state((identity.clone(), "pointer"), cx, |_, _| Pointer::default());
+    let now = *pointer.read(cx);
+    for (on, style) in [(now.hovered, &mut states.hover), (now.pressed, &mut states.active)] {
+        let Some(style) = style else { continue };
+        if opacity && let Some(value) = style.opacity.take() && on {
+            refinement.opacity = Some(value);
+        }
+        if background && let Some(value) = style.background.take() && on {
+            refinement.background = Some(value);
+        }
+    }
+    // What it comes back to.
+    if opacity {
+        refinement.opacity.get_or_insert(1.0);
+    }
+    if background {
+        refinement.background.get_or_insert_with(|| gpui::transparent_black().into());
+    }
+    behavior.pointer = Some(pointer);
+}
+
 fn svg_animation(
     behavior: &mut Behavior,
     refinement: &mut StyleRefinement,
+    window: &Window,
 ) -> Option<gpui::TimedTransformation> {
-    use gpui::{TimedTransformation, Transformation};
+    use gpui::TimedTransformation;
 
     if checking() {
         return None;
     }
     if let Some(period) = behavior.spin.and_then(checked_milliseconds) {
-        let rotation = TimedTransformation::rotation(period, Transformation::default());
-        return Some(rotation.with_max_fps(10.0));
+        let rotation = TimedTransformation::rotation(period, drawn(behavior).unwrap_or_default());
+        return Some(rotation.with_max_fps(spin_fps(window)));
     }
 
     // The scene can fade the sprite. Decorations on the SVG still need the
@@ -3320,6 +3544,8 @@ fn take_opacity_loop(
         "linear" => Easing::Linear,
         "ease-in" => Easing::EaseInCubic,
         "ease-out" => Easing::EaseOutCubic,
+        // Not one of the scene's own curves: sampled at each redraw instead.
+        "ease-out-strong" => return None,
         _ => Easing::EaseInOutCubic,
     };
     let animation = TimedTransformation::new(checked_milliseconds(fade.period)?)
@@ -3388,6 +3614,7 @@ fn apply_loops<'a>(behavior: &'a Behavior, refinement: &mut StyleRefinement, win
             "linear" => x,
             "ease-in" => ease_in_cubic(x),
             "ease-out" => ease_out_cubic(x),
+            "ease-out-strong" => ease_out_strong()(x),
             _ => ease_in_out_cubic(x),
         };
         let value = l.from + (l.to - l.from) * eased;
@@ -3397,6 +3624,8 @@ fn apply_loops<'a>(behavior: &'a Behavior, refinement: &mut StyleRefinement, win
             MotionProperty::Height => refinement.size.height = Some(gpui::px(value).into()),
             MotionProperty::Left => refinement.inset.left = Some(gpui::px(value).into()),
             MotionProperty::Top => refinement.inset.top = Some(gpui::px(value).into()),
+            // `loop` refuses these when it is called.
+            MotionProperty::Background | MotionProperty::Scale | MotionProperty::Rotate => {}
         }
         next = next.min(1000.0 / 30.0);
     }
@@ -3419,6 +3648,7 @@ fn apply_motion(
     identity: gpui::ElementId,
     motions: &[Motion],
     refinement: &mut StyleRefinement,
+    behavior: &mut Behavior,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -3469,6 +3699,19 @@ fn apply_motion(
                 window,
                 cx,
             ),
+            MotionProperty::Background => {
+                let solid = refinement.background.as_ref().and_then(gpui::Fill::color).and_then(|fill| fill.as_solid());
+                if let (Some(target), MotionPolicy::Transition { duration, delay, easing }) = (solid, &motion.policy) {
+                    let policy = transition_policy(*duration, *delay, easing);
+                    refinement.background = Some(transition((identity.clone(), channel), target, policy, window, cx).into());
+                }
+            }
+            MotionProperty::Scale | MotionProperty::Rotate => {
+                let value = if motion.property == MotionProperty::Scale { &mut behavior.scale } else { &mut behavior.rotate };
+                if let Some(target) = *value {
+                    *value = Some(sample_f32(identity.clone(), channel, target, &motion.policy, window, cx));
+                }
+            }
         }
     }
 }
@@ -3489,12 +3732,18 @@ fn animate_length(
     *target = Some(sampled.into());
 }
 
+/// `cubic-bezier(.2, .8, .2, 1)`: most of the way at once, then it settles.
+fn ease_out_strong() -> impl Fn(f32) -> f32 {
+    gpui_base::animation::cubic_bezier(0.2, 0.8, 0.2, 1.0)
+}
+
 fn transition_policy(duration: Duration, delay: Duration, easing: &str) -> Transition {
     let policy = Transition::new(duration).delay(delay);
     match easing {
         "linear" => policy.ease(|value| value),
         "ease-in" => policy.ease(ease_in_cubic),
         "ease-in-out" => policy.ease(ease_in_out_cubic),
+        "ease-out-strong" => policy.ease(ease_out_strong()),
         _ => policy.ease(ease_out_cubic),
     }
 }
@@ -3859,6 +4108,16 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
             }
             _ => tracing::warn!("highlight_range(start, end, color) ignored: bad offsets"),
         },
+        "scale" => behavior.scale = args.first().and_then(|value| value.as_f32().ok()),
+        "rotate" => behavior.rotate = args.first().and_then(|value| value.as_f32().ok()),
+        "focus_ring" => match args.first().map(Bridged::as_color) {
+            Some(Ok(color)) => {
+                let offset = args.get(1).and_then(|value| value.as_f32().ok()).unwrap_or(2.0);
+                behavior.focus_ring = Some((color, offset));
+            }
+            Some(Err(error)) => tracing::warn!("focus_ring ignored: {error}"),
+            None => {}
+        },
         "scrollable" => behavior.text_scrollable = Some(flag.unwrap_or(true)),
         "raw_html" => behavior.raw_html = Some(flag.unwrap_or(true)),
         "selected" => behavior.selected = flag.unwrap_or(true),
@@ -4049,26 +4308,6 @@ mod motion_identity_tests {
     use super::*;
 
     #[test]
-    fn a_stale_hover_exit_is_suppressed_but_a_real_exit_is_dispatched() {
-        use gpui::{point, px};
-
-        let bounds = Bounds::from_corners(point(px(10.), px(20.)), point(px(110.), px(100.)));
-
-        assert!(
-            !should_dispatch_hover(false, Some(bounds), point(px(50.), px(60.))),
-            "an outgoing snapshot must not clear hover while the pointer remains in its box"
-        );
-        assert!(
-            should_dispatch_hover(false, Some(bounds), point(px(120.), px(60.))),
-            "moving outside the box is a real hover exit"
-        );
-        assert!(
-            should_dispatch_hover(true, Some(bounds), point(px(50.), px(60.))),
-            "hover entries remain dispatchable"
-        );
-    }
-
-    #[test]
     fn a_closed_collapsible_does_not_materialize_its_content_slot() {
         let mut behavior = Behavior::default();
         assert!(!materializes_slots(&Component::Collapsible, &behavior));
@@ -4230,6 +4469,40 @@ mod motion_identity_tests {
         // request to open before the pointer arrives.
         apply_behavior(&mut behavior, "close_delay", &[Bridged::Number(-5.0)]);
         assert_eq!(behavior.close_delay, Some(Duration::ZERO));
+    }
+
+    #[gpui::test]
+    fn an_svg_is_scaled_and_turned_about_its_middle_and_a_spinner_is_smooth_only_in_the_active_window(cx: &mut gpui::TestAppContext) {
+        let mut behavior = Behavior::default();
+        assert!(drawn(&behavior).is_none());
+        apply_behavior(&mut behavior, "scale", &[Bridged::Number(0.6)]);
+        apply_behavior(&mut behavior, "rotate", &[Bridged::Number(90.0)]);
+        let expected = gpui::Transformation::scale(gpui::size(0.6, 0.6))
+            .with_rotation(gpui::radians(std::f32::consts::FRAC_PI_2));
+        assert_eq!(drawn(&behavior), Some(expected));
+
+        // A turn of 1.6 s in 48 steps where the person is, else in 16.
+        behavior.spin = Some(1600.0);
+        let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
+        let mut steps = |active: bool| {
+            if active { cx.update(|window, _| window.activate_window()) } else { cx.deactivate_window() }
+            cx.run_until_parked();
+            let spin = cx.update(|window, _| {
+                assert_eq!(window.is_window_active(), active);
+                svg_animation(&mut behavior, &mut StyleRefinement::default(), window).unwrap()
+            });
+            [30.0, 10.0].into_iter().find(|fps| spin == gpui::TimedTransformation::rotation(Duration::from_millis(1600), expected).with_max_fps(*fps))
+        };
+        assert_eq!([steps(true), steps(false)], [Some(30.0), Some(10.0)]);
+    }
+
+    #[test]
+    fn the_strong_ease_out_is_the_guides_curve() {
+        // cubic-bezier(.2, .8, .2, 1) at a tenth, a half and the end.
+        let curve = ease_out_strong();
+        for (t, value) in [(0.0, 0.0), (0.1, 0.397), (0.5, 0.946), (1.0, 1.0)] {
+            assert!((curve(t) - value).abs() < 0.002, "{t}: {}", curve(t));
+        }
     }
 
     #[test]

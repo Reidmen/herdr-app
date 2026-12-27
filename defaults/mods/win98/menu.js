@@ -31,6 +31,7 @@ export default class Menu {
     if (this.owner) setShared("win98.menu.owner", this.owner);
     // Every open submenu and its parents, so closing one closes what hangs off it.
     const p = props() ?? {};
+    this.id = p.overlay;
     // A top menu starts the list over (menus closed by a click outside leave stale ids).
     setShared("win98.menus", (p.parents ?? []).length ? [...openMenus(), { id: p.overlay, parents: p.parents }] : []);
     // Escape is the app's (it closes the overlay before our key handler
@@ -50,6 +51,16 @@ export default class Menu {
 
   release() {
     if (this.owner && shared("win98.menu.owner") === this.owner) setShared("win98.menu.owner", null);
+  }
+
+  // The Start button is down for as long as its own menu is there: left down, it
+  // would take the next press for one that closes it.
+  // What closed it here is a press beside it. That goes on to what it was on: on the
+  // button it is the one that closes the menu, not one that opens another (taskbar.js).
+  closed() {
+    if (shared("win98.start") !== this.id) return;
+    setShared("win98.start", null);
+    setShared("win98.start.left", Date.now());
   }
 
   items() {
@@ -216,7 +227,7 @@ export default class Menu {
         .track_focus(this.focus)
         .on_key_down((e, cx) => this.key(e, cx))
         .on_mouse_down_out((_e, _cx) => {
-          if (start && shared("win98.start")) setShared("win98.start", null);
+          if (start) this.closed();
           this.release();
         })
         .size_full(),

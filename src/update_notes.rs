@@ -340,10 +340,10 @@ mod tests {
         all();
         assert!(FETCHED.lock().unwrap().is_some());
         *FETCHED.lock().unwrap() = Some(Vec::new());
-        assert!(!has("99.0.0"));
-        *FETCHED.lock().unwrap() = Some(parse("## [99.0.0] - 2026-10-30\n- Test release\n"));
-        assert!(has("99.0.0"));
-        assert!(!has("99.0.1"));
+        assert!(!has("98.0.0"));
+        *FETCHED.lock().unwrap() = Some(parse("## [98.0.0] - 2026-10-30\n- Test release\n"));
+        assert!(has("98.0.0"));
+        assert!(!has("98.0.1"));
         *FETCHED.lock().unwrap() = previous;
     }
     #[test]

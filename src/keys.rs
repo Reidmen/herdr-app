@@ -86,7 +86,9 @@ fn defaults() -> Sections {
     serde_json::from_str(DEFAULTS).expect("defaults/keys.json is valid")
 }
 
-/// Every binding as `(section, keys, action)`, for the keybind help.
+/// Every binding as `(section, keys, action)`, for the keybind help. The ones
+/// Herdr ships come first: an action with a second key of the person's own is
+/// still told by the key everything else names.
 pub fn listing() -> Vec<(String, String, String)> {
     let text = std::fs::read_to_string(path()).unwrap_or_default();
     let sections: Sections = serde_json::from_str(&text).unwrap_or_else(|_| defaults());
@@ -105,6 +107,10 @@ pub fn listing() -> Vec<(String, String, String)> {
         }
     }
     out.push(("global".into(), ESCAPE_HATCH.into(), "app.reset".into()));
+    let shipped = defaults();
+    out.sort_by_key(|(section, key, action)| {
+        !matches!(shipped.get(section).and_then(|keys| keys.get(key)), Some(Binding::String(a)) if current(a) == *action)
+    });
     out
 }
 
@@ -308,6 +314,10 @@ pub fn install(bindings: Vec<KeyBinding>, cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(ESCAPE_HATCH, ShellAction::new("app.reset"), None),
         KeyBinding::new("escape", ShellAction::new("overlay.close"), Some("Overlay")),
+        // What Herdr floats over the terminals (`ui::over_terminal`).
+        KeyBinding::new("tab", crate::ui::NextControl, Some("Notice")),
+        KeyBinding::new("shift-tab", crate::ui::PreviousControl, Some("Notice")),
+        KeyBinding::new("escape", crate::ui::LeaveNotice, Some("Notice")),
     ]);
     // The menu bar shows the keys it finds when it's built.
     #[cfg(target_os = "macos")]

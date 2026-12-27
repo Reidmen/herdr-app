@@ -72,7 +72,7 @@ function icon(name:string,n:number){const p=new Pix(n),z=n===32?2:1;
  case 'drive':case 'netdrive':poly([[3,3],[13,3],[15,8],[15,12],[1,12],[1,8]],'K');poly([[4,4],[12,4],[14,8],[2,8]],'l');r(2,9,12,2,'c');r(3,10,5,0.5,'K');r(12,10,1,1,'g');if(name==='netdrive'){ln(1,15,14,15,'K');r(7,12,2,3,'s');r(2,14,2,1,'W');}break;
  case 'printer':box(4,0,8,8,'W');ln(5,2,10,2,'n');ln(5,4,10,4,'n');box(1,6,14,7,'c');r(2,7,12,2,'l');r(12,8,1,1,'g');r(4,11,8,4,'K');r(5,11,6,4,'W');ln(6,13,9,13,'s');break;
  case 'warning':case 'warn-badge':poly([[8,0],[16,15],[0,15]],'K');poly([[8,2],[14,14],[2,14]],'Y');r(7,5,2,5,'K');r(7,12,2,1,'K');break;
- case 'error':ell(8,8,7,7,'K');ell(7.5,7.5,6.5,6.5,'R');ln(5,5,10,10,'W',z+1);ln(5,10,10,5,'W',z+1);break;
+ case 'error-badge':case 'error':ell(8,8,7,7,'K');ell(7.5,7.5,6.5,6.5,'R');ln(5,5,10,10,'W',z+1);ln(5,10,10,5,'W',z+1);break;
  case 'question':case 'info':ell(8,6,7,6,'K');ell(7.5,5.5,6,5,'W');poly([[5,10],[5,15],[10,10]],'K');poly([[6,10],[6,13],[9,10]],'W');text(p,name==='question'?'?':'i',(name==='question'?5:7)*z,2*z,'n',z);break;
  case 'rename':doc();poly([[5,12],[12,3],[15,5],[8,14],[4,15]],'K');poly([[6,12],[12,4],[14,5],[7,13]],'Y');r(12,3,2,2,'R');r(5,13,2,1,'e');break;
  case 'clock':ell(8,8,7,7,'K');ell(7.5,7.5,6,6,'W');for(const [x,y]of [[8,2],[8,13],[2,8],[13,8]])r(x,y,1,1,'K');ln(8,8,8,4,'K');ln(8,8,11,9,'K');r(7,7,2,2,'K');break;
@@ -100,7 +100,7 @@ function icon(name:string,n:number){const p=new Pix(n),z=n===32?2:1;
 }
 const names=['start','dos','folder','folder-open','netfolder','computer','bin','network','mines','sol','clippy','programs','documents','settings','find','help','run','logoff','shutdown','update','control','display','taskbar','drive','netdrive','printer','warning','question','info','error','rename','clock','taskman','speaker','speaker-mute'];
 for(const name of names)for(const n of [16,32])writeFileSync(`${base}/icons/${name}${n===16?'-sm':''}.svg`,icon(name,n).svg());
-for(const name of ['hourglass','check-badge','warn-badge']){writeFileSync(`${base}/icons/${name}-sm.svg`,icon(name,16).svg());const p=new Pix(9);p.ascii(({hourglass:['.KKKKKKK.','..KWWWK..','..KYYYK..','...KWK...','....K....','...KYK...','..KYYYK..','..KYYYK..','.KKKKKKK.'],'check-badge':['.........','.......g.','......gg.','.g...gg..','.gg.gg...','..ggg....','...g.....','.........','.........'],'warn-badge':['....K....','...KYK...','...KYK...','..KYYYK..','..KYKYK..','.KYYKYYK.','.KYYYYYK.','KYYYKYYYK','KKKKKKKKK']} as any)[name]);writeFileSync(`${base}/icons/${name}-xs.svg`,p.svg());}
+for(const name of ['hourglass','check-badge','warn-badge','error-badge']){writeFileSync(`${base}/icons/${name}-sm.svg`,icon(name,16).svg());const p=new Pix(9);p.ascii(({hourglass:['.KKKKKKK.','..KWWWK..','..KYYYK..','...KWK...','....K....','...KYK...','..KYYYK..','..KYYYK..','.KKKKKKK.'],'check-badge':['.........','.......g.','......gg.','.g...gg..','.gg.gg...','..ggg....','...g.....','.........','.........'],'error-badge':['..KKKKK..','.KRRRRRK.','KRWRRRWRK','KRRWRWRRK','KRRRWRRRK','KRRWRWRRK','KRWRRRWRK','.KRRRRRK.','..KKKKK..'],'warn-badge':['....K....','...KYK...','...KYK...','..KYYYK..','..KYKYK..','.KYYKYYK.','.KYYYYYK.','KYYYKYYYK','KKKKKKKKK']} as any)[name]);writeFileSync(`${base}/icons/${name}-xs.svg`,p.svg());}
 const controls:Record<string,string[]>={
  'ctl-min':['........','........','........','........','........','KKKKKK..','KKKKKK..'],
  'ctl-max':['KKKKKKKK','KKKKKKKK','K......K','K......K','K......K','K......K','KKKKKKKK'],

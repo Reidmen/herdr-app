@@ -1,13 +1,18 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { loadMod } from "./mods.ts";
 
-const source = (await readFile(new URL("../defaults/mods/agents/main.js", import.meta.url), "utf8"))
-  .replace(/^import .*;\n/gm, "").replace("export default class Agents", "class Agents");
+const strip = async (file: string) => (await readFile(new URL(`../defaults/mods/agents/${file}`, import.meta.url), "utf8"))
+  .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
+// The mod and the state table it carries.
+const source = (await strip("reason.js")) + (await strip("main.js")).replace("default class Agents", "class Agents");
 
 function harness(pins: string[], globals: Record<string, unknown> = {}) {
   const data = new Map([["pins", JSON.stringify(pins)]]);
   const writes: unknown[] = [];
   const storage = { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => data.set(k, v), removeItem: (k: string) => data.delete(k) };
+  // One computer, nothing shared, unless a test says otherwise.
+  globals = { machines: () => [], shared: () => null, ...globals };
   const Agents = new Function("View", "localStorage", "props", "run", ...Object.keys(globals), `${source}; return Agents;`)(
     class {}, storage, () => ({}), (...args: unknown[]) => writes.push(args),
     ...Object.values(globals),
@@ -119,8 +124,6 @@ function textOf(node: any): string {
 }
 
 test("a failed agent check keeps cached launchable agents and shows an error instead of missing agents", async () => {
-  const menuSource = (await readFile(new URL("../defaults/mods/new-menu/main.js", import.meta.url), "utf8"))
-    .replace(/^import .*;\n/gm, "").replace("export default class NewMenu", "class NewMenu");
   const cached = [
     { key: "claude", name: "Claude Code", run: ["claude"], installed: true },
     { key: "codex", name: "Codex", run: ["codex"], installed: false },
@@ -128,15 +131,15 @@ test("a failed agent check keeps cached launchable agents and shows an error ins
   for (const agents of [[], cached]) {
     const writes: unknown[] = [];
     const globals = {
-      View: class {}, spaces: () => [], shared: () => ({ "": agents }), setShared: (...args: unknown[]) => writes.push(args),
+      View: class {}, spaces: () => [], machines: () => [], shared: () => ({ "": agents }), setShared: (...args: unknown[]) => writes.push(args),
       knownAgents: async () => { throw Error("shell failed"); },
-      theme: () => ({}), props: () => ({}), keys: () => [], window: () => ({ platform: "macos" }), panes: () => [],
+      theme: () => ({}), props: () => ({}), keys: () => [], window: () => ({ platform: "macos" }), panes: () => [], home: () => "/home/test",
       div: element, svg: element, image: element, h_flex: element, v_flex: element,
     };
-    const NewMenu = new Function(...Object.keys(globals), `${menuSource}; return NewMenu;`)(...Object.values(globals));
+    const NewMenu = loadMod("defaults/mods/new-menu/main.js", "NewMenu", globals);
     const menu = new NewMenu();
     let task: Promise<void>;
-    menu.init({}, { focus_handle: () => ({ focus() {} }), spawn: (run: (cx: unknown) => Promise<void>) => { task = run({ notify() {} }); } });
+    menu.init({}, { timer: { every() {} }, focus_handle: () => ({ focus() {} }), spawn: (run: (cx: unknown) => Promise<void>) => { task = run({ notify() {} }); } });
     await task!;
     const text = textOf(menu.render().node);
     expect(text).toContain("Could not check installed agents");
@@ -273,13 +276,12 @@ test("a kept sub-agent's done doesn't pull its working parent above other workin
   expect(texts.get("sub-t3")).toBeDefined();
 });
 
-test("a kept sub-agent keeps its own done status; a pane-less one stays idle", () => {
-  const kidStatus = new Function("View", `${source}; return kidStatus;`)(class {});
-  const listed = new Map([["t3", "done"]]);
-  expect(kidStatus({ address: "t3", status: "done" }, listed)).toBe("done");
-  expect(kidStatus({ address: "t4", status: "done" }, listed)).toBe("idle");
-  expect(kidStatus({ address: "t4", status: "error" }, listed)).toBe("blocked");
-  expect(kidStatus({ address: "t4", status: "working" }, listed)).toBe("working");
+test("a kept sub-agent keeps its own done; a pane-less one stays idle", () => {
+  const kidState = new Function("View", `${source}; return kidState;`)(class {});
+  expect(kidState("done", true)).toBe("done");
+  expect(kidState("done", false)).toBe("idle");
+  expect(kidState("error", false)).toBe("error");
+  expect(kidState("working", false)).toBe("working");
 });
 
 for (const width of [268, 44]) test(`the focused agent's row is marked as selected ${width < 160 ? "in the rail" : "in the wide list"}`, () => {

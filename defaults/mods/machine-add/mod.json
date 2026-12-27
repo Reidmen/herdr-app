@@ -1,1 +1,1 @@
-{ "place": "none", "title": "Add a machine", "overlay": { "kind": "dialog", "width": 620, "modal": true } }
+{ "place": "none", "title": "Connect a machine", "overlay": { "kind": "page", "over": "work" } }

@@ -113,10 +113,10 @@ pub(in crate::materialize) fn track_scroll_position<E: StatefulInteractiveElemen
     owned: Option<crate::entities::PlainScrollHandle>,
     window: &mut Window,
     cx: &mut App,
-) -> E {
+) -> (E, Option<ScrollHandle>) {
     // HERDR: a check draws outside any view, where there's no element state.
     if crate::materialize::checking() {
-        return element;
+        return (element, None);
     }
     let mut element = element;
     let handle = if let Some(owned) = owned {
@@ -137,7 +137,7 @@ pub(in crate::materialize) fn track_scroll_position<E: StatefulInteractiveElemen
     } else {
         scroll_position(identity, window, cx)
     };
-    element.track_scroll(&handle)
+    (element.track_scroll(&handle), Some(handle))
 }
 
 /// The scroll position shared by a scroll area and the bars driving it.

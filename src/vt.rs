@@ -722,6 +722,7 @@ const SYNC_OUTPUT: GhosttyMode = 2026;
 /// On from the start, as in Ghostty: VS16 makes ✍️ two cells wide and in color.
 const GRAPHEME_CLUSTER: GhosttyMode = 2027;
 const BRACKETED_PASTE: GhosttyMode = 2004;
+const CURSOR_KEYS: GhosttyMode = 1;
 const MAX_HOLD: Duration = Duration::from_millis(1000);
 const SCROLLBACK_MAX_LINES: usize = 10_000;
 // Bound memory per terminal; wide or heavily styled rows may hit this first.
@@ -1120,6 +1121,15 @@ impl Vt {
                 _ => {}
             }
         }
+    }
+
+    /// The cursor's row on screen, also when the program hides the cursor;
+    /// None while history is on screen.
+    pub fn cursor_row(&self) -> Option<u16> {
+        let mut row = 0u16;
+        unsafe { ghostty_terminal_get(self.term, GHOSTTY_TERMINAL_DATA_CURSOR_Y, &mut row as *mut _ as *mut c_void) };
+        let bar = self.scrollbar();
+        (bar.offset + bar.len >= bar.total).then_some(row)
     }
 
     fn cursor_position(&self) -> CellPosition {
@@ -1601,6 +1611,10 @@ impl Vt {
     pub fn alt_screen(&self) -> bool {
         active_screen_is_alt(self.term)
     }
+
+    pub fn cursor_keys(&self) -> bool { self.mode(CURSOR_KEYS) }
+
+    pub fn marks_pastes(&self) -> bool { self.mode(BRACKETED_PASTE) }
 
     pub fn scroll_viewport(&mut self, delta: isize) {
         self.placements_cache.get_mut().take();

@@ -7,9 +7,13 @@
 // The app's own mod: rewritten from the binary on every start.
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input } from "gpui-base";
+import { v_flex, h_flex, InputState } from "gpui-base";
 import { exists, readdir, readFile } from "fs/promises";
-import { appHome, commands, layouts, keys, run, theme, themes, settings, props, closeOverlay, openOverlay, shared, window as win } from "herdr";
+import { appHome, commands, layout, layouts, keys, run, theme, themes, settings, props, closeOverlay, openOverlay, shared, window as win } from "herdr";
+import { NAMED, commandIcon, titleOf } from "./command-names.js";
+import { finder, nothing } from "./controls.js";
+import { keycap } from "./menu-panel.js";
+import { formatShortcut } from "./shortcut.js";
 
 // The list keeps one height while you move: rows and group titles have fixed
 // heights, and the window shows as many as fit in LIST_H.
@@ -21,48 +25,6 @@ const HEAD_H = 26;
 const LIST_H = SHOWN * ROW_H;
 const GROUPS = ["Recent", "Tab", "Pane", "Space", "Layout", "Terminal", "Agent", "Window", "Mod", "App"];
 
-// The palette's names for commands: [command, args, group, title, keywords].
-const NAMED = [
-  ["tab.new", {}, "Tab", "New tab", "tab agent new task"],
-  ["mod.open", { name: "picker" }, "Tab", "Go to space or tab…", "switch jump find"],
-  ["tab.rename", {}, "Tab", "Rename tab", "tab"],
-  ["tab.close", {}, "Tab", "Close tab", "tab kill"],
-  ["tab.next", {}, "Tab", "Next tab", "tab"],
-  ["tab.prev", {}, "Tab", "Previous tab", "tab"],
-  ["pane.split", { direction: "right" }, "Pane", "Split right", "vertical"],
-  ["pane.split", { direction: "down" }, "Pane", "Split down", "horizontal"],
-  ["pane.close", {}, "Pane", "Close pane", "kill"],
-  ["pane.zoom", {}, "Pane", "Zoom pane", "maximize fullscreen"],
-  ...["left", "right", "up", "down"].map((d) => ["pane.go", { direction: d }, "Pane", `Focus pane ${d}`, "move go"]),
-  ...["left", "right", "up", "down"].map((d) => ["pane.swap", { direction: d }, "Pane", `Swap pane ${d}`, "move"]),
-  ["space.new", {}, "Space", "New space", "workspace"],
-  ["space.rename", {}, "Space", "Rename space", "workspace"],
-  ["space.close", {}, "Space", "Close space", "workspace kill"],
-  ["space.next", {}, "Space", "Next space", "workspace"],
-  ["space.prev", {}, "Space", "Previous space", "workspace"],
-  ["layout.switch", {}, "Layout", "Next layout", "look switch"],
-  ["layout.reset", {}, "Layout", "Reset layout", "new version default restore herdr's"],
-  ["layout.clone", {}, "Layout", "Duplicate layout", "clone copy customize"],
-  ["mod.clone", {}, "Layout", "Duplicate mod", "clone copy customize"],
-  ["terminal.open", {}, "Terminal", "New terminal", "shell"],
-  ["terminal.copy", {}, "Terminal", "Copy", "clipboard"],
-  ["terminal.paste", {}, "Terminal", "Paste", "clipboard"],
-  ["agent.next", {}, "Agent", "Next agent", ""],
-  ["agent.prev", {}, "Agent", "Previous agent", ""],
-  ["window.minimize", {}, "Window", "Minimize window", ""],
-  ["window.maximize", {}, "Window", "Maximize window", "restore"],
-  ["window.close", {}, "Window", "Close window", "quit"],
-  ["app.settings", {}, "App", "Settings", "preferences options config look font theme sound"],
-  ["app.help", {}, "App", "Keys", "keybindings shortcuts help"],
-  ["app.welcome", {}, "App", "Welcome", "intro start onboarding"],
-  ["app.whats_new", {}, "App", "What's new", "release changes news update"],
-  ["app.reset", {}, "App", "Reset to the default screen", "escape hatch broken restore"],
-  ["app.zoom_in", {}, "App", "Zoom in", "bigger font size"],
-  ["app.zoom_out", {}, "App", "Zoom out", "smaller font size"],
-  ["app.zoom_reset", {}, "App", "Reset zoom", "font size"],
-  ["app.quit", {}, "App", "Quit Herdr", "exit"],
-];
-
 // Commands that act on something you point at (ids, terminals): not for a list.
 const HIDDEN = new Set([
   "space.move", "tab.move", "space.select", "tab.select", "pane.focus", "terminal.keep",
@@ -71,11 +33,6 @@ const HIDDEN = new Set([
   "tab.settle", "tab.unsettle",
   "app.palette", "app.hide", "app.hide_others", "app.show_all", "app.theme", "app.settings",
 ]);
-
-function titleOf(name) {
-  const [noun, verb] = name.split(".");
-  return { group: noun.charAt(0).toUpperCase() + noun.slice(1), title: `${verb.replace(/_/g, " ")} ${noun}`.replace(/^./, (c) => c.toUpperCase()) };
-}
 
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
@@ -144,11 +101,24 @@ function entryId(name, args) {
     isObject(value) ? Object.fromEntries(Object.keys(value).sort().map((k) => [k, value[k]])) : value)}`;
 }
 
+// Whether the layout shows a block of that mod, which then hears its commands.
+const shows = (node, mod) => Boolean(node) && !node.hidden && (node.content?.mod === mod || (node.children ?? []).some((child) => shows(child, mod)));
+
+const find = (node, id) => (!node || node.id === id ? node ?? null : (node.children ?? []).reduce((found, child) => found ?? find(child, id), null));
+// Whether a command of the sheet-tabs bar ("sheet-tabs.files") does something now: the
+// person has that panel, or it is open and closes.
+function turnsPanel(root, view) {
+  const panel = find(root, "panel"), body = find(root, "panel-body");
+  if (!panel || !body?.children?.some((child) => child.id === view)) return false;
+  return (shared("workspace.panels") ?? ["files", "changes"]).includes(view) || (!panel.hidden && body.active === view);
+}
+
 // Every entry for the state we're in now.
 function entries(mods = []) {
   const known = new Map(commands().map((c) => [c.name, c]));
   const mac = win()?.platform === "macos";
-  const list = NAMED.filter(([n]) => known.has(n))
+  const root = layout(), bar = shows(root, "sheet-tabs");
+  const list = NAMED.filter(([n]) => known.has(n) || (bar && n.startsWith("sheet-tabs.") && turnsPanel(root, n.slice("sheet-tabs.".length))))
     .filter(([n]) => !(mac && n.startsWith("window.")))
     .map(([name, args, group, title, words]) => ({ name, args, group, title, words }));
   const shown = layouts();
@@ -208,53 +178,6 @@ function keyOf(e, bound) {
   return null;
 }
 
-function formatShortcut(keys, mac) {
-  const labels = mac
-    ? { control: "⌃", alt: "⌥", shift: "⇧", platform: "⌘", function: "Fn" }
-    : { control: "Ctrl", alt: "Alt", shift: "⇧", platform: "Super", function: "Fn" };
-  const modifier = new Map([
-    ["ctrl", "control"], ["alt", "alt"], ["shift", "shift"], ["fn", "function"],
-    ["cmd", "platform"], ["super", "platform"], ["win", "platform"],
-    ["secondary", mac ? "platform" : "control"],
-  ]);
-  const keyLabels = new Map([...Object.entries(labels), ["escape", "Esc"], ["pageup", "Page Up"], ["pagedown", "Page Down"]]);
-  const lowerAscii = text => text.replace(/[A-Z]/g, letter => letter.toLowerCase());
-
-  return (keys ?? "").split(/\p{White_Space}+/u).filter(Boolean).map(stroke => {
-    const parts = stroke.split("-");
-    const held = new Set();
-    let key;
-    for (let i = 0; i < parts.length; i++) {
-      const part = parts[i];
-      const lower = lowerAscii(part);
-      const mod = modifier.get(lower);
-      if (mod) {
-        held.add(mod);
-      } else if (i === parts.length - 1) {
-        if (/^[A-Z]$/.test(part)) held.add("shift");
-        key = lower;
-      } else if (parts[i + 1] === "" && stroke.endsWith("-")) {
-        key = "-";
-        break;
-      } else if (parts[i + 1].length > 1 && parts[i + 1].startsWith(">")) {
-        key = part;
-        i++;
-      } else {
-        return stroke;
-      }
-    }
-    // A modifier-only stroke presses the first held key in GPUI's priority order.
-    if (key === undefined) {
-      key = ["shift", "control", "alt", "platform", "function"].find(mod => held.has(mod));
-      if (key === undefined) return stroke;
-      held.delete(key);
-    }
-    const first = [...key][0] ?? "";
-    const label = keyLabels.get(key) ?? first.toUpperCase() + key.slice(first.length);
-    return [...Object.keys(labels).filter(mod => held.has(mod)).map(mod => labels[mod]), label].join(mac ? "" : " ");
-  }).join(", ");
-}
-
 // Fuzzy score of `q` in `text`, with the matched positions; null: no match.
 function fuzzy(q, text) {
   const t = text.toLowerCase();
@@ -278,11 +201,14 @@ export default class Palette extends View {
   init(_props, cx) {
     this.query = "";
     this.input = InputState.new({ placeholder: "Type a command…" });
-    this.input.on("change", (_e, cx) => { this.query = this.input.value(); this.at = 0; cx.notify(); });
-    this.input.on("submit", () => this.go(this.rows()[this.at]?.e));
+    this.input.on("change", (_e, cx) => { this.query = this.input.value(); this.at = 0; this.key = null; cx.notify(); });
+    this.input.on("submit", () => this.go(this.chosen()));
     this.input.focus();
     cx.timer.after(600, () => this.input.focus());
     this.at = 0;
+    // The highlighted command's id (null: the first drawn next): commands that
+    // mods add arrive later and move the rest.
+    this.key = null;
     // How far the list is scrolled, px.
     this.scroll = 0;
     this.recent = JSON.parse(localStorage.getItem("recent") ?? "[]");
@@ -294,6 +220,11 @@ export default class Palette extends View {
       this.mods = mods;
       cx.notify();
     });
+  }
+
+  chosen() {
+    const rows = this.rows();
+    return (this.key === null ? rows[0] : rows.find((r) => r.e.id === this.key))?.e;
   }
 
   close() {
@@ -337,8 +268,8 @@ export default class Palette extends View {
       .sort((a, b) => b.score - a.score || (rank(a.e) < 0 ? 99 : rank(a.e)) - (rank(b.e) < 0 ? 99 : rank(b.e)));
   }
 
-  title(t, text, hits, on) {
-    if (!hits?.length) return div().text_color(on ? t.foreground : t.muted).child(text);
+  title(t, text, hits) {
+    if (!hits?.length) return div().text_color(t.foreground).child(text);
     const parts = [];
     let cur = "";
     let lit = false;
@@ -352,14 +283,17 @@ export default class Palette extends View {
       cur += ch;
     });
     if (cur) parts.push([cur, lit]);
-    return h_flex().children(parts.map(([s, h]) => div().text_color(h ? t.accent : on ? t.foreground : t.muted).when(h, (d) => d.font_semibold()).child(s.replace(/ /g, "\u00a0"))));
+    return h_flex().children(parts.map(([s, h]) => div().text_color(h ? t.accent : t.foreground).when(h, (d) => d.font_semibold()).child(s.replace(/ /g, "\u00a0"))));
   }
 
   render() {
     const t = theme();
     const rows = this.rows();
     const bound = keys();
-    this.at = Math.min(this.at, Math.max(0, rows.length - 1));
+    const kept = this.key === null ? -1 : rows.findIndex((r) => r.e.id === this.key);
+    this.at = kept >= 0 ? kept : Math.min(this.at, Math.max(0, rows.length - 1));
+    this.key = rows[this.at]?.e.id ?? null;
+    const select = (i) => { this.at = i; this.key = rows[i]?.e.id ?? null; };
     // One continuous strip: each row (and the group title before it) at a
     // fixed y. Scrolling moves the strip in pixels, only as far as it takes to
     // keep the selected row (and its group's title, if it opens one) in view.
@@ -393,26 +327,25 @@ export default class Palette extends View {
     const list = [];
     rows.forEach((r, i) => {
       const { head, title, row } = tops[i];
-      if (head && visible(title, row)) list.push(place(h_flex(), title, row).px(14).pb(4).items_end().text_size(11).font_semibold().text_color(t.dim).child(r.head));
+      if (head && visible(title, row)) list.push(place(h_flex(), title, row).px(12).pb(4).items_end().text_size(13).text_color(t.dim).child(r.head));
       if (!visible(row, row + ROW_H)) return;
       const on = i === this.at;
       const k = keyOf(r.e, bound);
       list.push(
         place(h_flex(), row, row + ROW_H)
-          .id(`pl-${i}`)
-          .mx(6)
-          .px(10)
+          .id(`pl-${r.e.id}`)
+          .px(12)
           .gap(10)
           .items_center()
-          .rounded(7)
+          .rounded(9)
           .cursor_pointer()
-          .text_size(12.8)
-          .when(on, (el) => el.bg(t.selected))
-          .hover((s) => s.bg(t.hover))
+          .text_size(13.5)
+          .when(on, (el) => el.bg(t.raised))
           .on_click(() => this.go(r.e))
-          .child(div().flex_1().min_w(0).child(this.title(t, r.e.title, r.hits, on)))
-          .when(Boolean(this.query), (el) => el.child(div().text_size(11.5).text_color(t.dim).child(r.e.group)))
-          .when(Boolean(k), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(formatShortcut(k, mac)))),
+          .child(svg(commandIcon(r.e.name, r.e.args)).size(16).flex_none().text_color(t.muted))
+          .child(div().flex_1().min_w(0).child(this.title(t, r.e.title, r.hits)))
+          .when(Boolean(this.query), (el) => el.child(div().text_size(12.5).text_color(t.dim).child(r.e.group)))
+          .when(Boolean(k), (el) => el.child(keycap(t, formatShortcut(k, mac)))),
       );
     });
     return v_flex()
@@ -420,42 +353,26 @@ export default class Palette extends View {
       .track_focus(this.handle)
       .w_full()
       .min_h(0)
-      .p(18)
-      .gap(10)
-      .bg(t.popover)
+      .p(12)
+      .gap(8)
       .on_key_down((e, cx) => {
         const k = e.key;
         if (k === "escape") return this.close();
         // Stops at the ends: wrapping jumps out of sight.
-        if (k === "down") this.at = Math.min(this.at + 1, rows.length - 1);
-        else if (k === "up") this.at = Math.max(this.at - 1, 0);
-        else if (k === "pagedown") this.at = Math.min(this.at + SHOWN, rows.length - 1);
-        else if (k === "pageup") this.at = Math.max(this.at - SHOWN, 0);
+        if (k === "down") select(Math.min(this.at + 1, rows.length - 1));
+        else if (k === "up") select(Math.max(this.at - 1, 0));
+        else if (k === "pagedown") select(Math.min(this.at + SHOWN, rows.length - 1));
+        else if (k === "pageup") select(Math.max(this.at - SHOWN, 0));
         else return;
         cx.stop_propagation();
         cx.notify();
       })
-      .child(
-        h_flex()
-          .h(36)
-          .flex_none()
-          .px(10)
-          .gap(10)
-          .items_center()
-          .rounded(9)
-          .border_1()
-          .border_color(t.accent)
-          .bg(t.background)
-          .child(svg(win()?.platform === "macos" ? "frame/palette/command.svg" : "mods/workspace-chrome/search.svg").size(16).text_color(t.dim))
-          .child(Input.new(this.input).flex_1().h_full().text_size(12.8).text_color(t.foreground))
-          .child(div().text_size(11).text_color(t.dim).child("Esc")),
-      )
+      .child(finder(t, this.input))
       .child(
         rows.length
           ? div()
               .id("palette-rows")
               .relative()
-              .mb(6)
               .when(fixed, (el) => el.h(LIST_H).overflow_hidden())
               .on_scroll_wheel((e, cx) => {
                 // The event bridge converts both wheel and touchpad deltas to pixels.
@@ -464,10 +381,11 @@ export default class Palette extends View {
                 // A row that opens a group is shown with its title, so the title counts.
                 while (this.at < rows.length - 1 && (tops[this.at].head ? tops[this.at].title : tops[this.at].row) < this.scroll) this.at++;
                 while (this.at > 0 && tops[this.at].row + ROW_H > this.scroll + LIST_H) this.at--;
+                select(this.at);
                 cx.notify();
               })
               .children(fixed ? list : [v_flex().children(list)])
-          : div().px(16).py(14).text_size(13).text_color(t.dim).child(`Nothing matches "${this.query}". Places are in the picker.`),
+          : nothing(t, "pl-empty", { icon: "search", title: "No results", text: `Nothing matches "${this.query}". Places are under Jump to.` }),
       );
   }
 }

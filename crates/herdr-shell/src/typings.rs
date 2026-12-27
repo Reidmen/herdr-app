@@ -1920,8 +1920,13 @@ const ELEMENT_METHODS: &str = r#"    /**
      * lets the pointer cross the gap between the two.
      */
     close_delay<Self extends Element>(this: Self, ms: number): Self;
-    /** Animates later target changes entirely in native GPUI code. */
-    transition<Self extends Element>(this: Self, property: import("gpui-shell").MotionProperty, policy: number | import("gpui-shell").TransitionPolicy): Self;
+    /**
+     * Animates later target changes entirely in native GPUI code. With
+     * `opacity` or `background`, a `hover` or `active` look that sets it moves
+     * there and back too (on `div`, `h_flex`, `v_flex` and `Button`).
+     * `background` needs a plain color; `scale` and `rotate` are an `svg`'s.
+     */
+    transition<Self extends Element>(this: Self, property: import("gpui-shell").TransitionProperty, policy: number | import("gpui-shell").TransitionPolicy): Self;
     /** Springs later target changes entirely in native GPUI code. */
     spring<Self extends Element>(this: Self, property: import("gpui-shell").MotionProperty, policy?: import("gpui-shell").SpringPolicy): Self;
     /**
@@ -1937,9 +1942,22 @@ const ELEMENT_METHODS: &str = r#"    /**
     loop<Self extends Element>(this: Self, property: import("gpui-shell").MotionProperty, policy: import("gpui-shell").LoopPolicy): Self;
     /**
      * Turns an `svg` once every `ms`, forever (a spinner: draw an arc).
-     * Runs natively at about 30 fps, only while drawn. `ms` at least 100.
+     * Runs natively and only while drawn: at about 30 fps in the active window,
+     * else at about 10. `ms` at least 100.
      */
     spin<Self extends Element>(this: Self, ms: number): Self;
+    /** Draws an `svg` this many times its size, about its middle. Its box stays. */
+    scale<Self extends Element>(this: Self, factor: number): Self;
+    /** Draws an `svg` turned clockwise by `degrees`, about its middle. Its box stays. */
+    rotate<Self extends Element>(this: Self, degrees: number): Self;
+    /**
+     * A 2 px outline while this element has the keyboard and was reached with
+     * it (a click shows none): `offset` px outside its edge, default 2, inside
+     * when negative. It follows the element's corners and takes no room; what
+     * clips the element clips it. The element takes the keyboard as with
+     * `focus`; add `tab_index(0)` to a plain one to reach it with Tab.
+     */
+    focus_ring<Self extends Element>(this: Self, color: string, offset?: number): Self;
 
     /**
      * Which thumb of a range slider a `SliderThumb` is: the one at the start
@@ -2085,7 +2103,9 @@ const SHELL_TYPES: &str = r#"  /** A path coordinate in pixels or as a percentag
   }
 
   export type MotionProperty = "opacity" | "width" | "height" | "left" | "top";
-  export type MotionEasing = "linear" | "ease-in" | "ease-out" | "ease-in-out";
+  export type TransitionProperty = MotionProperty | "background" | "scale" | "rotate";
+  /** `ease-out-strong` is `cubic-bezier(.2, .8, .2, 1)`. */
+  export type MotionEasing = "linear" | "ease-in" | "ease-out" | "ease-in-out" | "ease-out-strong";
   export interface TransitionPolicy {
     /** Duration in milliseconds. */
     duration: number;
@@ -4241,6 +4261,9 @@ mod tests {
         "frames",
         "loop",
         "spin",
+        "scale",
+        "rotate",
+        "focus_ring",
         "hover",
         "active",
         "focus",
@@ -5041,7 +5064,7 @@ mod tests {
     fn motion_policies_are_declared_without_per_frame_callbacks() {
         let declarations = base_declarations();
         assert!(declarations.contains(
-            "transition<Self extends Element>(this: Self, property: import(\"gpui-shell\").MotionProperty, policy: number | import(\"gpui-shell\").TransitionPolicy): Self;"
+            "transition<Self extends Element>(this: Self, property: import(\"gpui-shell\").TransitionProperty, policy: number | import(\"gpui-shell\").TransitionPolicy): Self;"
         ));
         assert!(
             declarations.contains(

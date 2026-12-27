@@ -19,13 +19,23 @@ optional, and a missing label falls back to what the client did before.
 
 Showing an agent:
 
-1. `blocked` or `error`: needs you.
-2. `working`: working.
-3. Otherwise (`idle`, `done`, ...): **done** when `turn > herdr.seen`,
+1. `blocked`: asking. The report's `kind` names it: `permission` is
+   Permission, `question` is Question, `auth` is Sign in, and no or another
+   kind is Needs you. Before an agent reports itself, a `blocked` child record
+   (a startup question) counts.
+2. `error`: Error. It never reads "needs you".
+3. `working`: working.
+4. Otherwise (`idle`, `done`, ...): **done** when `turn > herdr.seen`,
    else **idle**.
 
 With no `herdr.seen` label, use your own seen rules for that terminal.
 A missing label is not `0`.
+
+Only the five asking and failing states alert; done, working and idle are
+quiet. An alert belongs to its request: take it down when the terminal is
+answered or gone. An asking agent that changes its state or message asks
+something new: alert again. An error whose message changes is still the same
+error: change what its alert says, without a sound or a second alert.
 
 Writing it:
 
@@ -44,6 +54,9 @@ Writing it:
 - Mark unread is the one lower write: `herdr.seen=<turn - 1>`. At turn 0
   nothing has finished yet, so there is nothing to mark.
 - A terminal a client starts gets `herdr.seen=0`.
+
+`herdr.stopped=<turn>` goes with `herdr.seen` when a person ended that turn with
+Esc from a client: nothing finished, so the agent reads as idle, not as done.
 
 Last writer wins. Turn counts observed progress: an agent that goes from
 blocked to idle without working again keeps its turn.

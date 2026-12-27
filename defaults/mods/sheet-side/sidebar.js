@@ -1,17 +1,16 @@
+// The sidebar's width, its rail, and how it is hidden and shown. The sidebar and
+// the bar beside it carry copies of shared/sidebar.js.
 import { layout, layoutOptions, run, setShared, shared, window } from "herdr";
 
 export const SIDEBAR = { id: "sidebar" };
-export const DEFAULT_SIDEBAR_WIDTH = 268;
+export const DEFAULT_SIDEBAR_WIDTH = 289;
 export const expanded = width => typeof width === "number" && width >= 160;
-export const railWidth = () => window()?.platform === "macos" ? 76 : 44;
+export const railWidth = () => window()?.platform === "macos" ? 76 : 55;
 export const sidebarMode = () => layoutOptions().sidebar_button === "hide" ? "hide" : "rail";
 export const sidebarWidthKey = (name = shared("layout")) => JSON.stringify(["sidebar.width", name]);
 export const resizeSidebar = px => run("layout.resize", { ...SIDEBAR, px });
-// A hidden sidebar leaves the sheet at the window's edge, so a margin takes its place.
-// Both changes go out together: one resize for the terminals, not two.
-const MARGIN = { id: "sheet-left-margin" };
-export const hideSidebar = () => { run("layout.hide", SIDEBAR); run("layout.show", MARGIN); };
-export const showSidebar = () => { run("layout.show", SIDEBAR); run("layout.hide", MARGIN); };
+export const hideSidebar = () => run("layout.hide", SIDEBAR);
+export const showSidebar = () => run("layout.show", SIDEBAR);
 
 export function rememberWidth(root, sidebar) {
   if (!sidebar || (!sidebar.hidden && expanded(sidebar.size?.px))) return;
@@ -47,6 +46,11 @@ export function toggleSidebar() {
     if (sidebar.hidden) showSidebar();
     return;
   }
+  foldSidebar(width);
+}
+
+// Folds an open sidebar as the Sidebar button's setting has it.
+export function foldSidebar(width) {
   setShared(sidebarWidthKey(), width);
   if (sidebarMode() === "hide") hideSidebar();
   else resizeSidebar(railWidth());

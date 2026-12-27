@@ -54,7 +54,10 @@ the full API.
 `defaults/` is built into the app: mods, `layouts/*.json`, `keys.json`
 (Linux, Windows) and `keys.macos.json` (Mac). Shipped layouts and mods are
 replaced on start; edited versions are moved to personal copies. Layout
-clicks are kept separately. `keys.json` is installed when missing; files matching
+clicks are kept separately. A mod can't import another mod's file, so what
+several share (`button.js`, `reason.js`, `esc.js`, ...) is edited in `shared/`;
+`just shared` (`bun scripts/shared.ts`) writes the copies, and a test fails when
+one is stale. `scripts/guide.test.ts` holds sizes and colors to the design guide. `keys.json` is installed when missing; files matching
 an earlier shipped original byte-for-byte are upgraded to the current defaults.
 Edited keys files are never replaced. Keep release originals in
 `src/keys/shipped/` when changing defaults.

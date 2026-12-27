@@ -134,10 +134,17 @@
       ]
     },
     {
-      "name": "Lucide / Feather icons (defaults/icons and shipped mods)",
+      "name": "Lucide / Feather icons (icons of earlier versions, kept for people's own mods)",
       "source": "https://github.com/lucide-icons/lucide",
       "files": [
         "defaults/icons/LICENSE-Lucide.txt"
+      ]
+    },
+    {
+      "name": "Tabler Icons 3.44.0 (defaults/icons and shipped mods)",
+      "source": "https://github.com/tabler/tabler-icons",
+      "files": [
+        "defaults/icons/LICENSE-Tabler.txt"
       ]
     },
     {
@@ -145,6 +152,13 @@
       "source": "https://github.com/lobehub/lobe-icons",
       "files": [
         "defaults/icons/LICENSE-LobeHub.txt"
+      ]
+    },
+    {
+      "name": "SVGL (Codex agent icon)",
+      "source": "https://github.com/pheralb/svgl; the mark remains OpenAI's trademark.",
+      "files": [
+        "defaults/icons/LICENSE-SVGL.txt"
       ]
     },
     {
@@ -163,14 +177,14 @@
     },
     {
       "name": "Geist and Geist Mono fonts",
-      "source": "https://github.com/vercel/geist-font",
+      "source": "https://github.com/vercel/geist-font; Geist Regular, Medium, SemiBold and Bold are the unchanged static files of release v1.10.0 (geist-font-v1.10.0.zip, sha256 d1d0044f445342e257e83689207d38c0ebb027906b37f353d31ffb773af13232).",
       "files": [
         "assets/fonts/OFL.txt"
       ]
     },
     {
       "name": "JetBrains Mono fonts",
-      "source": "https://github.com/JetBrains/JetBrainsMono",
+      "source": "https://github.com/JetBrains/JetBrainsMono; the variable files and the static SemiBold, Bold and BoldItalic are the unchanged files of release v2.304 (JetBrainsMono-2.304.zip, sha256 6f6376c6ed2960ea8a963cd7387ec9d76e3f629125bc33d1fdcd7eb7012f7bbf).",
       "files": [
         "assets/fonts/OFL-JetBrainsMono.txt"
       ]

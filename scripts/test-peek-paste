@@ -45,7 +45,8 @@ for _ in {1..100}; do
   if sandbox do terminal.peek "{\"terminal\":\"$child\"}"; then break; fi
   sleep 0.1
 done
-sandbox click 400 300
+# The card at the lower right of the default 1280x820 window: under its header.
+sandbox click 1000 770
 printf 'COMMAND_SENTINEL' | xsel --clipboard --input
 sandbox do terminal.paste
 wait_for 'PASTE:COMMAND_SENTINEL'
@@ -58,13 +59,13 @@ wait_for CTRL_V
 printf '%*s' 100000 '' | tr ' ' x | xsel --clipboard --input
 sandbox do terminal.paste
 wait_for 'PASTE:length=100000 all_x=true'
-# The default 1280x820 sandbox window: select READY on the peek's first row.
-sandbox drag 145 156 205 156
+sandbox do terminal.select_all
 sandbox do terminal.copy
-[[ $(xsel --clipboard --output) == READY ]]
+[[ $(xsel --clipboard --output) == *READY* ]]
 printf 'stale clipboard' | xsel --clipboard --input
+sandbox do terminal.select_all
 sandbox key C Control_L Shift_L
-[[ $(xsel --clipboard --output) == READY ]]
+[[ $(xsel --clipboard --output) == *READY* ]]
 sandbox do terminal.right_click '{"to":"program"}'
 for _ in {1..100}; do
   if [[ $(sandbox hc get "$child" | jq -r '.labels["herdr.right-click"]') == program ]]; then break; fi

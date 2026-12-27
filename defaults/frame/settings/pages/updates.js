@@ -1,7 +1,7 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { run, updates } from "herdr";
-import { MONO } from "../ui.js";
+import { mono } from "../ui.js";
 
 export const updatesPage = {
   stopUpdateCheck() {
@@ -37,14 +37,14 @@ export const updatesPage = {
         ? "No successful check. Check your connection and try again."
         : u.mode === "off" ? "Automatic checks are off." : "Checks for updates every hour.";
     const check = u.checking
-      ? div().px(12).py(5).text_size(13).text_color(t.dim).child("Checking…")
+      ? div().px(12).py(5).text_size(13.5).text_color(t.dim).child("Checking…")
       : this.button(t, "st-check-updates", "Check now", (_e, cx) => {
           this.stopUpdateCheck();
           this.asked = Date.now();
           run("app.check_updates");
           this.followUpdateCheck(cx);
           cx.notify();
-        });
+        }, "secondary", "refresh-cw");
     const disabled = "Updates are turned off by HERDR_APP_NO_UPDATE.";
     const ready = !u.off_because && a.updates && a.ready;
     const staged = !ready ? null : u.mode === "auto"
@@ -53,7 +53,7 @@ export const updatesPage = {
     const appCanDownload = !u.off_because && a.updates && !a.downloading && Boolean(a.available);
     const primaryId = ready ? "st-app-update" : appCanDownload ? "st-app-download" : c.error ? "st-core-retry" : "st-core-update";
     const action = (id, label, callback) =>
-      this.button(t, id, label, callback, id === primaryId ? "primary" : "secondary");
+      this.button(t, id, label, callback, id === primaryId ? "primary" : "secondary", id.includes("retry") || label === "Try again" ? "refresh-cw" : "download", false);
     let app;
     if (u.off_because) {
       app = [disabled, null];
@@ -84,16 +84,16 @@ export const updatesPage = {
                 : ["This build does not check for new core releases.", null];
 
     const version = (label, value) => h_flex().items_center().gap(6).child(label)
-      .when(Boolean(value), el => el.child(div().font_family(MONO).text_size(12).text_color(t.dim).child(value)));
+      .when(Boolean(value), el => el.child(div().font_family(mono()).text_size(12.5).text_color(t.dim).child(value)));
     const descriptions = {
       auto: "Checks hourly and installs downloaded updates when you quit or restart.",
       notify: "Checks hourly. You choose when to download and restart.",
       off: "Checks only when you choose Check now.",
     };
-    return v_flex().w_full().gap(20)
+    return v_flex().w_full().gap(28)
       .when(checks, (el) => el.child(this.group(t, "Update mode", [
         this.row(t, "App updates", descriptions[u.mode], this.segmented(t, "st-updates", [
-          ["auto", "Automatic"], ["notify", "Notify only"], ["off", "Off"],
+          ["auto", "Automatic", "download"], ["notify", "Notify only", "bell"], ["off", "Off", "bell-off"],
         ], u.mode, (value, cx) => this.change((p) => {
           if (value === "auto") delete p.updates;
           else p.updates = value;
@@ -102,7 +102,7 @@ export const updatesPage = {
       ])))
       .child(this.group(t, "Herdr", [
         this.row(t, version("Herdr", a.version), [app[0], staged].filter(Boolean).join(" "), h_flex().max_w_full().flex_wrap().gap(8)
-          .child(this.button(t, "st-whats-new", "What's new", () => run("app.whats_new")))
+          .child(this.button(t, "st-whats-new", "What's new", () => run("app.whats_new"), "secondary", "eye"))
           .when(Boolean(app[1]), (el) => el.child(app[1]))
           .when(Boolean(ready), (el) => el.child(action("st-app-update", "Restart to update", () => run("app.update"))))),
       ]))

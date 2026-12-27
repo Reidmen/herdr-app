@@ -1,5 +1,6 @@
+import { loadMod } from "./mods.ts";
 import { expect, test } from "bun:test";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 
 // Exercise the shipped palette's handler with the pixel deltas from GPUI.
 class Element {
@@ -18,14 +19,21 @@ class Element {
     return proxy;
   }
 }
-const source = await readFile(new URL("../defaults/frame/palette/main.js", import.meta.url), "utf8");
 const element = () => new Element();
 let platform = "linux";
 const icons: string[] = [];
 let dark = true;
+let tree: any = null, offered: string[] | null = null;
 const home = "/home/app";
 let disk: Record<string, string> = {};
-const shipped = [["graphite", false], ["ink", false], ["moss", false], ["paper", true], ["atom-one-dark", false], ["mine-light", true], ["win98", true]];
+// As `themes()` lists them: the presets, then the files in themes/ (the shipped ones and one of the person's).
+const themeFiles = new URL("../defaults/themes/", import.meta.url);
+const installed: [string, boolean][] = await Promise.all((await readdir(themeFiles)).map(async (file) => {
+  const { background } = JSON.parse(await readFile(new URL(file, themeFiles), "utf8"));
+  return [file.replace(".json", ""), parseInt(background.slice(1, 3), 16) > 127];
+}));
+const shipped: [string, boolean][] = [["graphite", false], ["ink", false], ["moss", false], ["paper", true],
+  ...[...installed, ["mine-light", true] as [string, boolean]].sort(([a], [b]) => a.localeCompare(b))];
 const values = {
   View: class {}, div: element, svg: (path: string) => { icons.push(path); return element(); }, v_flex: element, h_flex: element, Input: { new: element }, theme: () => ({}), keys: () => [], win: () => ({ platform }),
   commands: () => [
@@ -35,7 +43,7 @@ const values = {
     { name: "tab.rename", args: [{ name: "id", required: false }, { name: "name", required: true }], about: "Rename a tab." },
     { name: "layout.resize", args: [{ name: "id", required: true }, { name: "px", required: false }], about: "Resize." },
     { name: "tab.new", args: [{ name: "name", required: false }], about: "New tab." },
-  ], layouts: () => ["main", "win98"], shared: () => "main",
+  ], layout: () => tree, layouts: () => ["main", "win98"], shared: (key: string) => (key === "workspace.panels" ? offered : "main"),
   themes: () => shipped.map(([name, light]) => ({ name, light })), settings: () => ({ dark }),
   appHome: () => home,
   readdir: async (path: string) => {
@@ -51,11 +59,7 @@ const values = {
     return disk[path];
   },
 };
-const body = source
-  .replace(/^import .*;\n/gm, "")
-  .replace("export default class Palette", "class Palette")
-  .replace("export async function modPalettes", "async function modPalettes");
-const { Palette, modPalettes, keyOf, formatShortcut } = new Function(...Object.keys(values), `${body}\nreturn { Palette, modPalettes, keyOf, formatShortcut };`)(...Object.values(values));
+const { Palette, modPalettes, keyOf, formatShortcut } = loadMod("defaults/frame/palette/main.js", "{ Palette, modPalettes, keyOf, formatShortcut }", values);
 function find(root: Element, id: string): Element | undefined {
   if (root?.calls?.id?.[0] === id) return root;
   for (const child of root?.nodes ?? []) {
@@ -101,14 +105,14 @@ test("palette follows small pixel movements and converted wheel deltas", () => {
   }
 });
 
-test("palette input shows the command key only on macos", () => {
-  for (const [os, icon] of [["macos", "frame/palette/command.svg"], ["windows", "mods/workspace-chrome/search.svg"], ["linux", "mods/workspace-chrome/search.svg"]]) {
+test("the palette looks for a command in the jump list's own field, on every platform", () => {
+  for (const os of ["macos", "windows", "linux"]) {
     platform = os; icons.length = 0;
     const view = new Palette();
     view.query = ""; view.at = 0; view.scroll = 0; view.input = {}; view.handle = {};
-    view.rows = () => [];
+    view.rows = () => [{ e: { id: "tab.new:{}", name: "tab.new", title: "New tab", args: {} } }];
     view.render();
-    expect(icons).toEqual([icon]);
+    expect(icons.toSorted()).toEqual(["mods/workspace-chrome/app-window.svg", "mods/workspace-chrome/search.svg"]);
   }
 });
 
@@ -135,10 +139,10 @@ test("palette offers only the themes that can show in the current appearance", (
     return view.rows().map((r: any) => r.e).filter((e: any) => e.name === "app.theme").map((e: any) => e.args.name);
   };
   dark = true;
-  expect(offered()).toEqual(["graphite", "ink", "moss", "atom-one-dark"]);
+  expect(offered()).toEqual(["graphite", "ink", "moss", "atom-one-dark", "onyx"]);
   dark = false;
   // win98 is the Herdr 98 layout's own theme, so it isn't offered here.
-  expect(offered()).toEqual(["paper", "mine-light"]);
+  expect(offered()).toEqual(["paper", "chalk", "mine-light"]);
 });
 
 // Entries from the mods' mod.json files, as the palette lists them.
@@ -250,4 +254,54 @@ test("the palette deduplicates equivalent arguments and shows the binding for th
     { section: "global", keys: "f6", action: "layout.resize:left" },
     { section: "global", keys: "f7", action: '{"args":{"px":250,"id":"left"},"command":"layout.resize"}' },
   ])).toBe("f7");
+});
+
+test("the highlight stays on its command when a mod's own commands arrive above it", () => {
+  const view = new Palette();
+  const cx = { notify() {}, stop_propagation() {} };
+  const command = (id: string) => ({ head: "Tabs", e: { id, name: id, title: id, args: {} } });
+  let rows = [command("a"), command("b"), command("c")];
+  const went: string[] = [];
+  Object.assign(view, { query: "", at: 0, key: null, scroll: 0, input: {}, handle: {}, rows: () => rows, go: (e: any) => went.push(e?.id) });
+  view.render().calls.on_key_down[0]({ key: "down" }, cx);
+  rows = [command("a"), command("mod"), command("b"), command("c")];
+  view.go(view.chosen());
+  const tree = view.render();
+  expect(find(tree, "pl-b")!.calls.on_click).toBeDefined();
+  expect(view.at).toBe(2);
+  rows = [command("a"), command("mod"), command("c")];
+  view.go(view.chosen());
+  expect(went).toEqual(["b", undefined as any]);
+});
+
+test("a command is called by what it does, never its noun after its verb", async () => {
+  const { NAMED, describe } = loadMod("shared/command-names.js", "{ NAMED, describe }");
+  const known = [...(await readFile(new URL("../src/commands.rs", import.meta.url), "utf8")).matchAll(/cmd\("([\w.]+)", &\[(.*?)\]/g)];
+  const hidden = await readFile(new URL("../defaults/frame/palette/main.js", import.meta.url), "utf8").then((s) => s.slice(s.indexOf("HIDDEN = new"), s.indexOf("]);")));
+  const named = new Set(NAMED.map(([name]: string[]) => name));
+  // What the list would show without a name of its own: none is left to be put together from its id.
+  const listed = known.filter(([, name, args]) => !hidden.includes(`"${name}"`) && !/req\("(?!name")/.test(args)).map(([, name]) => name);
+  expect(listed.length).toBeGreaterThan(30);
+  expect(listed.filter((name) => !named.has(name))).toEqual([]);
+  expect(["terminal.paste_image", "terminal.select_all", "terminal.scroll:top"].map((name) => describe(name).title)).toEqual(["Paste image", "Select all", "Scroll to the top"]);
+});
+
+test("the panel's two views are listed by name while the bar that has them is on screen", () => {
+  const listed = () => loadMod("defaults/frame/palette/main.js", "entries", values)().filter((e: any) => e.name.startsWith("sheet-tabs."));
+  expect(listed()).toEqual([]);
+  try {
+    const panel = { id: "panel", hidden: true, children: [{ id: "panel-body", active: "files", children: [{ id: "files" }, { id: "changes" }] }] };
+    tree = { children: [{ id: "tabs", content: { mod: "sheet-tabs" } }, panel] };
+    expect(listed().map((e: any) => [e.name, e.group, e.title])).toEqual([["sheet-tabs.changes", "Layout", "Show or hide Changes"], ["sheet-tabs.files", "Layout", "Show or hide Files"]]);
+    // With the key a person gave one.
+    expect(keyOf(listed()[1], [{ section: "global", keys: "ctrl-shift-g", action: "sheet-tabs.files" }])).toBe("ctrl-shift-g");
+    // Without a panel in the layout there is nothing to show; one the person left out is listed only to close it.
+    const names = () => listed().map((e: any) => e.name);
+    offered = ["changes"];
+    expect(names()).toEqual(["sheet-tabs.changes"]);
+    panel.hidden = false;
+    expect(names()).toEqual(["sheet-tabs.changes", "sheet-tabs.files"]);
+    tree = { children: [tree.children[0]] };
+    expect(names()).toEqual([]);
+  } finally { tree = offered = null; }
 });

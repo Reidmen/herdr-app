@@ -11,10 +11,27 @@ use super::*;
 use crate::layout::{Align, Edge, Float, snap};
 
 /// Space between a floating block and its node's edge, in px at zoom 1.
-const MARGIN: f32 = 12.0;
+const MARGIN: f32 = ui::EDGE;
+
 /// How far the pointer moves before a press becomes a drag.
 const DRAG_START: f32 = 4.0;
 const SNAP_MS: f32 = 360.0;
+
+/// The widest card the lower right corner holds, px at zoom 1: a machine's notice, a helper's peek.
+const CORNER_WIDTH: f32 = 380.0;
+
+/// About how wide the count of waiting alerts is, and how tall.
+const PILL: (f32, f32) = (64.0, 28.0);
+
+/// `lift`, or as much more as something `tall` that stands that far over `foot`
+/// needs to be clear of `rows` (top, bottom).
+fn clear_rows(foot: Pixels, lift: Pixels, tall: Pixels, gap: Pixels, mut rows: Vec<(Pixels, Pixels)>) -> Pixels {
+    rows.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    rows.into_iter().fold(lift, |lift, (top, bottom)| {
+        let under = foot - lift;
+        if top < under && bottom > under - tall { foot - top + gap } else { lift }
+    })
+}
 
 /// Space above and below the content inside a floating block's frame.
 const FRAME_PAD: f32 = 5.0;
@@ -124,6 +141,154 @@ impl AppWindow {
         v
     }
 
+    /// How much of the window's lower right corner a floating block takes, with
+    /// the space above it: notices, which stack up from there (or from `beside` a
+    /// panel), start over it.
+    /// Known from the last frame, like the block's own cut; a block that changes
+    /// size asks for another.
+    pub(super) fn floats_in_corner(&self, viewport: Size<Pixels>, beside: Pixels, inset: Pixels, gap: Pixels) -> Pixels {
+        let end = viewport.width - beside - inset;
+        let bounds = self.bounds.borrow();
+        self.chrome.walk().iter()
+            // A page hides what the layout floats under it.
+            .filter(|n| !self.under_page(&n.id))
+            .flat_map(|n| &n.floating)
+            .filter(|f| !f.hidden && f.align == Align::End && matches!(f.edge, Edge::Bottom | Edge::Right))
+            .filter_map(|f| bounds.get(&slot(&f.id)))
+            // A block that draws nothing takes no room, and one over a panel in
+            // the middle of the window, or past where the notices end, isn't in the way.
+            .filter(|b| b.size.height > px(1.0) && b.size.width > px(1.0) && b.right() > end - settings::z(TOAST_WIDTH) && b.origin.x < end)
+            .map(|b| viewport.height - b.origin.y - inset + gap)
+            .fold(px(0.0), Pixels::max)
+            .min(viewport.height / 2.0)
+    }
+
+    /// How far a layout's own notice in the lower right corner stands above the edge
+    /// where that is more than `corner_lift`: one that stays (its mod says so in
+    /// `notices.stays`) is clear of the row a person types in, the focused pane's.
+    /// Known from the last frame, like the corner itself.
+    pub(super) fn staying(&self, cx: &App) -> Vec<(String, Pixels)> {
+        let stays = mods::shared("notices.stays").unwrap_or_default();
+        let bounds = self.bounds.borrow();
+        let focused = self.focused_block.clone().or_else(|| self.model.focused_pane());
+        let Some(typed) = focused.filter(|slot| !self.under_page(slot)).and_then(|slot| {
+            Some((*bounds.get(&slot)?, self.terms.get(&slot)?.view.read(cx).cursor_line()?))
+        }) else { return Vec::new() };
+        self.shown_chrome().walk().iter().flat_map(|n| n.floating.iter().map(move |f| (n, f)))
+            .filter(|(n, f)| !f.hidden && !self.under_page(&n.id) && f.align == Align::End && matches!(f.edge, Edge::Bottom | Edge::Right))
+            .filter(|(_, f)| matches!(&f.content, Content::Mod { name, .. } if stays[name] == true))
+            .filter_map(|(n, f)| {
+                let (owner, at, (pane, row)) = (bounds.get(&n.id)?, bounds.get(&slot(&f.id))?, typed);
+                if at.size.height <= px(1.0) || pane.right() <= at.origin.x || pane.origin.x >= at.right() { return None; }
+                let lift = clear_rows(owner.bottom() - settings::z(MARGIN), self.corner_lift, at.size.height, settings::z(4.0), vec![row]);
+                (lift > self.corner_lift).then(|| (f.id.clone(), lift))
+            }).collect()
+    }
+
+    /// Whether the corner has the count: a layout's bar may have it instead.
+    fn alerts_counted(&self) -> bool {
+        self.overlays.iter().any(|o| o.kind == OverlayKind::Toast && o.toast == Toasted::Folded && !self.out_of_reach(o)) && !self.counted_in_bar()
+    }
+
+    /// How wide the panel is that the count of waiting alerts stands beside, while
+    /// it is alone in the corner: a mod with a foot of its own (Changes) is read down
+    /// to its last line, so the count lies over the terminals. A card, which is read
+    /// once and as wide as a pane, stays in the corner.
+    pub(super) fn beside_panel(&self, viewport: Size<Pixels>) -> Pixels {
+        let alone = self.alerts_counted() && self.toasts_open.is_none()
+            && !self.overlays.iter().any(|o| (o.kind == OverlayKind::Toast && o.toast != Toasted::Folded) || (o.corner && o.place.is_none()));
+        if !alone { return px(0.0); }
+        let clear = mods::shared("notices.clear").unwrap_or_default();
+        let bounds = self.bounds.borrow();
+        self.visible().1.iter()
+            .filter(|(slot, inst)| clear.get(&inst.name).is_some() && !self.under_page(slot))
+            .filter_map(|(slot, _)| bounds.get(slot))
+            // At the window's right, and not all there is.
+            .filter(|b| b.size.width > px(1.0) && b.right() > viewport.width - settings::z(ui::EDGE) && b.origin.x > viewport.width * 0.25)
+            .map(|b| viewport.width - b.origin.x)
+            .fold(px(0.0), Pixels::max)
+    }
+
+    /// How far notices in the lower right corner stand above the edge, so that
+    /// none (nor a peek there) covers what must stay in sight there: the line under a pane (it says
+    /// how to answer what the notice is about), its Send Esc, and the foot a mod
+    /// asked for (`notices.clear`: the Changes panel's Commit). `beside`: how far
+    /// from the window's right they start.
+    pub(super) fn lines_in_corner(&self, viewport: Size<Pixels>, beside: Pixels, cx: &App) -> Pixels {
+        let (inset, gap) = (settings::z(ui::EDGE), settings::z(8.0));
+        let end = viewport.width - beside;
+        let from = end - inset - settings::z(CORNER_WIDTH);
+        let bounds = self.bounds.borrow();
+        let (terms, copies) = self.visible();
+        let clear = mods::shared("notices.clear").unwrap_or_default();
+        // A bar under the panes, as Herdr 98's with its clock, is the notices' floor.
+        let foot = self.shown_chrome().visible_blocks().iter().find(|n| matches!(n.content(), Some(Content::Context { .. })))
+            .and_then(|n| bounds.get(&n.id)).map_or(px(0.0), |b| viewport.height - b.bottom());
+        let (floor, stand) = if foot > inset { (foot, foot + gap - inset) } else { (px(0.0), px(0.0)) };
+        // A pane's words start at its left; its note is centered, and a mod's foot is as wide as the mod.
+        // What a page hides needs no room.
+        let panes = terms.iter().filter(|(slot, _)| !self.under_page(slot)).filter_map(|(slot, _)| {
+            let (pane, view) = (*bounds.get(slot)?, self.terms.get(slot)?.view.read(cx));
+            let reach = pane.origin.x + settings::z(crate::pane_strip::ROOM);
+            let noted = view.note.is_some() && pane.center().x + settings::z(crate::pane_strip::ROOM / 2.0) > from;
+            Some(if noted { (pane, view.foot_height()) } else { (pane, if reach > from { view.under_height() } else { px(0.0) }) })
+        });
+        let feet = copies.iter().filter(|(slot, _)| !self.under_page(slot)).filter_map(|(slot, inst)| Some((*bounds.get(slot)?, settings::z(clear.get(&inst.name)?.as_f64()? as f32))));
+        panes.chain(feet)
+            // Only what is at the window's foot, under the notices.
+            .filter(|(at, foot)| *foot > px(0.0) && at.bottom() > viewport.height - floor - inset * 2.0 && at.right() > from && at.origin.x < end)
+            .map(|(pane, line)| viewport.height - pane.bottom() + line + gap - inset)
+            .fold(stand, Pixels::max)
+    }
+
+    /// Where the notices stack up from: how far from the window's right, and from its
+    /// foot. Over what must stay in sight there, a layout's own notice and a peek. The
+    /// count of what waits is the lowest of them and stays for long, so it is also
+    /// clear of the row a person types in: it alone, for a card is gone or folded in
+    /// a moment and lies where the guide has it.
+    pub(super) fn notices_from(&self, viewport: Size<Pixels>, cx: &App) -> (Pixels, Pixels) {
+        let (inset, gap) = (settings::z(ui::EDGE), settings::z(8.0));
+        let beside = self.beside_panel(viewport);
+        let lift = self.lines_in_corner(viewport, beside, cx).max(self.floats_in_corner(viewport, beside, inset, gap));
+        // A peek still in its corner stays readable: notices lie over it, not on it.
+        let peek = self.overlays.iter().find(|o| o.corner && o.place.is_none());
+        let lift = lift + peek.map_or(px(0.0), |o| settings::z(o.size.height) + gap);
+        if !self.alerts_counted() { return (inset + beside, inset + lift); }
+        let end = viewport.width - beside;
+        let bounds = self.bounds.borrow();
+        // Two panes over each other can each have one in the way.
+        let rows: Vec<_> = self.visible().0.iter().filter(|(slot, _)| !self.under_page(slot)).filter_map(|(slot, _)| {
+            let (pane, row) = (*bounds.get(slot)?, self.terms.get(slot)?.view.read(cx).cursor_line()?);
+            (pane.right() > end - inset - settings::z(PILL.0) && pane.origin.x < end).then_some(row)
+        }).collect();
+        (inset + beside, inset + clear_rows(viewport.height - inset, lift, settings::z(PILL.1), settings::z(4.0), rows))
+    }
+
+    /// How far a float at the foot of `owner` stands above where it would lie, so
+    /// that it covers no line under a pane: that says how to answer an agent, and
+    /// half of it could say the opposite. `at`: where it was drawn last.
+    fn above_lines(&self, owner: &Bounds<Pixels>, at: &Bounds<Pixels>, cx: &App) -> Pixels {
+        let (bounds, (terms, _)) = (self.bounds.borrow(), self.visible());
+        let foot = owner.bottom() - settings::z(MARGIN);
+        terms.iter().filter_map(|(slot, _)| {
+            let (pane, view) = (*bounds.get(slot)?, self.terms.get(slot)?.view.read(cx));
+            let line = view.under_height();
+            let (left, right) = (pane.origin.x, pane.right().min(pane.origin.x + settings::z(crate::pane_strip::ROOM)));
+            let top = pane.bottom() - line;
+            // Only a line that a float lying at the foot would reach.
+            (line > px(0.0) && at.origin.x < right && at.right() > left && top < foot && pane.bottom() > foot - at.size.height).then_some(foot - top)
+        }).fold(px(0.0), Pixels::max)
+    }
+
+    /// How much of a page's foot the notices in the corner take, for a page that
+    /// ends `foot` from the window's top. Known from the last frame, like the
+    /// corner itself; a stack that changes size asks for another.
+    pub(super) fn notices_height(&self, foot: Pixels) -> Pixels {
+        if self.toasts_open.is_some() { return px(0.0); }
+        let Some(stack) = self.bounds.borrow().get(TOAST_STACK_ID).copied().filter(|b| b.size.height > px(1.0)) else { return px(0.0) };
+        (foot - stack.origin.y + settings::z(8.0)).clamp(px(0.0), foot / 2.0)
+    }
+
     pub(super) fn render_floats(&self, n: &Node, cx: &mut Context<Self>) -> Vec<AnyElement> {
         n.floating.iter().filter(|f| !f.hidden).map(|f| self.render_float(n, f, cx)).collect()
     }
@@ -135,6 +300,7 @@ impl AppWindow {
                 div().w(settings::z(560.0)).h(settings::z(320.0)).rounded(settings::z(10.0)).overflow_hidden().child(super::shown_terminal(&t.view, cx)).into_any_element()
             }
             (_, Some(Copy { root: Some(root), inst, .. }), _) => {
+                self.fit_corner(&slot, settings::z(ui::Over::Float.corner() - FRAME_PAD), cx);
                 div().key_context(super::key_context("Mod", "mod", &inst.name)).child(root.clone()).into_any_element()
             }
             (_, Some(Copy { error: Some(e), inst, .. }), _) => div()
@@ -197,11 +363,7 @@ impl AppWindow {
             .relative()
             .when(!empty, |b| {
                 b.py(pad)
-                    .bg(c("popover"))
-                    .border_1()
-                    .border_color(c(if drag.is_some() { "accent" } else { "border" }))
-                    .rounded(settings::z(12.0))
-                    .shadow_lg()
+                    .map(|b| ui::frame(b, ui::Over::Float, drag.is_some().then_some("accent"), None, false))
             })
             .when_some(cut.zip(natural), |b, (c, n)| {
                 b.w(c.width + border * 2.0).h(n.height + pad * 2.0 + border * 2.0).overflow_hidden()
@@ -229,6 +391,14 @@ impl AppWindow {
             return div().absolute().inset_0().child(outer.absolute().left(x).top(y).opacity(0.92)).into_any_element();
         }
         let mut layer = div().absolute().inset_0().p(settings::z(MARGIN)).flex();
+        if f.align == Align::End && matches!(f.edge, Edge::Bottom | Edge::Right) {
+            let lift = self.stay_lifts.iter().find(|(id, _)| *id == f.id).map_or(self.corner_lift, |(_, lift)| *lift);
+            layer = layer.pb(settings::z(MARGIN) + lift);
+        } else if (f.edge == Edge::Bottom || f.edge.vertical() && f.align == Align::End)
+            && let (Some(owner), Some(at)) = (bounds.get(&owner.id), bounds.get(&slot))
+        {
+            layer = layer.pb(settings::z(MARGIN) + self.above_lines(owner, at, cx));
+        }
         layer = if f.edge.vertical() { layer.flex_row() } else { layer.flex_col() };
         layer = match f.edge {
             Edge::Left | Edge::Top => layer.justify_start(),
@@ -310,7 +480,7 @@ impl AppWindow {
     }
 
     /// Gives the keyboard back to what the layout shows (a press on a mod takes it).
-    fn refocus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn refocus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.overlays.iter().any(|o| o.kind.modal_keys()) {
             return;
         }
@@ -418,8 +588,26 @@ mod tests {
     fn home_respects_edges_and_thirds() {
         let owner = Bounds::new(point(px(0.0), px(0.0)), size(px(1000.0), px(600.0)));
         let s = size(px(40.0), px(200.0));
-        assert_eq!(home(owner, s, (Edge::Left, Align::Center)), point(px(12.0), px(200.0)));
-        assert_eq!(home(owner, s, (Edge::Right, Align::End)), point(px(948.0), px(388.0)));
-        assert_eq!(home(owner, s, (Edge::Top, Align::Start)), point(px(12.0), px(12.0)));
+        assert_eq!(home(owner, s, (Edge::Left, Align::Center)), point(px(16.0), px(200.0)));
+        assert_eq!(home(owner, s, (Edge::Right, Align::End)), point(px(944.0), px(384.0)));
+        assert_eq!(home(owner, s, (Edge::Top, Align::Start)), point(px(16.0), px(16.0)));
+    }
+}
+
+#[cfg(test)]
+mod corner_tests {
+    use super::clear_rows;
+    use gpui::px;
+
+    #[test]
+    fn the_count_of_alerts_stands_over_the_row_a_person_types_in() {
+        let lift = |rows: &[(f32, f32)]| f32::from(clear_rows(px(684.0), px(0.0), px(28.0), px(4.0), rows.iter().map(|(a, b)| (px(*a), px(*b))).collect()));
+        assert_eq!(lift(&[]), 0.0);
+        // Far over it, or under it at the window's edge: it lies where it did.
+        assert_eq!((lift(&[(300.0, 318.0)]), lift(&[(685.0, 700.0)])), (0.0, 0.0));
+        // In its way: it ends 4 over the row.
+        assert_eq!(lift(&[(670.0, 688.0)]), 18.0);
+        // Two in turn, in any order.
+        assert_eq!((lift(&[(645.0, 663.0), (670.0, 688.0)]), lift(&[(670.0, 688.0), (645.0, 663.0)])), (43.0, 43.0));
     }
 }

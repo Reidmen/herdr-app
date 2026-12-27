@@ -2299,6 +2299,114 @@ export default class PointerRebuild extends View {
     assert!(tree(&mut context).contains("Click function: false"));
 }
 
+/// The pointer rests on an element; a menu opens over it, a key takes over, a press
+/// moves. Each end of the hover is told, or the look of it would stay for good.
+#[gpui::test]
+fn a_hover_ends_when_something_covers_the_element_or_a_key_takes_over_but_not_in_a_press(cx: &mut TestAppContext) {
+    use gpui::{AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement as _, Render, Styled as _, Window, div, prelude::FluentBuilder as _};
+
+    struct Host { mods: Entity<ScriptView>, covered: bool }
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().relative().size_full().child(self.mods.clone())
+                .when(self.covered, |host| host.child(div().absolute().inset_0().occlude()))
+        }
+    }
+    cx.update(crate::init);
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let view_type = runtime.load_source("hovered.js", r#"
+import { View, div } from "gpui-kit";
+export default class Hovered extends View {
+  init() { this.told = []; }
+  render() {
+    return div().id("tab").w(100).h(40).on_click(() => {})
+      .on_hover((hovered, cx) => { this.told.push(hovered); cx.notify(); })
+      .child(`told: ${this.told.join()};`);
+  }
+}
+"#).expect("load");
+    let (host, context) = cx.add_window_view(|window, cx| {
+        let object = runtime.instantiate(&view_type, window, cx).expect("instantiate");
+        Host { mods: cx.new(|_| ScriptView::new(runtime.clone(), object)), covered: false }
+    });
+    let settle = |context: &mut VisualTestContext| for _ in 0..3 {
+        context.run_until_parked();
+        context.update(|window, cx| { window.refresh(); window.draw(cx).clear(cx); });
+    };
+    let told = |context: &mut VisualTestContext| {
+        settle(context);
+        let tree = context.update(|_, cx| host.read(cx).mods.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
+        tree.split("told: ").nth(1).and_then(|rest| rest.split(';').next()).unwrap_or_default().to_owned()
+    };
+    let cover = |context: &mut VisualTestContext, covered: bool| {
+        host.update(context, |host, cx| { host.covered = covered; cx.notify(); });
+        settle(context);
+    };
+    let (inside, away) = (point(px(20.), px(20.)), point(px(20.), px(200.)));
+    settle(context);
+    context.simulate_mouse_move(inside, None, Modifiers::default());
+    assert_eq!(told(context), "true");
+    // It opens under the resting pointer, which leaves while it is there.
+    cover(context, true);
+    assert_eq!(told(context), "true,false");
+    context.simulate_mouse_move(away, None, Modifiers::default());
+    cover(context, false);
+    assert_eq!(told(context), "true,false");
+    // A key hides the pointer's looks until it moves again.
+    context.simulate_mouse_move(inside, None, Modifiers::default());
+    context.simulate_keystrokes("a");
+    assert_eq!(told(context), "true,false,true,false");
+    // A press that moves on the element is still on it; one that leaves is not.
+    context.simulate_mouse_move(inside, None, Modifiers::default());
+    assert_eq!(told(context), "true,false,true,false,true");
+    context.simulate_event(MouseDownEvent { position: inside, button: MouseButton::Left, modifiers: Modifiers::default(), click_count: 1, first_mouse: false });
+    context.simulate_mouse_move(point(px(24.), px(21.)), Some(MouseButton::Left), Modifiers::default());
+    assert_eq!(told(context), "true,false,true,false,true");
+    context.simulate_mouse_move(away, Some(MouseButton::Left), Modifiers::default());
+    assert_eq!(told(context), "true,false,true,false,true,false");
+    context.simulate_event(MouseUpEvent { position: away, button: MouseButton::Left, modifiers: Modifiers::default(), click_count: 1 });
+    assert_eq!(told(context), "true,false,true,false,true,false");
+}
+
+/// A tooltip belongs to its element: a page that opens over that takes it away, also
+/// with the pointer at rest. It is written in the interface's font.
+#[gpui::test]
+fn a_tooltip_goes_when_its_element_is_covered_and_has_the_interfaces_font(cx: &mut TestAppContext) {
+    use gpui::{AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _};
+    use std::time::Duration;
+
+    struct Label;
+    impl Render for Label {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().debug_selector(|| "label".into()).child("label")
+        }
+    }
+    struct Host { covered: bool }
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().relative().size_full()
+                .child(div().id("more").size(px(40.)).tooltip(|_, cx| cx.new(|_| Label).into()))
+                .when(self.covered, |host| host.child(div().absolute().inset_0().occlude()))
+        }
+    }
+    let (host, context) = cx.add_window_view(|_, _| Host { covered: false });
+    let shown = |context: &mut VisualTestContext| {
+        context.run_until_parked();
+        context.update(|window, cx| { window.refresh(); window.draw(cx).clear(cx); });
+        context.debug_bounds("label").is_some()
+    };
+    assert!(!shown(context));
+    context.simulate_mouse_move(point(px(20.), px(20.)), None, Modifiers::default());
+    context.executor().advance_clock(Duration::from_secs(1));
+    assert!(shown(context));
+    host.update(context, |host, cx| { host.covered = true; cx.notify(); });
+    assert!(!shown(context));
+
+    crate::set_ui_font("Interface Test Sans");
+    assert_eq!(crate::style::ui_font().as_deref(), Some("Interface Test Sans"));
+}
+
 #[gpui::test]
 fn flex_elements_dispatch_their_click_handlers(cx: &mut TestAppContext) {
     cx.update(crate::init);
@@ -5234,7 +5342,7 @@ export default class BadMotion extends View {
     assert!(
         error
             .to_string()
-            .contains("opacity, width, height, left or top"),
+            .contains("opacity, width, height, left, top, background, scale or rotate"),
         "the error must name the supported native motion properties: {error}"
     );
 }
@@ -5301,7 +5409,7 @@ export default class BadMotion extends View {
     assert!(
         error
             .to_string()
-            .contains("linear, ease-in, ease-out or ease-in-out"),
+            .contains("linear, ease-in, ease-out, ease-in-out or ease-out-strong"),
         "the error must name the snapshot-safe easing values: {error}"
     );
 }
@@ -7805,6 +7913,48 @@ export default class FormWithTabs extends View {
         "Shift-Tab from after must skip herdr-shell Tabs directly back to before"
     );
     let _ = root;
+}
+
+/// Where a window holds a root for each of its views, no root adds a stop that
+/// shows nothing: Tab goes from one view's last control to the next one's first.
+#[gpui::test]
+fn one_root_of_many_adds_no_empty_tab_stop(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View } from "gpui-kit";
+import { v_flex, Button } from "gpui-base";
+
+export default class Two extends View {
+  init(_props, cx) { this.handles = [cx.focus_handle(), cx.focus_handle()]; }
+  render(_cx) {
+    return v_flex().w(300).h(200)
+      .children(this.handles.map((handle, i) => Button.new(`b${i}`).w(120).h(32).track_focus(handle).child(`B${i}`)));
+  }
+}
+"#;
+    let view_type = runtime.load_source("one-of-many", source).expect("load");
+    let runtime_for_view = Rc::clone(&runtime);
+    let (root, context) = cx.add_window_view(move |window, cx| {
+        let object = runtime_for_view.instantiate(&view_type, window, cx).expect("instantiate");
+        let view = cx.new(|_| ScriptView::new(runtime_for_view, object));
+        crate::root::ShellRoot::new(view.into(), window, cx)
+    });
+    let handles = runtime.entities().focus_handles();
+    let walk = |context: &mut VisualTestContext| {
+        context.run_until_parked();
+        context.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.focus(&handles[1], cx);
+        });
+        context.simulate_keystrokes("tab");
+        context.update(|window, cx| window.focused(cx))
+    };
+    assert_ne!(walk(context), Some(handles[0].clone()), "alone, a root keeps its own stop");
+    root.update(context, |root, cx| root.set_one_of_many(true, cx));
+    assert_eq!(walk(context), Some(handles[0].clone()));
 }
 
 /// Mod `cx.bind_keys` loads with `DummyKeyboardMapper` so Windows platform key
@@ -11418,4 +11568,217 @@ fn a_list_reports_which_item_was_clicked(cx: &mut TestAppContext) {
     // Alternating heights: row 0 covers 0..20, row 1 covers 20..60, row 2
     // covers 60..80.
     assert_a_click_reports_the_row_key(cx, measured_list_source(), 70.);
+}
+
+/// Draws one view and hands back its window.
+fn drawn(name: &str, source: &str, cx: &mut TestAppContext) -> VisualTestContext {
+    cx.update(|cx| crate::init(cx));
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let view_type = runtime.load_source(name, source).expect("load");
+    let window = cx.add_window(move |window, cx| {
+        RootedScriptView(runtime.instantiate_view(&view_type, window, cx).expect("instantiate"))
+    });
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    context
+}
+
+/// GPUI clips to rectangles, so a root that paints a background inside a round
+/// frame takes its corner; one with a corner of its own keeps it, and so does
+/// everything under the root.
+#[gpui::test]
+fn a_framed_view_keeps_its_own_background_inside_the_corners(cx: &mut TestAppContext) {
+    let corners = |root: &str, cx: &mut TestAppContext| {
+        let source = format!(
+            r##"
+import {{ View, div }} from "gpui-kit";
+export default class Framed extends View {{
+  render() {{ return div().size(200){root}.child(div().size(50).bg("#222222")); }}
+}}
+"##
+        );
+        cx.update(|cx| crate::init(cx));
+        let runtime = ShellRuntime::new_isolated().expect("runtime");
+        cx.update(|cx| runtime.set_global(cx));
+        let view_type = runtime.load_source("framed.js", &source).expect("load");
+        let window = cx.add_window(move |window, cx| {
+            let view = runtime.instantiate_view(&view_type, window, cx).expect("instantiate");
+            view.update(cx, |view, cx| view.set_corner(px(23.), cx));
+            RootedScriptView(view)
+        });
+        let mut context = VisualTestContext::from_window(*window.deref(), cx);
+        context.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let scale = window.scale_factor();
+            // The window's own ground first; a quad may be painted in pieces.
+            let mut corners: Vec<_> = window.painted_quads().iter().skip(1).map(|quad| quad.corner_radii.top_left.0 / scale).collect();
+            corners.dedup();
+            corners
+        })
+    };
+    assert_eq!(corners(r##".bg("#111111")"##, cx), [23., 0.]);
+    assert_eq!(corners(r##".bg("#111111").rounded(5)"##, cx), [5., 0.]);
+}
+
+/// The outline is for the keyboard: 2 px, its distance outside the edge (or
+/// inside), round the element's own corners, and none after a click.
+#[gpui::test]
+fn a_focus_ring_is_drawn_outside_the_edge_and_only_for_the_keyboard(cx: &mut TestAppContext) {
+    let mut context = drawn(
+        "ring.js",
+        r##"
+import { View, div } from "gpui-kit";
+import { Button } from "gpui-base";
+export default class Rings extends View {
+  render() {
+    return div().relative().size(400)
+      .child(Button.new("pill").absolute().left(20).top(20).w(100).h(32).rounded(16).border_1().border_color("#00000000")
+        .bg("#346bf1").focus_ring("#7ea2f8").on_click(() => {}))
+      .child(div().id("row").absolute().left(20).top(100).w(200).h(58).rounded(12).tab_index(0)
+        .focus_ring("#7ea2f8", -3).on_click(() => {}));
+  }
+}
+"##,
+        cx,
+    );
+    let ring = |context: &mut VisualTestContext| {
+        context.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let scale = window.scale_factor();
+            let mut rings: Vec<_> = window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.border_color == gpui::rgb(0x7ea2f8).into())
+                .map(|quad| {
+                    let number = |value: gpui::ScaledPixels| value.0 / scale;
+                    [
+                        number(quad.bounds.origin.x),
+                        number(quad.bounds.origin.y),
+                        number(quad.bounds.size.width),
+                        number(quad.bounds.size.height),
+                        number(quad.corner_radii.top_left),
+                        number(quad.border_widths.top),
+                    ]
+                })
+                .collect();
+            // An outline is painted in pieces around what it leaves clear.
+            rings.dedup();
+            rings
+        })
+    };
+    assert!(ring(&mut context).is_empty(), "nothing has the keyboard yet");
+    context.simulate_click(point(px(60.), px(36.)), Modifiers::default());
+    assert!(ring(&mut context).is_empty(), "a click is not the keyboard");
+    // A key makes the keyboard what was used last; the view is moved through by hand here.
+    context.simulate_keystrokes("tab");
+    context.update(|window, cx| window.focus_next(cx));
+    // 3 inside a row's edge, so the outline's own edge is 1 inside.
+    assert_eq!(ring(&mut context), [[21., 101., 198., 56., 11., 2.]]);
+    context.update(|window, cx| window.focus_prev(cx));
+    // 2 outside the pill, then 2 wide; the corner grows with it.
+    assert_eq!(ring(&mut context), [[16., 16., 108., 40., 20., 2.]]);
+}
+
+/// Tab brings what it reaches into view, whichever way its area scrolls, once: a
+/// wheel afterwards is left alone, and a click moves nothing.
+#[gpui::test]
+fn the_keyboard_brings_what_it_reaches_into_view(cx: &mut TestAppContext) {
+    let mut context = drawn(
+        "reveal.js",
+        r##"
+import { View, div } from "gpui-kit";
+import { ScrollHandle, v_flex } from "gpui-base";
+export default class Rows extends View {
+  init() { this.scroll = ScrollHandle.new(); }
+  rows(name) {
+    return Array.from({ length: 12 }, (_, i) => div().id(`${name}-${i}`).h(40).flex_none().tab_index(0).focus_ring("#7ea2f8", -3).on_click(() => {}));
+  }
+  render() {
+    return div().relative().size(400)
+      .child(v_flex().id("plain").absolute().left(0).top(0).w(180).h(100).overflow_y_scroll().track_scroll(this.scroll).children(this.rows("a")))
+      .child(div().absolute().left(200).top(0).w(180).h(100)
+        .child(v_flex().id("barred").size_full().overflow_y_scrollbar().children(this.rows("b"))));
+  }
+}
+"##,
+        cx,
+    );
+    // Where the outline is, top and bottom; the area shows 0 to 100.
+    let ring = |context: &mut VisualTestContext| {
+        for _ in 0..3 {
+            context.update(|window, cx| window.draw(cx).clear(cx));
+            context.run_until_parked();
+        }
+        context.update(|window, _| {
+            let scale = window.scale_factor();
+            let ring = window.painted_quads().into_iter().find(|quad| quad.border_color == gpui::rgb(0x7ea2f8).into())?;
+            Some([ring.bounds.origin.y.0 / scale, (ring.bounds.origin.y.0 + ring.bounds.size.height.0) / scale])
+        })
+    };
+    context.simulate_keystrokes("tab");
+    context.update(|window, cx| window.focus_next(cx));
+    let first = ring(&mut context).expect("the first row has the keyboard");
+    assert!(first[0] >= 0. && first[1] <= 100., "{first:?}");
+    // On through both lists, and back.
+    for step in 0..46 {
+        context.update(|window, cx| if step < 23 { window.focus_next(cx) } else { window.focus_prev(cx) });
+        let at = ring(&mut context).unwrap_or_else(|| panic!("step {step}: the outline is out of sight"));
+        assert!(at[0] >= 0. && at[1] <= 100. && at[1] - at[0] > 30., "step {step}: {at:?}");
+    }
+    // The wheel takes it away and nothing pulls it back.
+    context.simulate_event(gpui::ScrollEvent { position: point(px(60.), px(50.)), delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-200.))), ..Default::default() });
+    assert_eq!(ring(&mut context), None, "a person who scrolls away stays there");
+    // A click moves nothing: what was pressed is in view.
+    context.simulate_click(point(px(60.), px(95.)), Modifiers::default());
+    assert_eq!(ring(&mut context), None);
+}
+
+/// A hovered or pressed look whose property has a transition goes there and back.
+#[gpui::test]
+fn a_hover_look_with_a_transition_moves_there_and_back(cx: &mut TestAppContext) {
+    let mut context = drawn(
+        "hover.js",
+        r##"
+import { View, div } from "gpui-kit";
+import { Button } from "gpui-base";
+export default class Hover extends View {
+  render() {
+    return div().size(400)
+      .child(Button.new("pill").w(100).h(40).bg("#202020")
+        .transition("background", 100).transition("opacity", 100)
+        .hover((s) => s.bg("#404040")).active((s) => s.opacity(0.5)).on_click(() => {}));
+  }
+}
+"##,
+        cx,
+    );
+    let ground = |context: &mut VisualTestContext| {
+        context.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let quad = window.painted_quads().into_iter().find(|quad| quad.bounds.size.width.0 == 100. * window.scale_factor());
+            let color = quad.expect("the pill").background.as_solid().unwrap();
+            ((color.l * 255.).round(), color.a)
+        })
+    };
+    let later = |context: &mut VisualTestContext| {
+        for _ in 0..12 {
+            context.executor().advance_clock(std::time::Duration::from_millis(16));
+            context.run_until_parked();
+            context.update(|window, cx| { window.simulate_next_frame(cx); });
+        }
+    };
+    let over = point(px(20.), px(20.));
+    assert_eq!(ground(&mut context), (32., 1.));
+    context.simulate_mouse_move(over, None, Modifiers::default());
+    assert!(ground(&mut context).0 < 64., "it moves there, it does not jump");
+    later(&mut context);
+    assert_eq!(ground(&mut context), (64., 1.));
+    context.simulate_mouse_down(over, gpui::MouseButton::Left, Modifiers::default());
+    later(&mut context);
+    assert_eq!(ground(&mut context), (64., 0.5));
+    context.simulate_mouse_up(over, gpui::MouseButton::Left, Modifiers::default());
+    context.simulate_mouse_move(point(px(20.), px(300.)), None, Modifiers::default());
+    later(&mut context);
+    assert_eq!(ground(&mut context), (32., 1.));
 }

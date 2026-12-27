@@ -24,18 +24,22 @@ mod macos;
 #[cfg(target_os = "macos")]
 mod macos_check;
 mod mods;
+mod pane_note;
+mod pane_strip;
 mod mod_files;
 mod process_cwd;
 mod programs;
 mod remote_shell;
 mod settings;
 mod setup;
+mod shell_jobs;
 mod sound;
 mod spawn;
 mod sprites;
 mod telemetry;
 mod feedback;
 mod terminal;
+mod ui;
 mod update;
 mod update_notes;
 mod vt;
@@ -242,6 +246,7 @@ fn main() {
             #[cfg(target_os = "macos")]
             macos::init(cx);
             window::follow_notification_clicks(cx);
+            cx.background_executor().spawn(async { terminal::clear_old_pastes() }).detach();
             if fresh {
                 let width = cx.primary_display().map(|d| f32::from(d.bounds().size.width));
                 let zoom = settings::first_zoom(width);

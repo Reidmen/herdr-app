@@ -1,5 +1,6 @@
 import { afterAll, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { loadMod } from "./mods.ts";
 
 // Exercise the shipped tab bars without a window or a core.
 type Handler = (event: unknown) => void;
@@ -27,18 +28,21 @@ class Element {
   }
 }
 const source = await readFile(new URL("../defaults/mods/tabs/main.js", import.meta.url), "utf8");
+// The state table the mod carries beside it.
+const tableSource = (await readFile(new URL("../defaults/mods/tabs/reason.js", import.meta.url), "utf8"))
+  .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
 const element = () => new Element();
 const commands: string[] = [];
 const store: Record<string, string> = {};
 const values: Record<string, unknown> = {
-  View: class {}, div: element, svg: element, image: element, h_flex: element,
+  View: class {}, Keeper: class { count() {} }, div: element, svg: element, image: element, h_flex: element,
   ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
   spaces: () => [{ id: "s1", active: true, tabs: [{ id: "t1", name: "a" }, { id: "t2", name: "b", active: true }, { id: "t3", name: "c" }] }],
-  panes: () => [], run(command: string) { commands.push(command); }, openOverlay() {}, theme: () => ({}),
-  window: () => null, shared: () => null, layout: () => null, settings: () => ({ zoom: 1 }),
+  panes: () => [], agents: () => [], terminals: () => [], machines: () => [], run(command: string) { commands.push(command); }, openOverlay() {}, theme: () => ({}),
+  window: () => null, shared: () => null, setShared() {}, layout: () => null, settings: () => ({ zoom: 1 }),
   localStorage: { getItem: (key: string) => store[key] ?? null, setItem(key: string, value: string) { store[key] = value; } },
 };
-const Tabs = new Function(...Object.keys(values), source.replace(/^import .*;\n/gm, "").replace("export default class Tabs", "return class Tabs"))(...Object.values(values));
+const Tabs = new Function(...Object.keys(values), tableSource + source.replace(/^import .*;\n/gm, "").replace("export default class Tabs", "return class Tabs"))(...Object.values(values));
 
 let now = 1_000_000;
 function wheel() {
@@ -113,21 +117,21 @@ const label = new Function("View", `${source.replace(/^import .*;\n/gm, "").repl
 const claude = { program: { name: "Claude Code", key: "claude", agent: true }, title: "my-task" };
 
 test("opening an agent from the + menu leaves the tab label free to follow the shell and the next agent", async () => {
-  const menuSource = await readFile(new URL("../defaults/mods/new-menu/main.js", import.meta.url), "utf8");
   const launches: { name?: string; space: string; argv: string[] }[] = [];
   const globals = {
-    ...values, v_flex: element, keys: () => [], props: () => ({}), closeOverlay() {},
+    ...values, v_flex: element, home: () => "/home/test", keys: () => [], props: () => ({}), closeOverlay() {},
     run(command: string, args: typeof launches[number]) {
       expect(command).toBe("tab.new");
       launches.push(args);
     },
   };
-  const Menu = new Function(...Object.keys(globals), menuSource.replace(/^import .*;\n/gm, "").replace("export default class NewMenu", "return class NewMenu"))(...Object.values(globals));
+  const Menu = loadMod("defaults/mods/new-menu/main.js", "NewMenu", globals);
   const menu = new Menu();
+  menu.keys = { on: () => false, press() {} };
   menu.agents = [{ ...claude.program, run: ["claude"], installed: true }];
   const root: Element = menu.render();
-  (root.findById("claude")!.calls.on_click[0] as () => void)();
-  (root.calls.on_key_down[0] as Handler)({ key: "1", modifiers: {} });
+  (root.findById("menu-item-agent:claude")!.calls.on_click[0] as () => void)();
+  (root.calls.on_key_down[0] as (e: unknown, cx: unknown) => void)({ key: "1", modifiers: {} }, { stop_propagation() {} });
 
   expect(launches).toHaveLength(2);
   for (const launch of launches) {
@@ -176,120 +180,91 @@ test("a shell's title never replaces its tab's name", () => {
   expect(label({ name: "", named: false }, undefined)).toBe("Terminal");
 });
 
-const sheetSource = await readFile(new URL("../defaults/mods/sheet-tabs/main.js", import.meta.url), "utf8");
-
 function sheetTabs(tabIds: string[], hidden?: string[]) {
   let ids = tabIds;
-  const viewport = { width: 0, x: 0 };
+  let current = tabIds[0];
   const scrolledTo: number[] = [];
   const picked: string[] = [];
   const overlays: string[][] = [];
-  const scroll = {
-    scroll_to_item: (index: number) => scrolledTo.push(index),
-    offset: () => ({ x: viewport.x }),
-    viewport_size: () => ({ width: viewport.width }),
-  };
-  const path = { move_to: () => path, line_to: () => path, close: () => path, build() {} };
+  const scroll = { scroll_to_item: (index: number) => scrolledTo.push(index) };
   const globals = {
-    ...values, v_flex: element,
-    spaces: () => ids.length ? [{ active: true, tabs: ids.map(id => ({ id, named: true, name: id })) }] : [],
+    ...values, v_flex: element, Button: { new: () => element() },
+    spaces: () => ids.length ? [{ id: "s", name: "lumen", active: true, tabs: ids.map(id => ({ id, named: true, name: id, active: id === current })) }] : [],
     props: () => ({ hidden }), closeOverlay() {},
     run: (_command: string, { id }: { id: string }) => picked.push(id),
     openOverlay: ({ props }: { props: { hidden: string[] } }) => overlays.push(props.hidden),
     ScrollHandle: { new: () => scroll },
-    PathBuilder: { fill: () => path }, Background: { linear_gradient() {} },
-    globalThis: { window: { paint_path: element } },
     SIDEBAR: { id: "sidebar" }, findNode: () => null, rememberWidth() {}, sidebarMode: () => "rail",
+    checking: () => false, nextCommand: () => new Promise(() => {}), agents: () => [], terminals: () => [], machines: () => [], shared: () => null, focused: () => null,
   };
-  const SheetTabs = new Function(...Object.keys(globals), sheetSource.replace(/^import .*;\n/gm, "").replace("export default class Tabs", "return class Tabs"))(...Object.values(globals));
+  const SheetTabs = loadMod("defaults/mods/sheet-tabs/main.js", "Tabs", globals);
   const view = new SheetTabs();
-  const pending = new Set<() => void>();
+  let timers = 0;
   const cx = {
     focus_handle: () => ({ focus() {} }),
-    notify() {}, stop_propagation() {},
-    timer: { after(_ms: number, callback: (context: unknown) => void) {
-      const fire = () => { pending.delete(fire); callback(cx); };
-      pending.add(fire);
-      return { cancel: () => pending.delete(fire) };
-    } },
+    notify() {}, stop_propagation() {}, spawn(body: (cx: unknown) => unknown) { body(this); },
+    timer: { every() {}, after() { timers++; return { cancel() {} }; } },
   };
   view.init(undefined, cx);
   return {
-    render: (tabs = ids): Element => { ids = tabs; return view.render(cx); },
-    measureOnce: () => { for (const fire of [...pending]) fire(); },
-    pending, cx, viewport, scroll, scrolledTo, picked, overlays,
+    render: (tabs = ids, on = current): Element => { ids = tabs; current = on; return view.render(cx); },
+    timers: () => timers,
+    view, cx, scroll, scrolledTo, picked, overlays,
   };
+}
+
+// The bar, told how wide it and each tab it draws came out.
+function measured(sheet: ReturnType<typeof sheetTabs>, width: number, tabs?: string[], on?: string): Element {
+  const size = (root: Element, id: string, w: number) => (root.findById(id)?.calls.on_size_change?.[0] as ((size: { width: number }, cx: unknown) => void) | undefined)?.({ width: w }, sheet.cx);
+  let root = sheet.render(tabs, on);
+  size(root, "sheet-tab-row", width);
+  root = sheet.render();
+  for (const id of ["a", "b", "c", "d"]) size(root, `tab-${id}`, 120);
+  return sheet.render();
 }
 
 test("closing and moving tabs keeps overflow counts and popup targets tied to each tab", () => {
   const sheet = sheetTabs(["a", "b", "c", "d"]);
-  const size = (root: Element, id: string, width: number) => {
-    const handler = root.findById(id)!.calls.on_size_change[0] as (size: { width: number }, cx: unknown) => void;
-    handler({ width }, sheet.cx);
-  };
-  const clickMore = (root: Element, side: string, count: number) => {
-    const button = root.findById(`more-${side}`)!;
-    expect(button.calls.accessibility_label).toEqual([`${count} more tabs`]);
+  const counted = (root: Element, side: string) => {
+    const button = root.findById(`more-${side}`);
+    if (!button) return [];
     (button.calls.on_click[0] as () => void)();
+    const ids = sheet.overlays.at(-1)!;
+    expect(button.calls.accessibility_label).toEqual([`${ids.length} more tabs`]);
+    return ids;
   };
-  const root = sheet.render();
-  for (const [id, width] of [["a", 90], ["b", 70], ["c", 25], ["d", 35]] as const) size(root, `tab-slot-${id}`, width);
-  Object.assign(sheet.viewport, { x: 120, width: 100 });
-  sheet.measureOnce();
-  clickMore(sheet.render(), "left", 2);
-  expect(sheet.overlays.at(-1)).toEqual(["b", "a"]);
-
-  sheet.render(["b", "c", "d"]);
-  sheet.viewport.x = 30;
-  sheet.measureOnce();
-  const closed = sheet.render();
-  expect(closed.findById("more-right")).toBeUndefined();
-  clickMore(closed, "left", 1);
-  expect(sheet.overlays.at(-1)).toEqual(["b"]);
-
-  sheet.render(["b", "d", "c"]);
-  sheet.viewport.x = 0;
-  sheet.measureOnce();
-  const moved = sheet.render();
-  expect(moved.findById("more-left")).toBeUndefined();
-  clickMore(moved, "right", 2);
-  expect(sheet.overlays.at(-1)).toEqual(["d", "c"]);
+  const shown = (root: Element, ids: string[]) => ids.filter(id => root.findById(`tab-${id}`));
+  // Whatever is out of the bar is counted on its side, nearest first, and nothing else is.
+  const check = (root: Element, ids: string[], on: string) => {
+    const drawn = shown(root, ids);
+    expect(drawn).toContain(on);
+    expect([...counted(root, "left").reverse(), ...drawn, ...counted(root, "right")]).toEqual(ids);
+    expect(drawn.length).toBeLessThan(ids.length);
+  };
+  check(measured(sheet, 420), ["a", "b", "c", "d"], "a");
+  check(measured(sheet, 420, ["a", "b", "c", "d"], "d"), ["a", "b", "c", "d"], "d");
+  check(measured(sheet, 420, ["b", "c", "d"], "d"), ["b", "c", "d"], "d");
+  check(measured(sheet, 420, ["b", "d", "c"], "b"), ["b", "d", "c"], "b");
 });
 
-test("an empty or collapsed strip leaves no retry timer and measures again when laid out", () => {
-  const sheet = sheetTabs([]);
-  const resize = (root: Element, width: number) => {
-    const handler = root.findById("tab-scroll")!.calls.on_size_change[0] as (size: { width: number }, cx: unknown) => void;
-    handler({ width }, sheet.cx);
-  };
-  resize(sheet.render(), 0);
-  expect(sheet.pending.size).toBe(0);
-
-  const collapsed = sheet.render(["a"]);
-  expect(sheet.pending.size).toBe(1);
-  sheet.measureOnce();
-  expect(sheet.pending.size).toBe(0);
-
-  const tabResized = collapsed.findById("tab-slot-a")!.calls.on_size_change[0] as (size: { width: number }, cx: unknown) => void;
-  tabResized({ width: 100 }, sheet.cx);
-  sheet.viewport.width = 50;
-  resize(collapsed, 50);
-  sheet.measureOnce();
-  expect(sheet.render().findById("more-right")).toBeDefined();
-
-  resize(sheet.render(), 30);
-  expect(sheet.pending.size).toBe(1);
-  sheet.render([]);
-  expect(sheet.pending.size).toBe(0);
+test("an empty bar leaves no retry timer, and a closed tab's width goes with it", () => {
+  const sheet = sheetTabs(["a", "b"]);
+  measured(sheet, 420);
+  expect([...sheet.view.widths.keys()]).toEqual(["a", "b"]);
+  const empty = sheet.render([]);
+  expect([...sheet.view.widths.keys()]).toEqual([]);
+  expect(empty.findById("tab-new")).toBeUndefined();
+  expect(sheet.timers()).toBe(0);
 });
 
 test("a long overflow menu scrolls to the keyboard selection in both directions", () => {
-  const ids = Array.from({ length: 12 }, (_, i) => `tab-${i}`);
+  const ids = Array.from({ length: 20 }, (_, i) => `tab-${i}`);
   const sheet = sheetTabs(ids, ids);
   const root = sheet.render();
   expect(root.calls.track_scroll).toEqual([sheet.scroll]);
   const press = root.calls.on_key_down[0] as (event: { key: string }, cx: unknown) => void;
+  // Nothing is highlighted before a key moves: up starts at the end.
   for (const key of ["up", "down", "down", "up", "up", "enter"]) press({ key }, sheet.cx);
-  expect(sheet.scrolledTo).toEqual([11, 0, 1, 0, 11]);
-  expect(sheet.picked).toEqual(["tab-11"]);
+  expect(sheet.scrolledTo).toEqual([19, 0, 1, 0, 19]);
+  expect(sheet.picked).toEqual(["tab-19"]);
 });

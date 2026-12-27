@@ -6,7 +6,10 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, props, run, theme, home, layout } from "herdr";
+import { panes, props, run, theme, home, layout, openOverlay, agents, terminals, machines, shared, window } from "herdr";
+import { tick, watch } from "./esc.js";
+import { elapsed, reader, stateMark } from "./reason.js";
+import { Entrances, grown } from "./motion.js";
 
 // Match the first visible tab frame, including the active child of a stack.
 function paneFrame(node) {
@@ -36,24 +39,51 @@ function folder(cwd) {
 }
 
 export default class Pane extends View {
-  init() { this.hovered = false; }
+  init(_props, cx) {
+    this.motion = new Entrances(cx.timer);
+    // A working pane counts its turn to the second.
+    cx.timer.every(1000, (cx) => { if (this.counting && window()?.visible) cx.notify(); });
+    tick(this, cx);
+  }
 
   me() {
     return panes().find((p) => p.pane === props()?.pane);
   }
 
-  button(t, id, icon, command, args) {
+  // One round More button: split, zoom, close and the rest are in the pane menu,
+  // with their icons and shortcuts.
+  more(t, p, name) {
     return div()
-      .id(id)
-      .p(3)
-      .rounded(4)
+      .id(`ph-more-${p.pane}`)
+      .size(32)
+      .flex_none()
+      .flex()
+      .items_center()
+      .justify_center()
+      .rounded(16)
       .text_color(t.dim)
+      .cursor_pointer()
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .active((s) => s.opacity(0.7))
+      .accessibility_label(`More actions for ${name}`)
+      .tooltip("More")
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => {
         cx.stop_propagation();
-        run(command, args);
+        openOverlay({ mod: layout()?.terminal_menu ?? "menu", kind: "popup", ...(layout()?.terminal_menu ? { width: 260, height: 320 } : { width: 0 }),
+          props: { tab: "pane", target: { pane: p.pane, terminal: p.terminal } } });
       })
-      .child(svg(`mods/pane/${icon}.svg`).size(14));
+      .child(svg("mods/workspace-chrome/ellipsis.svg").size(20));
+  }
+
+  // The pane's state: its glyph and word, or the ring with how long the turn has run.
+  statusMark(t, terminal, seen) {
+    this.counting = seen.state === "working";
+    if (!seen.state || seen.state === "seen" || seen.state === "idle") return null;
+    const word = seen.state === "working" && seen.since ? elapsed(Date.now() - seen.since) : undefined;
+    // A state that changed brings its new glyph in where it stands.
+    const move = grown(`turned-${terminal}`, this.motion?.of("state", seen.state));
+    return stateMark(t, seen.state, word ? { word, move } : { move });
   }
 
   render(cx) {
@@ -61,8 +91,11 @@ export default class Pane extends View {
     const p = this.me();
     if (!p) return div();
     const name = p.name || ((p.program?.agent || p.program?.shell) && p.program.name) || p.title || p.program?.name || "shell";
-    const pic = icon(p.program, 14, t.dim);
-    const st = p.status;
+    const pic = icon(p.program, 16, t.dim);
+    const seen = reader(agents(), terminals(), machines(), shared("machines.link"), Date.now())(p.terminal);
+    // The note over the pane says what an Esc is doing (esc.js); the header keeps the state.
+    watch(this, p.terminal, seen);
+    const state = this.statusMark(t, p.terminal, seen);
     const pane = p.pane;
     const bottom = paneFrame(layout())?.header?.position === "bottom";
     return h_flex()
@@ -76,18 +109,11 @@ export default class Pane extends View {
       .when(!bottom, el => el.border_b(1))
       .border_color(t.border)
       .text_size(12)
-      .on_hover((hovered, cx) => { this.hovered = hovered; cx.notify(); })
       .on_click(() => run("pane.focus", { pane }))
       .when(Boolean(pic), (el) => el.child(pic))
       .child(div().flex_none().truncate().max_w(260).font_medium().text_color(t.foreground).child(name))
       .child(div().flex_1().truncate().text_color(t.dim).child(folder(p.cwd)))
-      .when(st === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
-      .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
-      .when(st === "done", el => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
-      .when(this.hovered, el => el
-        .child(this.button(t, `ph-r-${pane}`, "split-right", "pane.split", { direction: "right", pane }))
-        .child(this.button(t, `ph-d-${pane}`, "split-down", "pane.split", { direction: "down", pane }))
-        .child(this.button(t, `ph-z-${pane}`, p.zoomed ? "unzoom" : "zoom", "pane.zoom", { pane }))
-        .child(this.button(t, `ph-x-${pane}`, "close", "pane.close", { pane })));
+      .when(Boolean(state), el => el.child(state))
+      .child(this.more(t, p, name));
   }
 }

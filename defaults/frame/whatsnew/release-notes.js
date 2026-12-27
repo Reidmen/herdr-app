@@ -7,35 +7,31 @@ export function versionHeader(t, note) {
   const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const date = year && months[Number(month) - 1] && Number(day)
     ? `${months[Number(month) - 1]} ${Number(day)}` : note.date;
-  return h_flex().gap(10).items_center()
-    .child(div().text_size(15).font_semibold().text_color(t.foreground).child(`Herdr ${note.version}`))
-    .child(div().text_size(12).text_color(t.dim).child(date));
+  return h_flex().gap(8).items_center().text_size(14).line_height("18.9px").text_color(t.dim)
+    .child(`Herdr ${note.version}`).child(div().text_size(12.5).child(date));
 }
 
-export function releaseItems(t, note, { collapsed = false, width = 0, onSizeChange } = {}) {
-  const body = v_flex().id(`release-items-${note.version}`).gap(collapsed ? 8 : 16);
-  if (onSizeChange && !collapsed) body.on_size_change(onSizeChange);
+// What a release brought, one under the other: its picture, a name and what it
+// does. No boxes: space sets them apart. Then what it fixed, a line each.
+export function releaseItems(t, note, { width = 0, onSizeChange } = {}) {
+  const body = v_flex().id(`release-items-${note.version}`).w_full().gap(20);
+  if (onSizeChange) body.on_size_change(onSizeChange);
   const mediaWidth = width / settings().zoom;
-  const highlights = note.items.filter(item => !item.fixed);
-  for (const item of highlights) {
-    const card = v_flex().w_full().rounded(10).border_1().border_color(t.border).overflow_hidden();
-    if (!collapsed) for (const media of item.media) {
-      card.child(image(media.path).w_full().h(Math.max(1, mediaWidth - 2) * media.height / media.width).flex_none());
-    }
-    const text = v_flex().p(collapsed ? 10 : 14).gap(5);
-    if (item.headline) text.child(div().text_size(collapsed ? 12 : 14).font_semibold().text_color(t.foreground).child(item.headline));
-    if (item.detail && (!collapsed || !item.headline)) text.child(div().text_size(collapsed ? 12 : 13).line_height("20px").text_color(t.muted).child(item.detail));
-    body.child(card.child(text));
+  const picture = (media) => image(media.path).w_full().h(Math.max(1, mediaWidth) * media.height / media.width).flex_none().rounded(14);
+  const said = (text) => div().max_w(660).text_size(13).line_height("19px").text_color(t.muted).child(text);
+  const heading = (text) => div().text_size(14).line_height("20px").font_medium().text_color(t.foreground).child(text);
+  for (const item of note.items.filter((item) => !item.fixed)) {
+    body.child(v_flex().w_full().gap(2)
+      .children(item.media.map((media) => div().w_full().pb(10).child(picture(media))))
+      .when(Boolean(item.headline), (el) => el.child(heading(item.headline)))
+      .when(Boolean(item.detail), (el) => el.child(said(item.detail))));
   }
-  const fixes = note.items.filter(item => item.fixed);
-  if (fixes.length && !collapsed) {
-    const list = v_flex().gap(5)
-      .child(div().mb(3).text_size(11).font_medium().text_color(t.dim).child("Also fixed"));
-    for (const item of fixes) {
-      list.child(div().text_size(12).line_height("17px").text_color(t.muted).child(`• ${[item.headline, item.detail].filter(Boolean).join(" ")}`));
-      for (const media of item.media) list.child(image(media.path).w_full().h(Math.max(1, mediaWidth) * media.height / media.width));
-    }
-    body.child(list);
+  const fixes = note.items.filter((item) => item.fixed);
+  if (fixes.length) {
+    body.child(v_flex().w_full().gap(6).child(heading("Also fixed"))
+      .children(fixes.map((item) => v_flex().w_full().gap(10)
+        .child(said([item.headline, item.detail].filter(Boolean).join(" ")))
+        .children(item.media.map(picture)))));
   }
   return body;
 }

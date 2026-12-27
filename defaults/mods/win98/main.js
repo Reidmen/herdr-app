@@ -30,6 +30,11 @@ export default class Win98 extends View {
     this.role?.init?.(pr, cx);
   }
 
+  // However it was closed: by itself, a click beside it or a command.
+  async close() {
+    this.role?.closed?.();
+  }
+
   render(cx) {
     if (!this.role) return div().child(`win98: no role "${props()?.role}"`);
     return this.role.render(cx);

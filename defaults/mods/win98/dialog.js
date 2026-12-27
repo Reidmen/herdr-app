@@ -6,7 +6,7 @@
 //   shutdown  Shut Down Herdr: stand by, shut down, restart, MS-DOS mode
 //   logoff    back to the main layout
 //   about     About Herdr 98
-//   taskman   Close Program: every terminal, End Task kills it
+//   taskman   Close Program: every terminal by what it is on; End Task ends it, as Herdr asks
 //   display   Display Properties: scale, desktop color, sounds, assistant
 //   datetime  Date/Time Properties
 //   mycomputer, network, bin: Explorer-ish windows
@@ -15,11 +15,11 @@
 import { div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import {
-  props, closeOverlay, run, shared, setShared, terminals, spaces, agents, updates, hc, layout, openOverlay, home, settings,
+  props, closeOverlay, run, shared, setShared, terminals, panes, spaces, agents, updates, hc, layout, openOverlay, home, settings,
 } from "herdr";
 import {
   C, ASSETS, FONT, DOS, unit, root, win, bevel, button, field, well, label, plain, icon, programIcon, sfx, perform, etch,
-  scale, gradient, openDialog, dosPath, setApp,
+  scale, gradient, openDialog, dosPath, setApp, lookAgents, wordOf,
 } from "./kit.js";
 import { userName } from "./taskbar.js";
 
@@ -173,9 +173,10 @@ export default class Dialog {
       else return;
       if (!(m.control && e.key === "a")) this.fresh = false;
     } else if (this.kind === "shutdown" || this.kind === "taskman") {
-      const n = this.kind === "shutdown" ? 4 : this.tasks().length;
-      if (e.key === "down") (this.kind === "shutdown" ? (this.choice = (this.choice + 1) % n) : (this.sel = Math.min(n - 1, this.sel + 1)));
-      else if (e.key === "up") (this.kind === "shutdown" ? (this.choice = (this.choice + n - 1) % n) : (this.sel = Math.max(0, this.sel - 1)));
+      const n = 4, tasks = this.kind === "taskman" ? this.tasks() : [];
+      const step = (d) => { this.task = tasks[Math.max(0, Math.min(tasks.length - 1, this.taskAt(tasks) + d))]?.address ?? null; };
+      if (e.key === "down") (this.kind === "shutdown" ? (this.choice = (this.choice + 1) % n) : step(1));
+      else if (e.key === "up") (this.kind === "shutdown" ? (this.choice = (this.choice + n - 1) % n) : step(-1));
       else return;
     } else return;
     cx.stop_propagation();
@@ -245,17 +246,30 @@ export default class Dialog {
   }
 
   tasks() {
+    const look = lookAgents(), shown = panes();
+    // What it is on tells two of a kind apart: its pane's name, else its own, else an agent's title.
+    const task = (t, program) => [shown.find((p) => p.terminal === t.address)?.name, t.name, t.program?.agent ? t.title : null]
+      .find((name) => name && name.toLowerCase() !== program?.toLowerCase());
     return terminals()
       .filter((t) => t.state !== "finished")
-      .map((t) => ({ address: t.address, name: t.program?.name ?? t.name ?? t.address, program: t.program, status: t.status }));
+      .map((t) => {
+        const program = t.program?.name, on = task(t, program);
+        return { address: t.address, name: program && on ? `${program} - ${on}` : program ?? on ?? t.address, program: t.program, status: wordOf(look(t.address).state) };
+      });
   }
 
+  // The selection is a terminal, not a place: the list changes as programs come and go.
+  taskAt(tasks) {
+    return tasks.findIndex((t) => t.address === this.task);
+  }
+
+  // Ends the program that was selected, once Herdr has asked. When it is gone
+  // nothing is selected: a second Enter must not end the next one.
   endTask() {
-    const t = this.tasks()[this.sel];
+    const tasks = this.tasks(), t = tasks[this.taskAt(tasks)];
     if (!t) return;
     run("terminal.kill", { terminal: t.address });
     sfx("chord");
-    this.sel = Math.max(0, this.sel - 1);
   }
 
   // ---- pieces
@@ -494,7 +508,8 @@ export default class Dialog {
 
   renderTaskman(u) {
     const tasks = this.tasks();
-    if (this.sel >= tasks.length) this.sel = Math.max(0, tasks.length - 1);
+    if (this.task === undefined) this.task = tasks[0]?.address ?? null;
+    const at = this.taskAt(tasks);
     const list = v_flex()
       .id("tasks")
       .h(u(150))
@@ -507,9 +522,9 @@ export default class Dialog {
             .px(u(2))
             .gap(u(4))
             .items_center()
-            .when(i === this.sel, (el) => el.bg(C.select).text_color(C.selectText))
+            .when(i === at, (el) => el.bg(C.select).text_color(C.selectText))
             .on_click((e, cx) => {
-              this.sel = i;
+              this.task = t.address;
               if (e.click_count >= 2) {
                 this.close();
                 run("agent.focus", { terminal: t.address });
@@ -518,7 +533,7 @@ export default class Dialog {
             })
             .child(programIcon(u, t.program, 16))
             .child(div().flex_1().truncate().child(`${t.name}${t.status ? ` (${t.status})` : ""}`))
-            .child(div().text_color(i === this.sel ? C.selectText : C.gray).child(t.address)),
+            .child(div().text_color(i === at ? C.selectText : C.gray).child(t.address)),
         ),
       );
     return v_flex()
@@ -717,7 +732,7 @@ export default class Dialog {
       .children(
         items.map((it, i) =>
           v_flex()
-            .id(`ex-${i}`)
+            .id(`ex-${it.act?.run?.[1]?.id ?? it.label}`)
             .w(u(76))
             .items_center()
             .gap(u(2))
@@ -782,9 +797,9 @@ export default class Dialog {
   renderWelcome(u) {
     const items = [
       { icon: "programs", title: "Begin an Agent", text: "Herdr runs your coding agents in windows,\nlike it's 1998 and the future at once.\n\nStart one from Start > Programs > Agents,\nor open the Run box and type its name.", go: "&Run...", act: { dialog: { kind: "run", value: "claude" } } },
-      { icon: "help", title: "Discover Herdr 98", text: "The taskbar is your tabs. The folders on\nthe desktop are your spaces. Each window\nis a pane: double-click its title bar to\nmaximize it, or use _ to minimize the tab.\n\nCtrl+Esc opens the Start menu.", go: "&Help", act: { run: ["app.help", {}] } },
+      { icon: "help", title: "Discover Herdr 98", text: "The taskbar is your tabs. The folders on\nthe desktop are your spaces. Each window\nis a pane: double-click its title bar to\nmaximize it, or use _ to minimize the tab.\n\nThe Start button has the rest.", go: "&Help", act: { run: ["app.help", {}] } },
       { icon: "mines", title: "Play Mines", text: "Your agent is thinking.\nYou've earned a break.\n\nSolitaire is on the desktop too.", go: "&Play", act: { app: "mines" } },
-      { icon: "taskman", title: "Maintain Your Computer", text: "See every program Herdr runs, and end\nthe ones you don't need anymore.\n\nCtrl+Shift+Esc opens it anytime.", go: "&Open", act: { dialog: { kind: "taskman" } } },
+      { icon: "taskman", title: "Maintain Your Computer", text: "See every program Herdr runs, and end\nthe ones you don't need anymore.\n\nStart > Find > Agents... opens it too.", go: "&Open", act: { dialog: { kind: "taskman" } } },
       { icon: "logoff", title: "Leave Herdr 98", text: "Miss the future? Log Off takes you\nback to Herdr's normal layout.\nYour terminals keep running.", go: "&Log Off", act: { dialog: { kind: "logoff" } } },
     ];
     const it = items[this.sel] ?? items[0];

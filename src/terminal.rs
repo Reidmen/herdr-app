@@ -2,6 +2,8 @@
 //! with GPUI, keys and mouse encoded by libghostty-vt and sent back.
 
 mod drag_paths;
+mod pasted;
+mod upload;
 
 use crate::hc::{Core, Stream};
 use crate::vt::{self, CursorShape, Rgb, Select, Vt};
@@ -17,6 +19,11 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::task::Poll;
 use crate::links;
+use crate::pane_note;
+use crate::pane_strip;
+use pasted::Pasted;
+pub use pasted::clear_old as clear_old_pastes;
+use upload::Upload;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -113,6 +120,8 @@ pub enum TerminalEvent {
     ContextMenu(Point<Pixels>),
     /// Something the person asked for failed: an error toast.
     Notice { title: String, body: String },
+    /// The person pressed the action of the note over this pane.
+    NotePressed,
 }
 
 /// Rows of scrollback history as Ghostty's scrollbar reports them. `from_bottom`
@@ -202,6 +211,9 @@ pub struct TerminalView {
     /// That drag began with Shift+click on a selection: it moves the selection's end.
     extending: bool,
     published_selection: Option<vt::SelectionPositions>,
+    /// Shown through a small window (a peek): how large the screen is behind it,
+    /// and how much of its height shows.
+    glimpse: Option<(Size<Pixels>, Pixels)>,
     /// A scroll thumb drag is: the px into the thumb it was grabbed at.
     scrollbar_grab: Option<f32>,
     selection_pointer: Point<Pixels>,
@@ -217,9 +229,18 @@ pub struct TerminalView {
     link_click_resolver: Option<Task<()>>,
     /// Right-clicks go to the program when it takes the mouse (Shift: the menu).
     pub right_click_to_program: bool,
-    /// Files on their way to this terminal's machine for over a second: what
-    /// the pane says meanwhile, by send.
-    sending: Vec<(u64, &'static str)>,
+    /// Files on their way to this terminal's machine, those that just arrived,
+    /// and those that didn't, until they're sent again or the message they were
+    /// for has gone without them.
+    uploads: Vec<Upload>,
+    /// How to answer the agent here, or that its machine is away.
+    pub line: Option<pane_strip::Line>,
+    /// The line would hide the row the program waits in, so it isn't drawn.
+    line_out: bool,
+    /// Something was typed while its machine is away: the line says it wasn't sent.
+    pub unsent: bool,
+    /// What a mod left over the bottom of this pane.
+    pub note: Option<pane_note::Note>,
     grid: Rc<RefCell<Grid>>,
     focus: FocusHandle,
     was_focused: bool,
@@ -371,6 +392,43 @@ impl Grid {
     }
 }
 
+/// The room under the last row of a glimpse, as the guide's card has it.
+const GLIMPSE_FOOT: f32 = 12.0;
+
+/// How far a screen in a pane `height` tall moves up so that what lies `need`
+/// tall over the pane's foot covers no output and no cursor. The grid keeps its
+/// size, so no program is resized or draws itself again. `frame`: the one about
+/// to be painted, in the size it is painted in; `cursor`: where the next output
+/// goes, None while history is on screen. The second answer: whether that row
+/// stays in sight, which it doesn't in a program that fills its screen and waits
+/// at its top.
+fn lift(frame: &vt::Frame, cursor: Option<u16>, cell: Pixels, height: Pixels, need: Pixels) -> (Pixels, bool) {
+    let blank = |row: &[vt::Cell]| row.iter().all(|c| c.text.trim().is_empty() && c.bg.is_none());
+    let written = frame.rows.iter().rposition(|row| !blank(row)).map_or(0, |row| row + 1);
+    // An agent that hides the cursor still waits there.
+    let last = written.max(cursor.map_or(0, |row| usize::from(row) + 1));
+    let (_, pad) = pad();
+    let top = grid_top(height, cell, frame.rows.len());
+    let end = top + cell * last as f32;
+    // The rows keep the padding they have at the pane's edge.
+    let lift = (end + px(pad) - (height - need)).max(px(0.0));
+    (lift, cursor.is_none_or(|row| lift <= top + cell * f32::from(row)))
+}
+
+/// How tall the rows are that a glimpse leaves out, when its first `hidden` px are
+/// out of sight: a row that would be cut is left out whole.
+fn whole_rows(hidden: Pixels, cell: Pixels) -> Pixels {
+    cell * (hidden / cell).ceil().max(0.0)
+}
+
+/// Where a grid's first row starts in a pane `height` tall: rows rarely fill it
+/// exactly, and what is left goes above and below them.
+fn grid_top(height: Pixels, cell: Pixels, rows: usize) -> Pixels {
+    let (_, pad) = pad();
+    let spare = (f32::from(height) - 2.0 * pad - f32::from(cell) * rows as f32).max(0.0);
+    px(pad + (spare / 2.0).floor())
+}
+
 /// A cell in device pixels.
 fn device_cell(cell: Size<Pixels>, scale: f32) -> (u32, u32) {
     let px = |v: Pixels| (f32::from(v) * scale).round().max(1.0) as u32;
@@ -410,6 +468,7 @@ impl TerminalView {
             selecting: false,
             extending: false,
             published_selection: None,
+            glimpse: None,
             scrollbar_grab: None,
             selection_pointer: Point::default(),
             selection_scroll: None,
@@ -421,7 +480,11 @@ impl TerminalView {
             link_resolver: None,
             link_click_resolver: None,
             right_click_to_program: false,
-            sending: Vec::new(),
+            uploads: Vec::new(),
+            line: None,
+            line_out: false,
+            unsent: false,
+            note: None,
             grid: Rc::new(RefCell::new(Grid {
                 padding: None,
                 vt: Vt::new(size_hint.0.max(2), size_hint.1.max(1)),
@@ -634,7 +697,7 @@ impl TerminalView {
     fn set_title(&mut self, title: &str, cx: &mut Context<Self>) {
         let shown = shown_title(title);
         if shown != self.title {
-            self.title = shown.into_owned();
+            self.title = shown;
             cx.emit(TerminalEvent::TitleChanged);
         }
     }
@@ -914,80 +977,188 @@ impl TerminalView {
             }).detach();
             return;
         }
-        self.put_there(paths, false, cx);
+        self.put_there(paths, None, cx);
     }
 
     /// Copies files to this terminal's machine (`hc put`) and pastes their
-    /// paths there; `copies`: the local files were only for sending.
-    fn put_there(&self, paths: Vec<std::path::PathBuf>, copies: bool, cx: &mut Context<Self>) {
+    /// paths there; `copy`: the local file made only for sending.
+    fn put_there(&mut self, paths: Vec<std::path::PathBuf>, copy: Option<Arc<Pasted>>, cx: &mut Context<Self>) {
         if let Err(body) = drag_paths::validate_upload(&paths) {
             return drag_paths::unavailable(body);
         }
+        // A newer send replaces what an older one left to say.
+        self.end_uploads(|upload| matches!(upload.state, upload::State::Sending), cx);
         let addr = self.address.clone();
         static SENDS: AtomicU64 = AtomicU64::new(0);
         let send = SENDS.fetch_add(1, Ordering::Relaxed);
-        let label = match (copies, paths.len()) {
-            (true, _) => "Sending image…",
-            (false, 1) => "Sending file…",
-            _ => "Sending files…",
-        };
-        let done = Rc::new(Cell::new(false));
-        let shown = done.clone();
+        self.uploads.push(Upload {
+            id: send,
+            machine: addr.split_once('/').map_or_else(String::new, |(machine, _)| machine.to_owned()),
+            count: paths.len(),
+            bytes: None,
+            since: std::time::Instant::now(),
+            copy: copy.clone(),
+            preview: None,
+            state: upload::State::Sending,
+            shown: false,
+        });
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(1)).await;
-            if !shown.get() {
-                let _ = this.update(cx, |this, cx| {
-                    this.sending.push((send, label));
-                    cx.notify();
-                });
+            // The card's time runs while the files go.
+            while this.update(cx, |this, cx| {
+                let going = this.uploads.iter_mut().find(|u| u.id == send && matches!(u.state, upload::State::Sending));
+                going.map(|upload| { upload.shown = true; cx.notify(); }).is_some()
+            }).unwrap_or(false) {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
             }
         })
         .detach();
+        let (pictures, held) = (paths.clone(), copy.clone());
         cx.spawn(async move |this, cx| {
-            let (there, refused) = cx
-                .background_executor()
-                .spawn(async move {
-                    let (mut there, mut refused) = (Vec::new(), Vec::new());
-                    for p in &paths {
-                        let name = || if copies { "the pasted image".to_owned() } else { p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned() };
-                        if let Some(why) = drag_paths::upload_refusal(p) {
-                            refused.push((name(), why.to_owned()));
-                            continue;
-                        }
-                        let path = match crate::wsl::linux_path_if_active(p) {
-                            Ok(path) => path,
-                            Err(e) => {
-                                tracing::warn!("cannot send dropped path: {e}");
-                                refused.push((name(), e));
-                                continue;
-                            }
-                        };
-                        let out = crate::core_bin::command().args(["put", "--json", &addr]).arg(path).output();
-                        if copies {
-                            let _ = std::fs::remove_file(p);
-                        }
-                        match out.map_err(|e| e.to_string()).and_then(|o| put_answer(&o.stdout, &o.stderr)) {
-                            Ok(path) => there.push(path),
-                            Err(why) => refused.push((name(), why)),
-                        }
-                    }
-                    (there, refused)
-                })
-                .await;
-            // A closed pane is gone here: its paths go nowhere.
+            let (bytes, preview) = cx.background_executor().spawn(async move {
+                let _held = held;
+                (upload::size(&pictures), upload::preview(&pictures))
+            }).await;
             let _ = this.update(cx, |this, cx| {
-                done.set(true);
-                this.sending.retain(|(s, _)| *s != send);
-                cx.notify();
-                if !there.is_empty() {
-                    this.paste_paths(there);
-                }
-                if let Some((title, body)) = refusal_notice(&refused) {
-                    cx.emit(TerminalEvent::Notice { title, body });
+                if let Some(upload) = this.uploads.iter_mut().find(|u| u.id == send) {
+                    upload.preview = preview;
+                    upload.bytes = bytes;
+                    cx.notify();
                 }
             });
         })
         .detach();
+        cx.spawn(async move |this, cx| {
+            // The copy is this send's too: it is there until the machine has it,
+            // and gone after that even when the pane closed meanwhile.
+            let copied = copy.is_some();
+            let sent = cx.background_executor().spawn(async move {
+                let _copy = copy;
+                put_files(&addr, paths, copied)
+            }).await;
+            // A closed pane is gone here: its paths go nowhere.
+            let _ = this.update(cx, |this, cx| this.sent(send, sent, cx));
+        })
+        .detach();
+    }
+
+    /// Takes down the uploads that don't pass, and their pictures.
+    fn end_uploads(&mut self, keep: impl Fn(&Upload) -> bool, cx: &mut Context<Self>) {
+        for upload in self.uploads.extract_if(.., |upload| !keep(upload)) {
+            cx.notify();
+            if let Some(preview) = upload.preview {
+                // After this update, so the window being updated drops it too.
+                cx.defer(move |cx| cx.drop_image(preview, None));
+            }
+        }
+    }
+
+    /// What a send came to: paths typed in for what arrived, a way to try again
+    /// for what didn't, and why for what can't be sent at all.
+    fn sent(&mut self, send: u64, sent: Sent, cx: &mut Context<Self>) {
+        cx.notify();
+        let arrived = sent.there.len();
+        if arrived > 0 {
+            self.paste_paths(sent.there);
+        }
+        if let Some(upload) = self.uploads.iter_mut().find(|u| u.id == send) {
+            upload.shown = true;
+            upload.count = arrived;
+            upload.state = if sent.failed.is_empty() { upload::State::Attached } else { upload::State::Failed(sent.failed) };
+        }
+        // Only what can't be sent at all: the notice below says it.
+        self.end_uploads(|u| u.id != send || u.count > 0 || matches!(u.state, upload::State::Failed(_)), cx);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(3)).await;
+            let _ = this.update(cx, |this, cx| this.end_uploads(|u| u.id != send || matches!(u.state, upload::State::Failed(_)), cx));
+        })
+        .detach();
+        if let Some((title, body)) = refusal_notice(&sent.refused) {
+            cx.emit(TerminalEvent::Notice { title, body });
+        }
+    }
+
+    fn retry_attach(&mut self, cx: &mut Context<Self>) {
+        let failed = self.uploads.iter_mut().rev().find_map(|u| match &mut u.state {
+            upload::State::Failed(failed) => Some((std::mem::take(failed), u.copy.clone())),
+            _ => None,
+        });
+        if let Some((failed, copy)) = failed {
+            self.put_there(failed.into_iter().map(|(path, _)| path).collect(), copy, cx);
+        }
+    }
+
+    /// Files that didn't arrive are no longer waited for.
+    pub fn forget_failed_uploads(&mut self, cx: &mut Context<Self>) {
+        self.end_uploads(|u| !matches!(u.state, upload::State::Failed(_)), cx);
+    }
+
+    /// How much of the pane's foot must stay in sight: the lines under the
+    /// output, and a note over them (Send Esc again).
+    pub fn foot_height(&self) -> Pixels {
+        self.under_height() + crate::settings::z(if self.note.is_some() { pane_note::ROOM } else { 0.0 })
+    }
+
+    /// The top and bottom of the row the next output goes to, where it was drawn last.
+    pub fn cursor_line(&self) -> Option<(Pixels, Pixels)> {
+        let grid = self.grid.borrow();
+        let top = grid.origin.y + grid.cell.height * f32::from(grid.vt.cursor_row()?);
+        Some((top, top + grid.cell.height))
+    }
+
+    /// How tall what lies under the terminal's output is.
+    pub fn under_height(&self) -> Pixels {
+        let line = self.shown_line().map_or(px(0.0), |_| pane_strip::height());
+        line + self.upload().map_or(px(0.0), Upload::height)
+    }
+
+    /// The line under the output, while there is room for it.
+    fn shown_line(&self) -> Option<&pane_strip::Line> {
+        self.line.as_ref().filter(|_| !self.line_out)
+    }
+
+    /// The upload this pane shows: one that failed waits for an answer, else the last.
+    fn upload(&self) -> Option<&Upload> {
+        let shown = || self.uploads.iter().rev().filter(|u| u.shown);
+        shown().find(|u| matches!(u.state, upload::State::Failed(_))).or_else(|| shown().next())
+    }
+
+    /// What lies under the terminal's last output (`under_height` tall).
+    fn under(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let line = self.shown_line().map(|line| pane_strip::render(line, self.unsent));
+        let card = self.upload().map(|u| u.render(cx.listener(|this, _, _, cx| this.retry_attach(cx)), cx.listener(|this, _, _, cx| this.forget_failed_uploads(cx))));
+        let parts: Vec<_> = [line, card].into_iter().flatten().collect();
+        if parts.is_empty() {
+            return None;
+        }
+        // Part of this pane, and none of the terminal's cells: a press here gives
+        // the pane the keyboard or opens its menu, and reaches the program never
+        // (a middle one would paste into it).
+        let under = div()
+            .debug_selector(|| "under-terminal".to_owned())
+            .flex()
+            .flex_col()
+            .on_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                match ev.button {
+                    MouseButton::Left => {
+                        this.focus.focus(window, cx);
+                        this.grid.borrow().request_fit();
+                        cx.notify();
+                    }
+                    MouseButton::Right => cx.emit(TerminalEvent::ContextMenu(ev.position)),
+                    _ => {}
+                }
+            }))
+            .children(parts);
+        Some(under.into_any_element())
+    }
+
+    /// Shows only the last lines of a screen of `size`, `shown` tall, from its
+    /// left edge: the program keeps a screen it can work with.
+    pub fn show_glimpse(&mut self, size: Size<Pixels>, shown: Pixels, cx: &mut Context<Self>) {
+        self.glimpse = Some((size, shown));
+        cx.notify();
     }
 
     /// Text as a paste; copied files (Finder, a clipboard manager's image) as
@@ -997,6 +1168,7 @@ impl TerminalView {
         if let Some(paths) = copied_files(&item) {
             self.dropped(paths, cx);
         } else if let Some(text) = item.text() {
+            if self.holds_input(cx) { return; }
             let bytes = self.grid.borrow().vt.paste_bytes(&text);
             self.send(&bytes);
         } else if item.entries().iter().any(|e| matches!(e, ClipboardEntry::Image(_))) {
@@ -1011,7 +1183,7 @@ impl TerminalView {
         }
         let text = if cfg!(windows) { cx.read_from_clipboard().and_then(|c| c.text()) } else { None };
         let bytes = paste_image_fallback(&mut self.grid.borrow_mut().vt, text.as_deref());
-        if let Some(bytes) = bytes {
+        if let Some(bytes) = bytes && !self.holds_input(cx) {
             self.send(&bytes);
         }
     }
@@ -1019,12 +1191,12 @@ impl TerminalView {
     /// An agent on another machine reads that machine's clipboard, so this
     /// one's image goes there as a file, and its path is pasted. A local
     /// program reads the clipboard itself: nothing to do.
-    fn send_image(&self, cx: &mut Context<Self>) -> bool {
+    fn send_image(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.address.contains('/') {
             return false;
         }
-        let Some(path) = cx.read_from_clipboard().and_then(|item| image_file(&item)) else { return false };
-        self.put_there(vec![path], true, cx);
+        let Some(copy) = cx.read_from_clipboard().and_then(|item| image_file(&item)) else { return false };
+        self.put_there(vec![copy.path().to_owned()], Some(copy), cx);
         true
     }
 
@@ -1237,9 +1409,24 @@ impl TerminalView {
             // leak its keystrokes into the shell running in this terminal.
             return;
         }
+        if ev.keystroke.key == "enter" && !ev.keystroke.modifiers.modified() {
+            // The message goes as it is: files that didn't arrive are not part of it.
+            self.forget_failed_uploads(cx);
+        }
         if self.send_key_event(ev, false, cx) {
             cx.stop_propagation();
         }
+    }
+
+    /// Whether what is typed can't reach the program now: its machine is away.
+    /// The first key says so under the pane; none is kept to be sent later.
+    fn holds_input(&mut self, cx: &mut Context<Self>) -> bool {
+        let away = matches!(self.line, Some(pane_strip::Line::Away { .. }));
+        if away && !self.unsent {
+            self.unsent = true;
+            cx.notify();
+        }
+        away
     }
 
     fn send_key_event(&mut self, ev: &KeyDownEvent, force_alt: bool, cx: &mut Context<Self>) -> bool {
@@ -1250,7 +1437,7 @@ impl TerminalView {
         }
         let bytes = key_bytes_with_alt_override(&mut self.grid.borrow_mut().vt, ev, force_alt);
         if let Some(bytes) = bytes {
-            self.send(&bytes);
+            if !self.holds_input(cx) { self.send(&bytes); }
             return true;
         }
         false
@@ -1303,6 +1490,13 @@ impl TerminalView {
 
     pub fn text_rows(&self, from: u64, count: u64) -> vt::TextRows {
         self.grid.borrow().vt.text_rows(from, count)
+    }
+
+    /// What the program here asked the terminal for, as an editor, a pager or an agent
+    /// does: a screen of its own, the arrows as keys, pasted text marked as such.
+    pub fn asked_for(&self) -> (bool, bool, bool) {
+        let g = self.grid.borrow();
+        (g.vt.alt_screen(), g.vt.cursor_keys(), g.vt.marks_pastes())
     }
 
     /// History scroll metrics for mods (`panes().scroll`). None on the alternate screen.
@@ -1699,8 +1893,13 @@ fn scrollbar_row_at(total: u64, len: u64, track: f32, min: f32, top: f32) -> usi
 /// A title as it's shown: an agent's spinner in front of it (`\u{2733} Fix the
 /// tests`, braille dots) is no part of it, nor braille dots after a short
 /// prefix (`\u{03c0} \u{2839} task`). Herdr draws its own, and a title that
-/// spins would redraw every mod that shows titles, 10 times a second.
-pub(crate) fn shown_title(title: &str) -> std::borrow::Cow<'_, str> {
+/// spins would redraw every mod that shows titles, 10 times a second. A program
+/// writes it, so it is `plain` text.
+pub(crate) fn shown_title(title: &str) -> String {
+    crate::model::plain(&unspun(title), crate::model::MESSAGE_MAX)
+}
+
+fn unspun(title: &str) -> std::borrow::Cow<'_, str> {
     use std::borrow::Cow;
     // Frames agents spin, not status icons (\u{2713} build stays): braille dots,
     // Claude Code's stars and its half circles.
@@ -1789,7 +1988,51 @@ fn copied_files(item: &ClipboardItem) -> Option<Vec<std::path::PathBuf>> {
     })
 }
 
-/// The clipboard's image saved to a file of its own, for its path to be pasted.
+/// What a send came to.
+#[derive(Default)]
+struct Sent {
+    /// Paths on the terminal's machine.
+    there: Vec<String>,
+    /// Local files to try again, each with why it failed.
+    failed: Vec<upload::Failure>,
+    /// What can't be sent at all, and why.
+    refused: Vec<(String, String)>,
+}
+
+fn put_files(address: &str, paths: Vec<std::path::PathBuf>, copies: bool) -> Sent {
+    let mut sent = Sent::default();
+    for p in paths {
+        let name = || if copies { "the pasted image".to_owned() } else { upload::file_name(&p) };
+        if let Some(why) = drag_paths::upload_refusal(&p) {
+            sent.refused.push((name(), why.to_owned()));
+            continue;
+        }
+        let path = match crate::wsl::linux_path_if_active(&p) {
+            Ok(path) => path,
+            Err(e) => {
+                tracing::warn!("cannot send dropped path: {e}");
+                sent.refused.push((name(), e));
+                continue;
+            }
+        };
+        let out = crate::core_bin::command().args(["put", "--json", address]).arg(path).output();
+        let unanswered = out.as_ref().is_ok_and(|o| put_unanswered(&o.stderr));
+        match out.map_err(|e| e.to_string()).and_then(|o| put_answer(&o.stdout, &o.stderr)) {
+            Ok(there) => sent.there.push(there),
+            Err(why) => {
+                tracing::warn!("hc put {address}: {why}");
+                sent.failed.push((p, (!unanswered).then_some(why)));
+            }
+        }
+    }
+    sent
+}
+
+/// Whether a refused put is a machine that couldn't be reached.
+fn put_unanswered(stderr: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(stderr).is_ok_and(|v| v["error"]["kind"] == "unavailable")
+}
+
 /// `hc put --json`'s answer: the path there, or why it refused (on stderr).
 fn put_answer(stdout: &[u8], stderr: &[u8]) -> Result<String, String> {
     let json = |b: &[u8]| serde_json::from_slice::<serde_json::Value>(b).unwrap_or_default();
@@ -1808,14 +2051,15 @@ fn refusal_notice(refused: &[(String, String)]) -> Option<(String, String)> {
         [] => None,
         [(name, why)] => Some((format!("Couldn't send {name}"), why.clone())),
         many => {
-            let mut why: Vec<&str> = many.iter().map(|(_, w)| w.as_str()).collect();
-            why.dedup();
-            Some((format!("Couldn't send {} files", many.len()), why.join("; ")))
+            let same = many.iter().all(|(_, why)| *why == many[0].1);
+            let why = if same { many[0].1.clone() } else { many.iter().map(|(name, why)| format!("{name}: {why}")).collect::<Vec<_>>().join("\n") };
+            Some((format!("Couldn't send {} files", many.len()), why))
         }
     }
 }
 
-fn image_file(item: &ClipboardItem) -> Option<std::path::PathBuf> {
+/// The clipboard's image saved to a file of its own, for its path to be pasted.
+fn image_file(item: &ClipboardItem) -> Option<Arc<Pasted>> {
     let image = item.entries().iter().find_map(|e| match e {
         ClipboardEntry::Image(i) => Some(i),
         _ => None,
@@ -1828,10 +2072,7 @@ fn image_file(item: &ClipboardItem) -> Option<std::path::PathBuf> {
         ImageFormat::Svg => "svg",
         _ => "png",
     };
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
-    let path = std::env::temp_dir().join(format!("herdr-paste-{stamp}.{ext}"));
-    std::fs::write(&path, bytes).ok()?;
-    Some(path)
+    Pasted::new(&bytes, ext).map_err(|e| tracing::warn!("cannot keep the pasted image: {e}")).ok()
 }
 
 fn paste_image_bytes(format: ImageFormat, bytes: &[u8]) -> Option<(ImageFormat, std::borrow::Cow<'_, [u8]>)> {
@@ -2172,7 +2413,7 @@ fn map_key(key: &str) -> Option<(GhosttyKey, bool, Option<char>)> {
     Some((code, shifted, Some(base)))
 }
 
-fn ligature_features(enabled: bool) -> FontFeatures {
+pub(crate) fn ligature_features(enabled: bool) -> FontFeatures {
     static FEATURES: std::sync::LazyLock<[FontFeatures; 2]> = std::sync::LazyLock::new(|| {
         [0, 1].map(|value| FontFeatures(Arc::new(vec![("calt".into(), value), ("liga".into(), value), ("dlig".into(), 0)])))
     });
@@ -2768,6 +3009,12 @@ const BAND_CELLS: usize = 4;
 #[cfg(test)]
 mod padding_tests;
 
+/// The ground of a line that has one all along, if it has.
+fn line_ground(row: &[vt::Cell]) -> Option<Rgb> {
+    let ground = row.first()?.bg?;
+    row.iter().all(|cell| cell.bg == Some(ground)).then_some(ground)
+}
+
 fn padding_background(frame: &vt::Frame, previous: Option<Option<Rgb>>) -> Option<Option<Rgb>> {
     let (top, rest) = frame.rows.split_first()?;
     if let Some(previous) = previous {
@@ -2904,14 +3151,13 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     let mut g = grid.borrow_mut();
     let cell = g.cell;
     let metrics = cell_metrics(window);
-    let (pad_x, pad_y) = pad();
-    // Rows rarely fill the height exactly: split what's left above and below.
-    let spare = (f32::from(bounds.size.height) - 2.0 * pad_y - f32::from(cell.height) * g.vt.rows as f32).max(0.0);
+    let (pad_x, _) = pad();
+    let top = grid_top(bounds.size.height, cell.height, usize::from(g.vt.rows));
     let scale = window.scale_factor();
     let frame = frame.unwrap_or_else(|| g.vt.frame());
     let padding = g.padding.as_ref().filter(|_| frame.alt_screen).map(|padding| padding.choice.flatten());
     let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
-    let origin = bounds.origin + point(px(pad_x), px(pad_y + (spare / 2.0).floor()));
+    let origin = bounds.origin + point(px(pad_x), top);
     let origin = point(snap(origin.x), snap(origin.y));
     g.origin = origin;
     let held = g.vt.render_hold_deadline().is_some();
@@ -2947,7 +3193,6 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     let marked = g.marked.clone();
     drop(g);
 
-    window.paint_quad(fill(bounds, hsla(frame.bg).opacity(crate::settings::get().terminal_opacity)));
     let at = |x: usize, y: usize| origin + point(cell.width * x as f32, cell.height * y as f32);
     // Edges round to device pixels, so cells side by side meet without seams.
     let snap_box = |b: Bounds<Pixels>| {
@@ -2993,6 +3238,18 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
                 window.paint_quad(fill(b, color));
             }
         });
+    }
+
+    // A line that is one colour from end to end (a diff's) is drawn to the pane's
+    // edges, as the guide does.
+    if padding.is_none() {
+        for (y, row) in frame.rows.iter().enumerate() {
+            let Some(color) = line_ground(row) else { continue };
+            let (from, to) = (at(0, y), at(row.len(), y + 1));
+            for side in [Bounds::from_corners(point(bounds.left(), from.y), point(from.x, to.y)), Bounds::from_corners(point(to.x, from.y), point(bounds.right(), to.y))] {
+                window.paint_quad(fill(snap_box(side), hsla(color)));
+            }
+        }
     }
 
     // Each row's drawing is built once and painted again while the row is the
@@ -3248,7 +3505,7 @@ impl EntityInputHandler for TerminalView {
         // be a way around that (see `key_down`); with the terminal focused,
         // input methods type into the program as usual.
         if !self.find_field_focused(window, cx) {
-            self.send(text.as_bytes());
+            if !self.holds_input(cx) { self.send(text.as_bytes()); }
         }
         cx.notify();
     }
@@ -3338,6 +3595,13 @@ impl Render for TerminalView {
             format!("{} matches", search_progress.total)
         };
         let address = self.address.clone();
+        let (strips, under) = (self.under(cx), self.under_height());
+        let note = self.note.as_ref().map(|note| pane_note::render(note, under, cx.listener(|_, _, _, cx| cx.emit(TerminalEvent::NotePressed))));
+        let glimpse = self.glimpse.is_some();
+        let hidden = self.glimpse.map_or(px(0.0), |(size, shown)| (size.height - shown).max(px(0.0)) + crate::settings::z(GLIMPSE_FOOT) - px(pad().1));
+        let (line, line_out) = (self.line.as_ref().map_or(px(0.0), |_| pane_strip::height()), self.line_out);
+        // What always lies there; the line only where it hides nothing.
+        let need = under - self.shown_line().map_or(px(0.0), |_| line) + crate::settings::z(if note.is_some() { pane_note::ROOM } else { 0.0 }) + hidden;
 
         div()
             .id(SharedString::from(format!("term-{}", self.address)))
@@ -3345,8 +3609,10 @@ impl Render for TerminalView {
             .key_context("Terminal")
             .size_full()
             .relative()
+            .overflow_hidden()
             // Below 1, the layout's background shows through (cells a program colors stay solid).
-            .bg(hsla(vt::theme().bg).opacity(crate::settings::get().terminal_opacity))
+            // A glimpse is part of the card it is shown on: that is its ground, corners and all.
+            .when(!glimpse, |d| d.bg(hsla(vt::theme().bg).opacity(crate::settings::get().terminal_opacity)))
             .on_action(cx.listener(|this, a: &herdr_shell::action::ShellAction, window, cx| {
                 if this.find_field_focused(window, cx) {
                     let action: Option<Box<dyn gpui::Action>> = match a.id() {
@@ -3429,7 +3695,7 @@ impl Render for TerminalView {
                     #[cfg(target_os = "linux")]
                     if let Some(text) = _cx.read_from_primary().and_then(|item| item.text()).filter(|text| !text.is_empty()) {
                         let bytes = this.grid.borrow().vt.paste_bytes(&text);
-                        this.send(&bytes);
+                        if !this.holds_input(_cx) { this.send(&bytes); }
                     }
                     #[cfg(target_os = "windows")]
                     this.paste(_cx);
@@ -3444,7 +3710,10 @@ impl Render for TerminalView {
                     this.mouse(GHOSTTY_MOUSE_ACTION_MOTION, None, ev.position, ev.modifiers);
                 }
             }))
-            .child(
+            .child(div().absolute().left_0().top_0().map(|d| match self.glimpse {
+                Some((size, _)) => d.w(size.width).h(size.height),
+                None => d.size_full(),
+            }).child(
                 canvas(
                     move |bounds, window, _cx| {
                         let (cols, rows) = grid_size(bounds.size, cell);
@@ -3457,6 +3726,25 @@ impl Render for TerminalView {
                                 let _ = view.update(cx, |_, cx| cx.notify());
                             });
                         }
+                        // Worked out here, once the grid has the size it is painted in: the
+                        // rows of the size before say nothing about these.
+                        let mut frame = grid.frame_for_padding();
+                        let area = bounds;
+                        let mut bounds = bounds;
+                        if need + line > px(0.0) {
+                            let shown = frame.get_or_insert_with(|| grid.vt.frame());
+                            let up = |need| lift(shown, grid.vt.cursor_row(), cell.height, bounds.size.height, need);
+                            let (whole, in_sight) = up(need + line);
+                            // With no room for the line it steps aside: the header says the same.
+                            let no_room = line > px(0.0) && !in_sight;
+                            if no_room != line_out {
+                                let view = fit_view.clone();
+                                window.on_next_frame(move |_, cx| {
+                                    let _ = view.update(cx, |this, cx| { this.line_out = no_room; cx.notify(); });
+                                });
+                            }
+                            bounds.origin.y -= if no_room { up(need).0 } else { whole };
+                        }
                         let mut content = bounds;
                         if foreign {
                             let (pad_x, pad_y) = pad();
@@ -3467,11 +3755,23 @@ impl Render for TerminalView {
                                 content.size.height = (cell.height * f32::from(grid.vt.rows) + px(2.0 * pad_y)).min(bounds.size.height);
                             }
                         }
-                        (grid.frame_for_padding(), content, foreign)
+                        // A glimpse, and a screen that moved up, show whole rows: what is left
+                        // of the height is over the first.
+                        let mut shown = content;
+                        if glimpse || bounds.origin.y < area.origin.y {
+                            let first = bounds.origin.y + grid_top(content.size.height, cell.height, usize::from(grid.vt.rows));
+                            shown.origin.y = first + whole_rows(area.origin.y - first, cell.height);
+                            shown.size.height = content.bottom() - shown.origin.y;
+                        }
+                        (frame.unwrap_or_else(|| grid.vt.frame()), bounds, content, shown, foreign)
                     },
-                    move |bounds, (frame, content, foreign), window, cx| {
-                        window.with_content_mask(Some(ContentMask { bounds: content }), |window| {
-                            paint_grid(content, &grid_paint, focused, frame, window, cx);
+                    move |_, (frame, bounds, content, shown, foreign), window, cx| {
+                        // The ground is the whole pane's; the rows keep to what is shown of them.
+                        if !glimpse {
+                            window.paint_quad(fill(content, hsla(frame.bg).opacity(crate::settings::get().terminal_opacity)));
+                        }
+                        window.with_content_mask(Some(ContentMask { bounds: shown }), |window| {
+                            paint_grid(content, &grid_paint, focused, Some(frame), window, cx);
                         });
                         if foreign {
                             paint_size_hatch(bounds, content, window);
@@ -3539,7 +3839,7 @@ impl Render for TerminalView {
                     },
                 )
                 .size_full(),
-            )
+            ))
             .when(show_fit, |d| {
                 use crate::settings::color;
                 d.child(
@@ -3706,21 +4006,12 @@ impl Render for TerminalView {
                         .child(format!("[{why}]")),
                 )
             })
-            .when_some(self.sending.last(), |d, (_, label)| {
-                d.child(
-                    div()
-                        .absolute()
-                        .bottom_2()
-                        .left_3()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .bg(crate::settings::color("raised"))
-                        .text_color(hsla(vt::theme().fg))
-                        .text_xs()
-                        .child(*label),
-                )
+            .when_some(strips, |d, strips| {
+                d.child(div().absolute().left_0().right_0().bottom_0()
+                    .bg(hsla(vt::theme().bg))
+                    .child(strips))
             })
+            .children(note)
     }
 }
 
@@ -4124,6 +4415,257 @@ mod tests {
             assert_eq!(root.first.read(cx).search_query, "alpha");
             assert_eq!(root.second.read(cx).search_query, "beta");
         });
+    }
+
+    #[gpui::test]
+    fn an_upload_says_how_it_went_and_can_be_sent_again(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+
+        struct Root(Entity<super::TerminalView>);
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.0.clone())
+            }
+        }
+
+        assert!(super::put_unanswered(br#"{"error":{"kind":"unavailable","message":"vps is unreachable"}}"#));
+        assert!(!super::put_unanswered(br#"{"error":{"kind":"invalid_params","message":"file over 8 MB"}}"#));
+
+        cx.update(gpui_base::init);
+        let (root, cx) = cx.add_window_view(|_, cx| Root(cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "vps/t1".into(), (40, 6), cx))));
+        let view = root.read_with(cx, |root, _| root.0.clone());
+        let words = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            assert_eq!(cx.debug_bounds("upload").is_some(), view.read_with(cx, |view, _| view.upload().is_some()));
+            view.read_with(cx, |view, _| view.upload().map(|u| u.words()))
+        };
+        // One in flight, as put_there leaves it, and what the machine said to it.
+        let send = |cx: &mut VisualTestContext, copy: Option<std::sync::Arc<super::Pasted>>, sent: super::Sent| view.update(cx, |view, cx| {
+            view.end_uploads(|_| false, cx);
+            view.uploads.push(super::Upload { id: 7, machine: "vps".into(), count: 1, bytes: None, since: std::time::Instant::now(), copy, preview: None, state: super::upload::State::Sending, shown: false });
+            view.sent(7, sent, cx);
+        });
+        let image = super::Pasted::new(b"png", "png").unwrap();
+        let path = image.path().to_owned();
+        let failed = |why: Option<&str>| super::Sent { failed: vec![(path.clone(), why.map(str::to_owned))], ..Default::default() };
+        send(cx, Some(image), failed(None));
+        assert_eq!(words(cx), Some(("Not attached", vec!["vps did not answer".to_owned()])));
+        assert!(path.exists() && cx.debug_bounds("retry-attach").is_some(), "kept for another try");
+        // Its x puts it away for good, and the copy with it.
+        let hide = cx.debug_bounds("hide-attach").unwrap().center();
+        cx.simulate_click(hide, gpui::Modifiers::default());
+        assert_eq!(words(cx), None);
+        let image = super::Pasted::new(b"png", "png").unwrap();
+        let path = image.path().to_owned();
+        let failed = |why: Option<&str>| super::Sent { failed: vec![(path.clone(), why.map(str::to_owned))], ..Default::default() };
+        send(cx, Some(image), failed(None));
+        words(cx);
+        cx.executor().advance_clock(std::time::Duration::from_secs(60));
+        assert!(words(cx).is_some(), "it waits for an answer");
+        // Typing goes on beside it; the message sent without it ends it, and
+        // removes the copy made for sending.
+        cx.update(|window, cx| { let focus = view.read(cx).focus.clone(); focus.focus(window, cx); });
+        cx.simulate_keystrokes("a");
+        assert!(path.exists() && words(cx).is_some());
+        cx.simulate_keystrokes("enter");
+        assert_eq!(words(cx), None);
+        assert!(!path.exists());
+
+        send(cx, None, failed(Some("at most 8 MB per put")));
+        assert_eq!(words(cx), Some(("Not attached", vec!["Too large, 8 MB at most".to_owned()])));
+
+        send(cx, None, super::Sent { there: vec!["/tmp/photo.jpg".into()], ..Default::default() });
+        assert_eq!(words(cx), Some(("Attached", vec!["vps".to_owned()])));
+        cx.executor().advance_clock(std::time::Duration::from_secs(4));
+        assert_eq!(words(cx), None, "the good news leaves on its own");
+    }
+
+    #[gpui::test]
+    fn a_pasted_image_goes_when_its_pane_closes_while_it_is_sent(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
+        let view = cx.update(|_, cx| cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "vps/t1".into(), (40, 6), cx)));
+        let image = super::Pasted::new(b"png", "png").unwrap();
+        let path = image.path().to_owned();
+        // A name no machine has: whatever `hc` says, nothing can arrive.
+        view.update(cx, |view, cx| {
+            view.address = "no-such-machine-herdr-test/t1".into();
+            view.put_there(vec![path.clone()], Some(image), cx);
+        });
+        assert!(path.exists(), "being sent");
+        drop(view);
+        // An entity goes with the next update.
+        cx.update(|_, _| {});
+        cx.run_until_parked();
+        cx.executor().advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+        assert!(!path.exists(), "nothing is left in the temp folder");
+    }
+
+    #[gpui::test]
+    fn a_press_under_the_terminal_focuses_it_and_types_nothing(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+
+        struct Root(Entity<super::TerminalView>, FocusHandle);
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.0.clone()).child(div().track_focus(&self.1))
+            }
+        }
+
+        cx.update(gpui_base::init);
+        let (root, cx) = cx.add_window_view(|_, cx| Root(cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "vps/t1".into(), (40, 6), cx)), cx.focus_handle()));
+        let view = root.read_with(cx, |root, _| root.0.clone());
+        let menus = std::rc::Rc::new(std::cell::Cell::new(0));
+        let opened = menus.clone();
+        let _menus = cx.update(|_, cx| cx.subscribe(&view, move |_, event, _| if let super::TerminalEvent::ContextMenu(_) = event { opened.set(opened.get() + 1) }));
+        view.update(cx, |view, cx| {
+            // The program takes the mouse and pastes in brackets.
+            view.grid.borrow_mut().vt.write(b"\x1b[?1000h\x1b[?1006h");
+            view.grid.borrow_mut().channel = Some(1);
+            view.right_click_to_program = true;
+            view.line = Some(crate::pane_strip::Line::Asking(crate::model::Kind::Permission));
+            view.uploads.push(super::Upload { id: 1, machine: "vps".into(), count: 1, bytes: None, since: std::time::Instant::now(), copy: None, preview: None, state: super::upload::State::Sending, shown: true });
+            cx.notify();
+        });
+        #[cfg(target_os = "linux")]
+        cx.update(|_, cx| cx.write_to_primary(ClipboardItem::new_string("rm -rf /".into())));
+        cx.run_until_parked();
+        for part in ["pane-line", "upload"] {
+            let at = cx.debug_bounds(part).unwrap().center();
+            cx.update(|window, cx| { let other = root.read(cx).1.clone(); other.focus(window, cx); });
+            for button in [MouseButton::Middle, MouseButton::Right, MouseButton::Navigate(NavigationDirection::Back), MouseButton::Left] {
+                view.read_with(cx, |view, _| view.typed_at.set(None));
+                cx.simulate_mouse_down(at, button, Modifiers::default());
+                cx.simulate_mouse_up(at, button, Modifiers::default());
+                view.read_with(cx, |view, _| assert!(view.typed_at.get().is_none(), "{part}: {button:?} reached the program"));
+            }
+            cx.update(|window, cx| assert!(view.read(cx).focus.is_focused(window), "a click on {part} focuses its terminal"));
+        }
+        assert_eq!(menus.get(), 2, "a right one opens the pane's menu");
+    }
+
+    #[test]
+    fn only_a_line_of_one_colour_from_end_to_end_reaches_the_panes_edges() {
+        let mut vt = crate::vt::Vt::new(12, 4);
+        // A diff's line, erased to its end in its colour; a prompt's coloured part; text.
+        vt.write(b"\x1b[48;2;57;20;21m19 - a\x1b[K\x1b[0m\r\n\x1b[44m dir \x1b[0m $\r\nplain");
+        let grounds: Vec<_> = vt.frame().rows.iter().map(|row| super::line_ground(row)).collect();
+        assert_eq!(grounds, [Some(crate::vt::Rgb(57, 20, 21)), None, None, None]);
+    }
+
+    /// The guide's card shows three lines, 8 under its head and 12 over its edge.
+    #[test]
+    fn a_glimpse_shows_whole_rows() {
+        use gpui::px;
+        let rows = |hidden: f32, cell: f32| f32::from(super::whole_rows(px(hidden), px(cell)));
+        assert_eq!([rows(0.0, 18.0), rows(1.0, 18.0), rows(18.0, 18.0), rows(29.0, 18.0), rows(-5.0, 18.0)], [0.0, 18.0, 18.0, 36.0, 0.0]);
+        // In the card's 73 px: three rows of 18 are left, and 7 over them.
+        let (shown, foot, screen) = (73.0, super::GLIMPSE_FOOT, 30.0 * 18.0);
+        let hidden = screen + foot - shown;
+        assert_eq!((screen - rows(hidden, 18.0), rows(hidden, 18.0) - hidden), (54.0, 7.0));
+    }
+
+    #[test]
+    fn a_line_under_the_terminal_covers_no_output() {
+        use gpui::px;
+        let (_, pad) = super::pad();
+        // Six rows of 16 in a pane that they fill.
+        let height = px(6.0 * 16.0 + 2.0 * pad);
+        let mut vt = crate::vt::Vt::new(40, 6);
+        let mut lift = |bytes: &[u8]| {
+            vt.write(bytes);
+            let frame = vt.frame();
+            super::lift(&frame, vt.cursor_row(), px(16.0), height, px(32.0))
+        };
+        // Room under the output: the screen stays where it is.
+        assert_eq!(lift(b"one line"), (px(0.0), true));
+        // Output down to the last row: it moves up by the line's height.
+        assert_eq!(lift(b"\r\n2\r\n3\r\n4\r\n5\r\nlast"), (px(32.0), true));
+        // The cursor waits on a blank row under the output: it stays in view.
+        assert_eq!(lift(b"\x1b[2J\x1b[Hone line\x1b[6;1H"), (px(32.0), true));
+        assert_eq!(lift(b"\x1b[5;1H"), (px(16.0), true));
+        // Hidden, it is still where the program waits.
+        assert_eq!(lift(b"\x1b[6;1H\x1b[?25l"), (px(32.0), true));
+        // A program that fills its screen and waits at its top: there is no room for a line.
+        assert_eq!(lift(b"\x1b[?25h\x1b[?1049h\x1b[6;1Hstatus\x1b[1;1H"), (px(32.0), false));
+        assert_eq!(lift(b"\x1b[3;1H"), (px(32.0), true));
+    }
+
+    /// The pane is resized, split, zoomed or given another font while it asks:
+    /// its last row and its cursor stand over the line in the frame that shows it.
+    #[gpui::test]
+    fn a_line_covers_no_output_in_the_first_frame_of_a_new_size(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+
+        struct Root(Entity<super::TerminalView>);
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.0.clone())
+            }
+        }
+
+        cx.update(gpui_base::init);
+        let (root, cx) = cx.add_window_view(|_, cx| Root(cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 6), cx))));
+        let view = root.read_with(cx, |root, _| root.0.clone());
+        view.update(cx, |view, cx| {
+            view.line = Some(crate::pane_strip::Line::Asking(crate::model::Kind::Permission));
+            cx.notify();
+        });
+        // The last row with something on it, or the cursor's, ends over the line.
+        let clear = |cx: &mut VisualTestContext, what: &str| {
+            let line = cx.debug_bounds("under-terminal").unwrap().top();
+            view.read_with(cx, |view, _| {
+                let grid = view.grid.borrow();
+                let written = (0..grid.vt.rows).rev().find(|r| grid.vt.viewport_row(*r).unwrap().iter().any(|c| !c.text.trim().is_empty())).unwrap();
+                let last = written.max(grid.vt.cursor_row().unwrap());
+                let end = grid.origin.y + grid.cell.height * f32::from(last + 1);
+                assert!(end <= line, "{what}: row {last} of {} ends at {end:?}, the line starts at {line:?}", grid.vt.rows);
+                let cursor = grid.origin.y + grid.cell.height * f32::from(grid.vt.cursor_row().unwrap());
+                assert!(cursor >= px(0.0), "{what}: the cursor is in sight");
+            });
+        };
+        let write = |cx: &mut VisualTestContext, bytes: &[u8]| {
+            view.update(cx, |view, cx| { view.grid.borrow_mut().vt.write(bytes); cx.notify(); });
+            cx.run_until_parked();
+        };
+        let next = |cx: &mut VisualTestContext| for _ in 0..2 {
+            cx.update(|window, cx| { window.simulate_next_frame(cx); window.draw(cx).clear(cx); });
+            cx.run_until_parked();
+        };
+        cx.simulate_resize(size(px(600.0), px(640.0)));
+        write(cx, "output\r\n".repeat(24).as_bytes());
+        write(cx, b"  3. No\r\nEsc to cancel");
+        clear(cx, "room under it");
+        // A smaller window, a split, a zoomed pane given back: fewer rows, all of them full.
+        for (width, height) in [(600.0, 420.0), (300.0, 420.0), (300.0, 260.0), (600.0, 640.0), (600.0, 200.0)] {
+            cx.simulate_resize(size(px(width), px(height)));
+            clear(cx, &format!("{width} x {height}"));
+        }
+        // Another text size: the same pane, other rows.
+        let before = crate::settings::get();
+        for terminal_size in [22.0, 9.0, 17.0] {
+            crate::settings::set(crate::settings::Settings { font_size: terminal_size, ..(*before).clone() });
+            view.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            clear(cx, &format!("text of {terminal_size}"));
+        }
+        crate::settings::set((*before).clone());
+        // A program with the screen to itself, down to its last row.
+        write(cx, b"\x1b[?1049h\x1b[2J\x1b[999;1Hstatus line");
+        clear(cx, "a program's own screen");
+        for height in [520.0, 180.0, 400.0] {
+            cx.simulate_resize(size(px(600.0), px(height)));
+            write(cx, b"\x1b[2J\x1b[999;1Hstatus line");
+            clear(cx, &format!("its own screen, {height}"));
+        }
+        // It waits at its top: the line steps aside, and is back when there is room.
+        write(cx, b"\x1b[H");
+        next(cx);
+        assert!(cx.debug_bounds("under-terminal").is_none(), "no room for the line");
+        write(cx, b"\x1b[999;1H");
+        next(cx);
+        clear(cx, "room again");
     }
 
     #[gpui::test]
@@ -5553,6 +6095,12 @@ mod tests {
     }
 
     #[test]
+    fn a_title_is_plain_text() {
+        assert_eq!(super::shown_title("\u{2839} Run \u{202e}gpj.exe\u{7}\u{200b}"), "Run gpj.exe");
+        assert_eq!(super::shown_title(&"a".repeat(100_000)).chars().count(), crate::model::MESSAGE_MAX);
+    }
+
+    #[test]
     fn a_titles_spinner_is_not_part_of_it() {
         use super::shown_title;
         assert_eq!(shown_title("\u{2733} Fix the tests"), "Fix the tests", "Claude Code's");
@@ -5944,6 +6492,9 @@ mod tests {
         let two = refusal_notice(&[("a.mp4".into(), why.clone()), ("b.mov".into(), why.clone())]).unwrap();
         assert_eq!(two.0, "Couldn't send 2 files");
         assert_eq!(two.1, why);
+        // Two reasons: each file has its own.
+        let mixed = refusal_notice(&[("a.mp4".into(), why.clone()), ("src".into(), "it is a folder".into())]).unwrap();
+        assert_eq!(mixed.1, format!("a.mp4: {why}\nsrc: it is a folder"));
     }
 
     #[test]

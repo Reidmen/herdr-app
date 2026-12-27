@@ -5,15 +5,20 @@
 //! anything: keys, mods, menus and agents all run them.
 
 use crate::hc::Core;
+mod arrive;
 mod corners;
+mod empty;
 mod floats;
 mod movable;
+mod page;
 mod pane_drag;
 mod pane_size;
 mod titlebar;
 
 use crate::layout::{Axis, Background as Paint, Content, Divider, Fit, HeaderContent, Kind, Line, Node, PaneFrame, Size as Span};
 use crate::model::{self, Tab, Model};
+use crate::pane_strip;
+use crate::ui;
 use crate::mods::{self, Found, Instance, Request};
 use crate::settings;
 use crate::layout_sync;
@@ -32,6 +37,46 @@ use std::time::{Duration, Instant, SystemTime};
 
 const HEADER_HEIGHT: f32 = 30.0;
 const HANDLE: f32 = 6.0;
+/// The card that shows a helper without a pane: its width, height and header.
+const PEEK: (f32, f32, f32) = (380.0, 111.0, 36.0);
+const PEEK_SCREEN: &str = "ovterminal-peek/screen";
+/// How long after a key that closed or chose something the same key keeps out of a
+/// terminal. Some systems tell a held key as let go and pressed, over and over:
+/// that comes sooner than any finger.
+const ANSWERED: Duration = Duration::from_millis(500);
+const REPEATS: Duration = Duration::from_millis(30);
+/// The longest wait of a system before a held key comes again; without one the key
+/// was let go where nobody heard it.
+const HELD: Duration = Duration::from_secs(2);
+
+/// See `answered_twice`.
+struct Answered {
+    key: String,
+    /// Until when another press of the same key doesn't reach a terminal.
+    until: Instant,
+    /// When the press that answered came last (a held key comes again), and when
+    /// the key was let go since.
+    last: Instant,
+    up: Option<Instant>,
+}
+
+impl Answered {
+    fn new(key: &str, now: Instant) -> Self {
+        Self { key: key.to_owned(), until: now + ANSWERED, last: now, up: None }
+    }
+
+    /// Whether this press of the key is one too many: the one that answered, still
+    /// held down, or another within half a second of it. Nothing but the first
+    /// press sets that time, so no later one is ever kept for long.
+    fn holds(&mut self, now: Instant) -> bool {
+        let held = match self.up {
+            None => now - self.last < HELD,
+            Some(up) => now - up < REPEATS,
+        };
+        if held { (self.last, self.up) = (now, None); }
+        held || now < self.until
+    }
+}
 
 // The three native buttons plus their trailing breathing room (also used by the tabs mod).
 const TRAFFIC_LIGHT_WIDTH: f32 = 64.0;
@@ -61,6 +106,11 @@ fn traffic_light_divider_inset(n: &Node, axis: Axis, index: usize, macos: bool, 
     }).reduce(f32::min).unwrap_or(0.0)
 }
 
+/// The title of every close question: what is closed, by its name where it has one.
+fn close_title(what: &str, name: &str) -> String {
+    if name.is_empty() { format!("Close this {what}?") } else { format!("Close {what} \"{name}\"?") }
+}
+
 fn separator_line(row: bool, width: f32, color: Hsla, top: f32) -> Div {
     div().bg(color)
         .when(row, |d| d.w(px(width)))
@@ -77,7 +127,7 @@ fn file(name: &str) -> PathBuf {
     mods::app_dir().join(name)
 }
 
-fn is_dark(a: gpui::WindowAppearance) -> bool {
+pub(crate) fn is_dark(a: gpui::WindowAppearance) -> bool {
     matches!(a, gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark)
 }
 
@@ -206,6 +256,18 @@ pub(crate) fn layout_names() -> Vec<String> {
 
 fn state_path(name: &str) -> PathBuf {
     file(&format!("layouts/.state/{name}.json"))
+}
+
+/// The look the main window will open with, for the screens before it: the
+/// person's, on the layout they last used.
+pub(crate) fn first_look(dark: bool) -> settings::Settings {
+    let person = settings::load_person().unwrap_or_default();
+    let name = mods::shared("layout").and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_else(|| "main".into());
+    let file: Node = std::fs::read_to_string(layout_path(&name)).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_else(|| default_layout(&name));
+    let mut chrome = file.clone();
+    read_state(&name).apply(&mut chrome);
+    let projected = chrome.project_options(&file, &chrome.resolve_options(&person.layouts[&name]), |_| true);
+    settings::Settings::compose(&person, &projected.as_ref().map_or(&chrome, |p| &p.tree).look, dark)
 }
 
 /// The clicks on a layout (layout_sync.rs), none if unreadable.
@@ -349,6 +411,29 @@ enum TerminalChange {
     Park,
 }
 
+/// A notice is a card, or one of those the pill counts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Toasted {
+    /// A card until then; None: until it expires.
+    Card(Option<Instant>),
+    /// On its way into the pill.
+    Folding,
+    Folded,
+}
+
+/// What is said of the notices that have no card.
+struct Waiting {
+    count: usize,
+    icon: &'static str,
+    tint: &'static str,
+    /// What the number is, in words.
+    about: String,
+    /// All of them are listed now.
+    open: bool,
+    /// The newest has a card beside the count.
+    shown: bool,
+}
+
 struct PendingTerminalChange {
     change: TerminalChange,
     reply: std::sync::mpsc::Receiver<Result<(), String>>,
@@ -386,12 +471,24 @@ enum OverlayKind {
     /// Stays until closed, moves where it's dropped, comes to the front when
     /// pressed (`movable.rs`). Never holds the keyboard on its own.
     Window,
+    /// A screen in the window, in place of the layout or one of its nodes (`page.rs`).
+    Page,
 }
 
 impl OverlayKind {
-    /// Dialogs and popups hold the keyboard while open (Esc closes them).
+    /// The frame around it.
+    fn over(self) -> ui::Over {
+        match self {
+            OverlayKind::Popup => ui::Over::Menu,
+            OverlayKind::Dialog => ui::Over::Dialog,
+            OverlayKind::Toast => ui::Over::Toast,
+            OverlayKind::Window | OverlayKind::Page => ui::Over::Window,
+        }
+    }
+
+    /// Dialogs, popups and pages hold the keyboard while open (Esc closes them).
     fn modal_keys(self) -> bool {
-        matches!(self, OverlayKind::Dialog | OverlayKind::Popup)
+        matches!(self, OverlayKind::Dialog | OverlayKind::Popup | OverlayKind::Page)
     }
 }
 
@@ -400,10 +497,22 @@ struct Overlay {
     kind: OverlayKind,
     slot: String,
     at: Point<Pixels>,
+    /// `at` is where a popup ends, not where it starts (`at.align: "right"`).
+    ends_at: bool,
     /// As designed; drawn at the current zoom. Up to 1: a share of the window.
     size: Size<f32>,
     expires: Option<Instant>,
+    /// A notice's place in the stack.
+    toast: Toasted,
+    /// A notice that a newer one took the card from before its time was over: it
+    /// gets the card back.
+    waits: bool,
+    /// A notice of something that failed: it leaves only once somebody saw it.
+    failed: bool,
     focus: FocusHandle,
+    /// What had the keyboard when it opened, when that was no pane: a field that is
+    /// being written in, another window. It gets it back.
+    back: Option<FocusHandle>,
     /// Blocks instead of one mod (terminals too), ids prefixed with the overlay's.
     layout: Option<Node>,
     /// `at: "top"`: centered, this far below the window's top.
@@ -414,12 +523,20 @@ struct Overlay {
     modal: bool,
     /// `frame: "none"`: no border, corners, shadow or background; the mod draws its own.
     bare: bool,
+    /// Another corner than its kind's, px at zoom 1.
+    radius: Option<f32>,
+    /// `at: "corner"`: a window that opens at the lower right, where notices do.
+    corner: bool,
+    /// The window behind it is dimmed: a dialog's always, unless it says otherwise.
+    dim: bool,
     /// A window: where its top left is (None: centered) and its name (`key`).
     place: Option<Point<Pixels>>,
     key: Option<String>,
     /// The app's own screen (a `frame-` mod: What's new, the welcome): only
     /// its own close ends it, never a layout switch.
     frame: bool,
+    /// A page: the layout node it takes the place of (None: the window).
+    over: Option<String>,
 }
 
 enum DividerResize {
@@ -537,6 +654,21 @@ pub struct AppWindow {
     copies: HashMap<String, Copy>,
     overlays: Vec<Overlay>,
     toast_scroll: ScrollHandle,
+    /// Every notice shows, until then: the person opened the pill.
+    toasts_open: Option<Instant>,
+    /// The pill has the keyboard.
+    toasts_focus: FocusHandle,
+    /// What the layout's bar was told of the notices that wait, and its last press.
+    told_bar: Option<Value>,
+    bar_pressed: Option<Value>,
+    /// When the notices' time was last counted.
+    toasts_at: Instant,
+    /// How far a layout's own notice and a peek stand above the lower edge this frame (`lines_in_corner`).
+    corner_lift: Pixels,
+    /// The layout's notices that stand higher still, over the row that is typed in (`staying`).
+    stay_lifts: Vec<(String, Pixels)>,
+    /// Where this frame's notices stack up from (`notices_from`).
+    notices_at: (Pixels, Pixels),
     folders: BTreeMap<String, Found>,
     link_handlers: Rc<RefCell<crate::links::Handlers>>,
     failed_link_enrollments: HashSet<String>,
@@ -592,8 +724,17 @@ pub struct AppWindow {
     documents_watching: bool,
     draining: bool,
     changing_terminals: HashSet<String>,
+    /// Machines that can't be reached, and since when.
+    away: HashMap<String, (pane_strip::AwayState, u64)>,
+    /// What mods left over panes.
+    notes: crate::pane_note::Notes,
     /// Closed terminals stay excluded until kill completes and a listing drops them.
     closing_terminals: HashMap<String, bool>,
+    /// Reads what a shell started (`shell_jobs.rs`); a test says what it finds.
+    jobs_of: JobsOf,
+    /// Closes whose shells are being read, and what was found of which, for the one that runs now.
+    closes_waiting: Vec<(&'static str, Value)>,
+    jobs_read: Option<((&'static str, Value), Jobs, Option<Vec<Shell>>)>,
     pending_terminals: std::collections::BTreeMap<String, PendingTerminalChange>,
     /// Each machine owns a document; the empty key is this core.
     documents: std::collections::BTreeMap<String, crate::mirror_sync::Slot>,
@@ -630,6 +771,10 @@ pub struct AppWindow {
     _tasks: Vec<Task<()>>,
     /// Gives the keyboard back when what had it leaves the screen (`restore_focus`).
     _focus_lost: Option<Subscription>,
+    /// Sees Escape and Enter before anything else does (`answered_twice`).
+    _answers: Option<Subscription>,
+    /// The Escape or Enter that something over a terminal took last.
+    answered: Option<Answered>,
     /// Remembers where the window is (`place.rs`); the write waiting to settle.
     _place: Option<Subscription>,
     place_write: Option<Task<()>>,
@@ -679,6 +824,14 @@ impl AppWindow {
             copies: HashMap::new(),
             overlays: Vec::new(),
             toast_scroll: ScrollHandle::new(),
+            toasts_open: None,
+            toasts_focus: cx.focus_handle(),
+            told_bar: None,
+            bar_pressed: mods::shared("notices.pressed"),
+            toasts_at: Instant::now(),
+            corner_lift: px(0.0),
+            stay_lifts: Vec::new(),
+            notices_at: (px(0.0), px(0.0)),
             folders: mods::scan(&BTreeMap::new()),
             link_handlers: Rc::default(),
             failed_link_enrollments: HashSet::new(),
@@ -714,11 +867,16 @@ impl AppWindow {
             launch_view: LaunchView::default(),
             navigation_revision: 0,
             checking_closed: false,
+            away: HashMap::new(),
+            notes: Default::default(),
             checking_adoptions: HashSet::new(),
             documents_watching: false,
             draining: false,
             changing_terminals: HashSet::new(),
             closing_terminals: HashMap::new(),
+            jobs_of: crate::shell_jobs::read,
+            closes_waiting: Vec::new(),
+            jobs_read: None,
             pending_terminals: Default::default(),
             documents: {
                 let mut local = crate::mirror_sync::Slot::default();
@@ -749,11 +907,18 @@ impl AppWindow {
             focus: cx.focus_handle(),
             _tasks: Vec::new(),
             _focus_lost: None,
+            _answers: None,
+            answered: None,
             _place: None,
             place_write: None,
             _visibility: None,
         };
         w._focus_lost = Some(cx.on_focus_lost(window, |this, window, cx| this.restore_focus(window, cx)));
+        let (this, here) = (cx.weak_entity(), window.window_handle());
+        w._answers = Some(cx.intercept_keystrokes(move |ev, window, cx| {
+            if window.window_handle() != here { return; }
+            if this.update(cx, |this, cx| this.answered_twice(&ev.keystroke, window, cx)).unwrap_or(false) { cx.stop_propagation(); }
+        }));
         w._place = Some(cx.observe_window_bounds(window, |this, window, cx| {
             if let Some(t) = crate::place::changed(window, cx) {
                 this.place_write = Some(t);
@@ -980,8 +1145,6 @@ impl AppWindow {
         Self::note_core(&w.core);
         w.sync(window, cx);
         w.restore_focus(window, cx);
-        // The first time the app opens: the frame's welcome (it sets
-        // "frame.welcomed" when you start or skip).
         cx.defer_in(window, |this, window, cx| this.open_kept_windows(window, cx));
         // 0.1.0 kept space colors under its own word.
         if mods::shared("space.colors").is_none()
@@ -989,10 +1152,13 @@ impl AppWindow {
         {
             mods::set_shared("space.colors".into(), c);
         }
+        // The empty window says what to do next, so nothing opens over it the first
+        // time. The welcome is a command (Help, the palette), and says so itself
+        // when it is finished or skipped.
         let first_install = mods::shared("frame.welcomed").is_none();
         crate::update_notes::started(first_install);
         if first_install {
-            cx.defer_in(window, |this, window, cx| this.open_welcome(window, cx));
+            mods::set_shared("frame.welcomed".into(), json!("not_shown"));
         } else if !crate::update_notes::spotlights().is_empty() {
             cx.defer_in(window, |this, window, cx| this.open_whats_new(false, window, cx));
         } else {
@@ -1030,17 +1196,46 @@ impl AppWindow {
             self.run("app.settings", json!({ "section": "updates" }), window, cx);
             return;
         }
-        let viewport = window.viewport_size();
-        let width = 880.0_f32.min((f32::from(viewport.width) / settings::zoom() - 24.0).max(1.0));
-        let height = 760.0_f32.min((f32::from(viewport.height) / settings::zoom() - 24.0).max(1.0));
-        let spec = json!({ "mod": "frame-whatsnew", "kind": "window", "width": width, "height": height, "props": { "notes": notes } });
-        self.open_overlay(mods::new_overlay_id(), spec, window, cx);
+        self.show_whats_new(json!(notes), window, cx);
+    }
+
+    fn show_whats_new(&mut self, notes: Value, window: &mut Window, cx: &mut Context<Self>) {
+        // The same notes are shown as they were left; others take the window's place.
+        if let Some((id, shown)) = self.own_window("frame-whatsnew").map(|(id, copy)| (id, copy.inst.props["notes"] == notes)) {
+            if shown && self.show_open_window("frame-whatsnew", cx) { return; }
+            self.close_overlay(&id, window, cx);
+        }
+        self.open_own_window(json!({ "mod": "frame-whatsnew", "width": 880, "height": 760, "props": { "notes": notes } }), window, cx);
+    }
+
+    /// The open window of the app's own mod `name`: its overlay and what it shows.
+    fn own_window(&self, name: &str) -> Option<(String, &Copy)> {
+        self.overlays.iter().filter(|o| o.kind == OverlayKind::Window)
+            .find_map(|o| self.copies.get(&o.slot).filter(|copy| copy.inst.name == name).map(|copy| (o.id.clone(), copy)))
+    }
+
+    /// A screen of the app's own that is open already comes to the front as it was left,
+    /// and is asked to take the keyboard (`focus` from `nextCommand()`): a second one
+    /// over it would keep the keyboard when it closes, and Esc then reaches neither.
+    fn show_open_window(&mut self, name: &str, cx: &mut Context<Self>) -> bool {
+        let Some((id, copy)) = self.own_window(name).map(|(id, copy)| (id, copy.id)) else { return false };
+        self.raise_window(&id, cx);
+        mods::send_command_to(copy, "focus");
+        true
     }
 
     fn open_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.show_open_window("frame-welcome", cx) { return; }
         // A window over the live app (nothing dims), centered and movable:
         // each step changes what's behind it, and a click beside it doesn't end it.
-        let spec = json!({ "mod": "frame-welcome", "kind": "window", "width": 660, "height": 600 });
+        self.open_own_window(json!({ "mod": "frame-welcome", "width": 660, "height": 600 }), window, cx);
+    }
+
+    /// A window of the app's own: it has a dialog's corner, and is never larger than the
+    /// app's window (`render_overlays`), so what it asks stays in reach.
+    fn open_own_window(&mut self, mut spec: Value, window: &mut Window, cx: &mut Context<Self>) {
+        spec["kind"] = json!("window");
+        spec["radius"] = json!(ui::Over::Dialog.corner());
         self.open_overlay(mods::new_overlay_id(), spec, window, cx);
     }
 
@@ -1346,6 +1541,9 @@ impl AppWindow {
         if other {
             self.close_windows(window, cx);
             self.drop_layout_copies(window, cx);
+            // The count was the old layout's to keep. Asked for like a mod does, so it
+            // goes after what those mods still asked for, and before the new ones do.
+            mods::request(Request::SetBadge(None));
         }
         self.load_layout(&next);
         #[cfg(target_os = "macos")]
@@ -1666,7 +1864,7 @@ impl AppWindow {
         if let Some(copy) = self.copies.remove(slot)
             && let (Some(runtime), Some(root)) = (&self.runtime, copy.root)
         {
-            runtime.close(&root, std::time::Instant::now() + Duration::from_millis(250), window, cx).detach();
+            mods::tidying(|| runtime.close(&root, std::time::Instant::now() + Duration::from_millis(250), window, cx)).detach();
         }
     }
 
@@ -1718,9 +1916,9 @@ impl AppWindow {
         let (terms, _) = self.visible();
         // A swapped-in terminal is drawn instead of its pane's own.
         let covered: HashSet<&str> = terms.iter().filter_map(|(slot, _)| slot.strip_suffix(SWAP)).collect();
-        let mut out: Vec<String> = terms.iter().filter(|(slot, _)| !covered.contains(slot.as_str())).map(|(_, a)| a.clone()).collect();
+        let mut out: Vec<String> = terms.iter().filter(|(slot, _)| !covered.contains(slot.as_str()) && !self.under_page(slot.strip_suffix(SWAP).unwrap_or(slot))).map(|(_, a)| a.clone()).collect();
         if self.shows_agent() {
-            out.extend(self.shown_agent());
+            out.extend(self.shown_agent().filter(|_| self.page().is_none()));
         }
         out
     }
@@ -1875,6 +2073,10 @@ impl AppWindow {
                     this.open_menu("pane", json!({ "pane": block.trim_end_matches(SWAP), "terminal": addr }), Some(*at), window, cx)
                 }
                 TerminalEvent::Notice { title, body } => this.error_notice(title, body, window, cx),
+                TerminalEvent::NotePressed => {
+                    this.notes.press(&addr);
+                    this.tell_note(&addr, cx);
+                }
             });
             let focus = view.read(cx).focus_handle().clone();
             if let Some(previous) = self.terms.insert(id, Term { view, address, focus, _sub: sub }) {
@@ -1888,6 +2090,10 @@ impl AppWindow {
                 t.view.read(cx).detach();
                 self.publish_selection(&t.address, window, cx);
             }
+        }
+        // What a pane says of a machine that is away depends on the layout's own notice.
+        if !self.away.is_empty() {
+            for t in self.terms.values() { self.tell_term(&t.view, &t.address, cx); }
         }
 
         // A mod copy lives while its slot is in the layout, hidden or not (an
@@ -2009,6 +2215,35 @@ impl AppWindow {
             .detach();
         }
         changed
+    }
+
+    /// Whether an Escape or Enter is one too many: something over the terminal (a
+    /// dialog, a menu, a page, the sidebar) just answered to that key, and pressed
+    /// twice, or held down, it would go on to the program below, where it cancels or
+    /// allows what an agent asks. Any other key or a click between them ends that, as
+    /// does the first press that reaches the program: from then on each one does.
+    fn answered_twice(&mut self, key: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if key.modifiers.modified() || !matches!(key.key.as_str(), "escape" | "enter") {
+            self.answered = None;
+            return false;
+        }
+        let now = Instant::now();
+        let holder = self.terms.iter().find(|(_, t)| t.view.read(cx).owns_keyboard_focus(window, cx));
+        let program = holder.is_some_and(|(_, t)| t.focus.is_focused(window));
+        // The card over the work closes on Escape as everything over it does: the
+        // helper in it goes on. Show is the way to its keys.
+        if program && key.key == "escape" && holder.is_some_and(|(slot, _)| slot == PEEK_SCREEN) {
+            self.close_overlay("terminal-peek", window, cx);
+            self.answered = Some(Answered::new(&key.key, now));
+            return true;
+        }
+        if !program {
+            self.answered = Some(Answered::new(&key.key, now));
+            return false;
+        }
+        let keep = self.answered.as_mut().is_some_and(|was| was.key == key.key && was.holds(now));
+        if !keep { self.answered = None; }
+        keep
     }
 
     /// The keyboard never ends up nowhere. When what had it leaves the screen (a
@@ -2141,6 +2376,7 @@ impl AppWindow {
         self.mod_stamps.borrow_mut().entry(copy.inst.name.clone()).or_insert_with(|| crate::files::mod_stamp(&folder.dir));
         match runtime.try_load(&folder.dir, window, cx) {
             Ok(root) => {
+                root.update(cx, |root, cx| root.set_one_of_many(true, cx));
                 if self.file_events.is_none() {
                     copy._watch = runtime.watch(&root, window, cx).map_err(|e| tracing::warn!("{}: no hot reload: {e:#}", copy.inst.name)).ok();
                 }
@@ -2194,7 +2430,7 @@ impl AppWindow {
     /// How a terminal shows (`program` for mods): its agent, else what it runs.
     fn program(&self, addr: &str) -> Value {
         let rec = self.live.get(addr).and_then(Value::as_object);
-        program_of(rec.and_then(|r| r.get("report")).unwrap_or(&Value::Null), rec.and_then(running_argv))
+        program_of(rec.and_then(|r| r.get("report")).unwrap_or(&Value::Null), rec.and_then(|r| r.get("records")), rec.and_then(running_argv))
     }
 
     fn publish_layout_options(&self) -> bool {
@@ -2491,6 +2727,7 @@ impl AppWindow {
             // Temporary machines are agents' short-lived sandboxes: the app leaves them out.
             let kept = || machines["machines"].as_array().into_iter().flatten().filter(|m| m["temporary"] != true);
             let states = kept().filter_map(|m| Some((m["name"].as_str()?, m["state"].as_str()?))).collect::<HashMap<_, _>>();
+            self.note_away(kept());
             for machine in kept() {
                 let Some(name) = machine["name"].as_str() else { continue };
                 let state = machine["state"].as_str().unwrap_or("unavailable");
@@ -2581,11 +2818,67 @@ impl AppWindow {
         let cwd = self.cwds.get(addr).map(std::path::PathBuf::from);
         let record = self.live.get(addr);
         let to_program = record.and_then(|r| r.pointer("/labels/herdr.right-click")).and_then(Value::as_str) == Some("program");
-        view.update(cx, |v, _| {
+        let (line, note) = (self.pane_line(addr), self.notes.of(addr).cloned());
+        view.update(cx, |v, cx| {
+            // It asks something new: what was said about an earlier message is over.
+            if v.line != line && matches!(line, Some(pane_strip::Line::Asking(_))) {
+                v.forget_failed_uploads(cx);
+            }
+            if !matches!(line, Some(pane_strip::Line::Away { .. })) { v.unsent = false; }
+            if v.line != line || v.note != note {
+                (v.line, v.note) = (line, note);
+                cx.notify();
+            }
             v.cwd = cwd;
             v.link_handlers = self.link_handlers.clone();
             v.right_click_to_program = to_program;
         });
+    }
+
+    /// Keeps the mod in `slot` inside the round frame around it.
+    fn fit_corner(&self, slot: &str, corner: Pixels, cx: &mut Context<Self>) {
+        if let Some(root) = self.copies.get(slot).and_then(|copy| copy.root.as_ref()) {
+            root.update(cx, |root, cx| root.set_corner(corner, cx));
+        }
+    }
+
+    /// Shows a terminal's note, or that it is gone, wherever the terminal is on screen.
+    fn tell_note(&self, addr: &str, cx: &mut Context<Self>) {
+        for t in self.terms.values().filter(|t| t.address == addr) {
+            self.tell_term(&t.view, addr, cx);
+        }
+    }
+
+    /// The line under a terminal: that its machine is away, else how to answer
+    /// what it asks.
+    fn pane_line(&self, addr: &str) -> Option<pane_strip::Line> {
+        if let Some((machine, _)) = addr.split_once('/')
+            && let Some((state, since_ms)) = self.away.get(machine)
+        {
+            return Some(pane_strip::Line::Away { machine: machine.to_owned(), state: *state, since_ms: *since_ms, told: self.tells_away() });
+        }
+        let request = model::Request::of(self.live.get(addr)?)?;
+        (request.kind != model::Kind::Error).then_some(pane_strip::Line::Asking(request.kind))
+    }
+
+    /// Whether the layout itself says which machine is away, and why.
+    fn tells_away(&self) -> bool {
+        self.visible().1.iter().any(|(_, inst)| inst.name.starts_with("machine-notice"))
+    }
+
+    /// Notes which machines can't be reached and since when: the time of the
+    /// first listing that said so, however often it retries.
+    fn note_away<'a>(&mut self, machines: impl IntoIterator<Item = &'a Value>) {
+        let mut away = HashMap::new();
+        for machine in machines {
+            let Some(name) = machine["name"].as_str() else { continue };
+            let Some(state) = pane_strip::AwayState::of(machine["state"].as_str().unwrap_or("unavailable")) else { continue };
+            let since = self.away.get(name).map(|(_, since)| *since)
+                .or_else(|| machine["since_ms"].as_u64().filter(|&ms| ms > 0))
+                .unwrap_or_else(model::now_ms);
+            away.insert(name.to_owned(), (state, since));
+        }
+        self.away = away;
     }
 
     fn terminals_listed(&mut self, v: Value, window: &mut Window, cx: &mut Context<Self>) {
@@ -2594,13 +2887,22 @@ impl AppWindow {
         for t in list.as_array_mut().into_iter().flatten() {
             let Some(obj) = t.as_object_mut() else { continue };
             let report = obj.remove("status").unwrap_or(Value::Null);
-            let word = crate::hc::status_word(&report).clone();
+            let mut word = crate::hc::status_word(&report).clone();
+            // A startup question is a blocked child record with no root status:
+            // the terminal is asking, as herdr-core already counts it.
+            if word.is_null() && obj.get("records").and_then(Value::as_object).is_some_and(|r| r.values().any(|r| crate::hc::status_word(r) == "blocked")) {
+                word = "blocked".into();
+            }
             obj.insert("status".into(), word);
-            obj.insert("program".into(), program_of(&report, running_argv(obj)));
+            obj.insert("program".into(), program_of(&report, obj.get("records"), running_argv(obj)));
             obj.insert("report".into(), report);
             // As the panes show it: a spinning title would change every listing.
-            if let Some(title) = obj.get("title").and_then(Value::as_str).map(|t| crate::terminal::shown_title(t).into_owned()) {
+            if let Some(title) = obj.get("title").and_then(Value::as_str).map(crate::terminal::shown_title) {
                 obj.insert("title".into(), title.into());
+            }
+            // An agent can name its helpers.
+            if let Some(name) = obj.get("name").and_then(Value::as_str).map(|n| model::plain(n, model::MESSAGE_MAX)) {
+                obj.insert("name".into(), name.into());
             }
             if let Some(a) = obj.get("address").and_then(Value::as_str) {
                 live.insert(a.to_owned(), Value::Object(obj.clone()));
@@ -2629,14 +2931,18 @@ impl AppWindow {
         let mut alerts = Vec::new();
         for (addr, rec) in &self.live {
             let word = rec.get("status").and_then(Value::as_str).map(str::to_owned);
-            let app = rec.get("report").and_then(|r| r.get("app")).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
+            let app = model::Request::report(rec).and_then(|r| r["app"].as_str()).filter(|s| !s.is_empty()).map(str::to_owned);
             let looking = visible.contains(addr) && self.window_active;
-            let prev = self.model.agents.get(addr).and_then(|a| a.word.clone());
+            let request = model::Request::of(rec);
+            let prev = self.model.agents.get(addr).and_then(|a| a.request.as_ref());
             let child = rec.get("parent").and_then(Value::as_str).is_some_and(|p| !p.is_empty());
-            if let Some(alert) = self.model.alert_for(addr, child, prev.as_deref(), word.as_deref(), looking) {
-                alerts.push((addr.clone(), alert, looking));
+            if let Some(alert) = self.model.alert_for(addr, child, prev, request.as_ref()) {
+                alerts.push((addr.clone(), alert, request.clone(), looking));
             }
             changed |= self.model.set_word(addr, word, app, looking);
+            if let Some(agent) = self.model.agents.get_mut(addr) {
+                agent.request = request;
+            }
             let turn = rec.get("turn").and_then(Value::as_u64).unwrap_or(0);
             let label = rec.pointer("/labels/herdr.seen").and_then(Value::as_str).and_then(|s| s.parse::<u64>().ok());
             changed |= self.model.set_turn(addr, turn, label.max(self.written_seen.get(addr).copied()));
@@ -2645,11 +2951,23 @@ impl AppWindow {
         changed |= self.share_seen(cx);
         // Changes already made before Herdr started aren't news.
         if self.listed_once {
-            for (addr, alert, looking) in alerts {
-                self.alert(&addr, alert, looking, window, cx);
+            for (addr, alert, request, looking) in alerts {
+                match (alert, request) {
+                    (model::Alert::Raise, Some(request)) => self.alert(&addr, request, looking, window, cx),
+                    (model::Alert::Update, Some(request)) => self.reword_alert(&addr, request, window, cx),
+                    _ => self.withdraw_alert(&addr, window, cx),
+                }
             }
         }
+        // No alert outlives its terminal.
+        let gone: Vec<String> = self.overlays.iter().map(|o| &o.id).chain(self.notification_actions.iter().map(|(id, _)| id))
+            .filter_map(|id| id.strip_prefix(ALERT)).filter(|addr| !self.live.contains_key(*addr)).map(str::to_owned).collect();
+        for addr in gone {
+            self.withdraw_alert(&addr, window, cx);
+        }
         self.track_folders(cx);
+        let away = &self.away;
+        self.notes.settle(&self.live, |addr| addr.split_once('/').is_some_and(|(machine, _)| away.contains_key(machine)));
         for t in self.terms.values() {
             if self.live.get(&t.address).is_some_and(|r| r["pid"].as_u64().is_some()) {
                 t.view.update(cx, |v, cx| v.reattach_if_needed(self.core.clone(), cx));
@@ -2664,12 +2982,16 @@ impl AppWindow {
         }
     }
 
-    /// Plays the attention sound and, unless the person is looking at that agent,
-    /// posts a notification they can click to go there.
-    fn alert(&mut self, addr: &str, alert: model::Alert, looking: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if settings::get().sounds.enabled {
-            crate::sound::play(if alert == model::Alert::Blocked { "blocked" } else { "done" });
-        }
+    /// Takes down a terminal's alert, in the window or in the system.
+    fn withdraw_alert(&mut self, addr: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_overlay(&format!("{ALERT}{addr}"), window, cx);
+    }
+
+    /// Unless the person is looking at that agent, plays the attention sound and
+    /// posts an alert with the state its row shows, to click to go there.
+    fn alert(&mut self, addr: &str, request: model::Request, looking: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // One alert per terminal: the earlier one is out of date.
+        self.withdraw_alert(addr, window, cx);
         // Needing the person brings a settled tab back.
         if let Some(ctx) = self.model.pane_of(&self.root_agent(addr)).and_then(|p| self.model.tab_of(&p)).map(|c| c.id.clone())
             && self.model.unsettle(&ctx)
@@ -2680,27 +3002,64 @@ impl AppWindow {
         if looking {
             return;
         }
+        if settings::get().sounds.enabled {
+            crate::sound::play("blocked");
+        }
+        let notification = self.alert_words(addr, &request);
+        self.open_overlay(format!("{ALERT}{addr}"), json!({ "kind": "toast", "notification": notification }), window, cx);
+    }
+
+    /// Says an error's new words in the alert it already has: no sound, no
+    /// second alert, and none again for one the person put away.
+    fn reword_alert(&mut self, addr: &str, request: model::Request, window: &mut Window, cx: &mut Context<Self>) {
+        let id = format!("{ALERT}{addr}");
+        let mut notification = self.alert_words(addr, &request);
+        if let Some(overlay) = self.overlays.iter().find(|o| o.id == id) {
+            let (slot, fit) = (overlay.slot.clone(), overlay.fit);
+            let Some(old) = self.copies.get(&slot).map(|c| c.inst.clone()) else { return };
+            for key in ["overlay", "fitHeight"] {
+                if let Some(value) = old.props.get(key) { notification[key] = value.clone(); }
+            }
+            let copy = self.load(Instance { name: old.name, props: notification }, window, cx);
+            if fit && let Some(root) = &copy.root {
+                root.update(cx, |r, cx| r.set_fit_content(true, cx));
+            }
+            self.copies.insert(slot, copy);
+            self.publish_shown_copies();
+            cx.notify();
+        } else if cfg!(target_os = "linux") && self.notification_actions.iter().any(|(key, _)| *key == id) {
+            // Only here does the system change a notification in place; macOS and
+            // Windows would show it as a new one.
+            let text = |key: &str| notification[key].as_str().unwrap_or_default();
+            cx.show_system_notification(crate::alert::system(format!("{}{id}", self.notification_prefix), text("title"), text("body")));
+        }
+    }
+
+    /// What a terminal's alert says, and where it leads.
+    fn alert_words(&self, addr: &str, request: &model::Request) -> Value {
         let rec = self.live.get(addr);
+        let text = |key: &str| rec.and_then(|r| r.get(key)).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
         let app = self.model.agents.get(addr).and_then(|a| a.app.clone());
-        let name = rec
-            .and_then(|r| r.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned))
+        // As its row calls it: the pane's name, else the one it was started
+        // with, else what it shows.
+        let name = self.model.pane_name(addr).or_else(|| text("name")).or_else(|| text("title"))
             .or_else(|| app.as_deref().map(crate::programs::name))
+            .map(|name| model::plain(&name, 120)).filter(|name| !name.is_empty())
             .unwrap_or_else(|| "An agent".into());
         // A sub-agent lives where its top agent does.
         let home = self.root_agent(addr);
         let place = self.model.pane_of(&home).and_then(|pane| {
             let (p, c) = (self.model.space_of(&pane)?, self.model.tab_of(&pane)?);
             Some(format!("{} / {}", self.model.space_name(p, &self::home()), Model::tab_name(p, c)))
-        });
-        let (title, level) = match alert {
-            model::Alert::Blocked => (format!("{name} needs you"), "error"),
-            model::Alert::Done => (format!("{name} finished"), "info"),
-        };
-        let notification = json!({
-            "title": title, "body": place, "level": level,
+        }).unwrap_or_default();
+        let body = [request.msg.as_str(), place.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
+        json!({
+            // Where only text fits (a system notification), the word leads.
+            "title": format!("{}, {name}", request.kind.word()), "body": body, "level": "error",
+            "state": request.kind.state(), "name": name, "request": request.msg, "place": place,
+            "program": rec.map(|r| r["program"].clone()),
             "action": { "name": "agent.focus", "args": { "terminal": addr } },
-        });
-        self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
+        })
     }
 
     /// Keeps the model true to core, on every listing: drops panes whose terminal
@@ -3015,7 +3374,7 @@ impl AppWindow {
                         }
                         Err(error) => {
                             if this.model.pane_of(&address).is_none() {
-                                this.kill(vec![address], cx);
+                                this.kill(vec![address], window, cx);
                             }
                             Err(error)
                         }
@@ -3377,36 +3736,270 @@ impl AppWindow {
         }
     }
 
-    /// An explicit terminal.kill follows sub-agents until it reaches one placed in the window.
-    fn kill_tree(&mut self, address: &str, cx: &mut Context<Self>) {
-        let doomed = kill_targets(vec![address.to_owned()], &self.model, &self.live, |_| true);
-        self.kill(doomed, cx);
+    fn close_terminals(&mut self, addresses: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let doomed = self.close_targets(addresses);
+        self.kill(doomed, window, cx);
     }
 
-    fn close_terminals(&mut self, addresses: Vec<String>, cx: &mut Context<Self>) {
+    /// The terminals the app kills to close these ones.
+    fn close_targets(&self, addresses: Vec<String>) -> Vec<String> {
         let legacy = |address: &str| legacy_terminal_core(address, &self.core.hello, &self.documents);
-        let doomed = kill_targets(addresses, &self.model, &self.live, legacy);
-        self.kill(doomed, cx);
+        kill_targets(addresses, &self.model, &self.live, legacy)
     }
 
-    fn kill(&mut self, addresses: Vec<String>, cx: &mut Context<Self>) {
+    /// The terminals of this computer among what ends with these, with the process
+    /// each started and the one in front: what a shell in them runs behind that is
+    /// read before a close. What was started with a command is a shell once that ended.
+    fn shells_ended(&self, doomed: &[String]) -> Vec<Shell> {
+        // Under WSL the core's processes aren't this system's.
+        if crate::wsl::active().is_some() { return Vec::new(); }
+        ended_with(doomed.to_vec(), &self.live).into_iter().filter(|address| !address.contains('/')).filter_map(|address| {
+            let record = self.live.get(&address)?;
+            Some((address, record["pid"].as_u64()?, record["foreground"]["pid"].as_u64()))
+        }).collect()
+    }
+
+    /// Every program that ending these terminals ends, unless each of them is a
+    /// shell at its prompt with nothing behind it (None: nothing to ask about). What
+    /// can't be told, or is on a machine that is away, counts as something that runs.
+    /// Asking agents come first, then working ones, then whatever else is not such a
+    /// shell. `jobs`: what `shells_ended` were found to run; one that isn't there
+    /// couldn't be read. None: nobody looked, only the foreground counts.
+    fn ended_by(&self, doomed: Vec<String>, jobs: Option<&Jobs>, cx: &App) -> Option<Vec<Value>> {
+        let mut ended = Vec::new();
+        for address in ended_with(doomed, &self.live) {
+            let given = self.model.pane_name(&address);
+            let away = address.split_once('/').is_some_and(|(machine, _)| self.away.contains_key(machine));
+            let Some(mut record) = self.live.get(&address) else {
+                ended.push(json!({ "terminal": address, "name": given.unwrap_or_else(|| address.clone()), "state": null, "helper": false, "runs": true }));
+                continue;
+            };
+            let read = jobs.map_or(Some(crate::shell_jobs::Found { prompt: true, ..Default::default() }), |jobs| jobs.get(&address).cloned().flatten());
+            // The core tells nothing in front of a shell it just started, nor what another
+            // user runs there (`sudo`): the shell, at its prompt or behind what it runs. An
+            // agent it was started for has its name already.
+            let untold = record["foreground"]["pid"].is_null();
+            let is_agent = |job: &crate::shell_jobs::Job| crate::programs::is_agent(&job.argv);
+            let plain = (untold && jobs.is_some() && quiet(record) && read.as_ref().is_some_and(|found| found.prompt || !found.jobs.is_empty())
+                && !(record["program"]["agent"] == true && read.iter().flat_map(|found| &found.jobs).any(is_agent))).then(|| at_rest(record));
+            record = plain.as_ref().unwrap_or(record);
+            let agent = record["program"]["agent"] == true || end_state(record).is_some();
+            // Behind a program only what isn't part of it; a prompt has nothing in front.
+            let rest = resting(record);
+            // The core may have told of what is in front only after the jobs were read:
+            // it, and what it is piped to, is one of them then, and named once. An agent, an
+            // editor or a pager has a name of its own there, unless the agent is what is in front.
+            let front = record["foreground"]["pid"].as_u64();
+            let line: Vec<String> = record["foreground"]["argv"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+            let fronts = |job: &&crate::shell_jobs::Job| front == Some(job.pid) || !rest && front == Some(job.group) && !job.held
+                || agent && (untold || !job.behind) && is_agent(job) || !job.behind && crate::programs::part(&line, &job.argv);
+            let fronted: Vec<_> = read.iter().flat_map(|found| &found.jobs).filter(fronts).collect();
+            let behind: Vec<Value> = read.iter().flat_map(|found| &found.jobs).filter(|job| !fronts(job) && (rest || job.behind || job.held)).map(|job| {
+                let name = typed_command(&job.argv.iter().map(String::as_str).collect::<Vec<_>>());
+                let mut end = json!({ "terminal": address, "name": name, "state": null, "helper": false, "runs": true, "job": true, "process": process(job.pid, name.as_deref()) });
+                // Elsewhere the system tells a job's name alone: `vi a` and `vi b` look the same.
+                if cfg!(target_os = "linux") && name.is_some() { end["command"] = json!(command_mark(None, &job.argv)); }
+                if job.held { end["held"] = json!(true); }
+                if job.stays { end["stays"] = json!(true); }
+                if name.is_none() {
+                    // It is there and may not be looked at: its shell stands for it.
+                    let shell = record["argv"][0].as_str().and_then(|first| typed_command(&[first.trim_start_matches('-')]));
+                    end["name"] = json!(shell.unwrap_or_else(|| ending_name(&address, record, given.as_deref())));
+                    end["unread"] = json!(true);
+                }
+                end
+            }).collect();
+            let past = fronted.is_empty() && read.as_ref().is_some_and(|found| found.over);
+            // What the core still names is over, and its shell waits for the next command.
+            let back = (past && behind.is_empty() && read.as_ref().is_some_and(|found| found.prompt) && quiet(record)).then(|| at_rest(record));
+            let record = back.as_ref().unwrap_or(record);
+            let prompt = !away && at_prompt(record);
+            // The core tells it of a shell between two commands of a loop too.
+            let idle = prompt && read.as_ref().is_some_and(|found| found.prompt || !behind.is_empty());
+            // The jobs stand for a shell that does nothing else, and for a program that
+            // ended since the core told of it.
+            let over = idle || end_state(record).is_none() && past;
+            if !over || behind.is_empty() {
+                // What reports a state is an agent, whatever it runs in.
+                let command = running_command(record).filter(|_| !prompt && end_state(record).is_none());
+                let program = record["program"]["name"].as_str();
+                let kind = if record["program"]["agent"] == true { program } else { command.as_deref().or(program) };
+                let pid = record["foreground"]["pid"].as_u64().or_else(|| record["pid"].as_u64());
+                let helper = record["parent"].as_str().is_some_and(|p| !p.is_empty());
+                let mut end = json!({ "terminal": address, "name": command.clone().unwrap_or_else(|| ending_name(&address, record, given.as_deref())),
+                    "state": end_state(record), "helper": helper, "runs": !idle, "process": pid.map(|pid| process(pid, kind)) });
+                if prompt && !idle { end["unread"] = json!(true); }
+                let argv: Vec<String> = record["foreground"]["argv"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+                if !argv.is_empty() { end["command"] = json!(command_mark(program.filter(|_| agent), &argv)); }
+                let known = agent || crate::programs::held(&argv);
+                // Where nobody can see what it opened (another machine, WSL, Windows, under
+                // sudo on a Mac), its screen tells that a person sits in something. A shell at
+                // its prompt has all but the screen of its own.
+                let blind = !known && !idle && read.as_ref().is_none_or(|found| found.blind);
+                let (screen, keys, pastes) = self.terms.values().find(|t| blind && t.address == address).map_or((false, false, false), |t| t.view.read(cx).asked_for());
+                let looks = screen || keys && !rest;
+                if known || looks || pastes && !rest { end["held"] = json!(true); }
+                // An editor ends with its terminal, whatever its shell does.
+                if !idle && !known && read.as_ref().is_some_and(|found| found.stays) { end["stays"] = json!(true); }
+                if looks && !crate::programs::only_shows(&argv) { end["unread"] = json!(true); }
+                ended.push(end);
+            }
+            ended.extend(behind);
+        }
+        ended.sort_by_key(|end| match end["state"].as_str() { Some("working") => 1, _ if interrupted(end) => 0, _ if end["runs"] == true => 2, _ => 3 });
+        ended.iter().any(|end| end["runs"] == true).then_some(ended)
+    }
+
+    /// The one place that decides whether what a person does may end `doomed`, for
+    /// a pane, a tab, a space (a worktree's too) and End Task: true when it was asked
+    /// about, or its shells are being read first (off this thread; the command then
+    /// comes back here by itself). `words`: the question's title and its detail.
+    fn asks_first(&mut self, command: &'static str, args: Value, confirmed: Option<&Value>, doomed: Vec<String>, words: impl FnOnce(&Self, &[Value]) -> (String, String), window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if confirmed.and_then(Value::as_bool) == Some(true) { return false; }
+        let close = (command, args);
+        let jobs = match self.jobs_read.take() {
+            // The core told of another program while they were read, maybe one that is over
+            // by now: once more, about that one.
+            Some((of, jobs, about)) if of == close && about.as_ref().is_none_or(|about| *about == self.shells_ended(&doomed)) => jobs,
+            read => {
+                let shells = self.shells_ended(&doomed);
+                let last = read.is_some_and(|(of, ..)| of == close);
+                // Opened just now, it comes with the core's next listing.
+                let unlisted: Vec<String> = doomed.iter().filter(|a| !last && !self.live.contains_key(*a) && self.just_born(a)).cloned().collect();
+                if !shells.is_empty() || !unlisted.is_empty() {
+                    self.read_jobs(close, confirmed.cloned(), shells, unlisted, last, window, cx);
+                    return true;
+                }
+                Jobs::new()
+            }
+        };
+        let Some(ends) = self.ended_by(doomed, Some(&jobs), cx) else { return false };
+        if Self::agreed(confirmed, Some(&ends)) { return false; }
+        let (title, detail) = words(self, &ends);
+        self.confirm_close(&title, &detail, ends, confirmed, close.0, close.1, window, cx);
+        true
+    }
+
+    /// Reads what these shells run, then runs the command again with the answer. `last`:
+    /// that one counts, whatever the core tells meanwhile. `unlisted`: terminals the core
+    /// has yet to list, waited for a moment; the shells of those are read on the way back.
+    fn read_jobs(&mut self, close: (&'static str, Value), confirmed: Option<Value>, shells: Vec<Shell>, unlisted: Vec<String>, last: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Pressed twice: the first one is on its way.
+        if self.closes_waiting.contains(&close) { return; }
+        self.closes_waiting.push(close.clone());
+        let read = self.jobs_of;
+        let about = (!last).then(|| shells.clone());
+        let reading = read_all(shells, read, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            for _ in 0..50 {
+                let listed = this.update(cx, |this, _| unlisted.iter().all(|address| this.live.contains_key(address))).unwrap_or(true);
+                if listed { break; }
+                cx.background_executor().timer(Duration::from_millis(20)).await;
+            }
+            let jobs = reading.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.closes_waiting.retain(|waiting| *waiting != close);
+                let (command, mut args) = close.clone();
+                let id = |k| Self::arg(&args, k);
+                // What it was for went meanwhile.
+                let there = match command {
+                    "pane.close" => id("pane").is_some_and(|p| this.model.tab_of(p).is_some()),
+                    "tab.close" => id("id").is_some_and(|t| this.model.tab(t).is_some()),
+                    "space.close" => id("id").is_some_and(|s| this.model.space(s).is_some()),
+                    _ => id("terminal").is_some_and(|t| this.live.contains_key(t)),
+                };
+                if !there { return; }
+                if let Some(confirmed) = confirmed { args["confirmed"] = confirmed; }
+                this.jobs_read = Some((close, jobs, about));
+                this.run(command, args, window, cx);
+                this.jobs_read = None;
+            });
+        }).detach();
+    }
+
+    /// What closing this would end, for a mod that names it before it asks or
+    /// closes (`wouldEnd`): the close question's own list, or null.
+    fn would_end(&self, target: &Value, reply: async_channel::Sender<Value>, cx: &mut Context<Self>) {
+        let id = |k| Self::arg(target, k);
+        let addresses = if let Some(terminal) = id("terminal") { kill_targets(vec![terminal.to_owned()], &self.model, &self.live, |_| true) }
+            else if let Some(pane) = id("pane") { self.close_targets(self.model.address_of(pane).into_iter().collect()) }
+            else if let Some(tab) = id("tab").and_then(|t| self.model.tab(t)) { self.close_targets(model::addresses(&tab.root)) }
+            else if let Some(space) = id("space").and_then(|s| self.model.space(s)) { self.close_targets(space.tabs.iter().flat_map(|t| model::addresses(&t.root)).collect()) }
+            else { Vec::new() };
+        let reading = read_all(self.shells_ended(&addresses), self.jobs_of, cx);
+        cx.spawn(async move |this, cx| {
+            let jobs = reading.await;
+            let _ = this.update(cx, |this, cx| reply.try_send(json!(this.ended_by(addresses, Some(&jobs), cx))));
+        }).detach();
+    }
+
+    /// Whether the person already agreed to end these. `confirmed: true` agrees to
+    /// anything. The close question sends the programs it named instead, and that
+    /// covers those: in the same terminal, the same process (still the program it
+    /// was) or another one of the same command, as a loop starts them. Whatever else
+    /// would end has to be asked about, as has an agent that works or asks now and
+    /// did not then, and a program that seems to have opened an editor since. Where it
+    /// was asked before (`again`), the answer covers whatever that terminal runs, so that
+    /// a loop of many commands can be closed too, but for an agent, an editor or a pager
+    /// (`held`): those are always named first.
+    fn agreed(confirmed: Option<&Value>, ends: Option<&[Value]>) -> bool {
+        match confirmed {
+            Some(Value::Array(named)) => ends.unwrap_or_default().iter().filter(|end| end["runs"] == true || interrupted(end)).all(|end| {
+                named.iter().filter(|then| then["terminal"] == end["terminal"]).any(|then| {
+                    let same = then["process"] == end["process"] || end["command"].is_string() && then["command"] == end["command"];
+                    same && then["runs"] == true && (!interrupted(end) || interrupted(then)) && (end["held"] != true || then["held"] == true)
+                        || then["again"] == true && end["held"] != true
+                })
+            }),
+            confirmed => confirmed.and_then(Value::as_bool) == Some(true),
+        }
+    }
+
+    /// The close question. Confirming runs `command` for the programs it named, and
+    /// for those named `before`, which the person agreed to already; keeping runs nothing.
+    fn confirm_close(&mut self, title: &str, detail: &str, ends: Vec<Value>, before: Option<&Value>, command: &str, mut args: Value, window: &mut Window, cx: &mut Context<Self>) {
+        let before = before.and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        let mut named: Vec<Value> = ends.iter().map(|end| {
+            let mut named = json!({ "terminal": end["terminal"], "process": end["process"], "state": end["state"], "runs": end["runs"] });
+            for key in ["command", "held"] { if !end[key].is_null() { named[key] = end[key].clone(); } }
+            if before.iter().any(|then| then["terminal"] == end["terminal"]) { named["again"] = json!(true); }
+            named
+        }).collect();
+        named.extend(before.iter().cloned());
+        args["confirmed"] = named.into();
+        // One at a time: asking again replaces the open question.
+        self.close_overlay("close-confirm", window, cx);
+        let spec = json!({ "mod": "confirm", "kind": "dialog", "width": 380,
+            "props": { "title": title, "detail": detail, "ends": ends, "command": { "name": command, "args": args } } });
+        self.open_overlay("close-confirm".into(), spec, window, cx);
+    }
+
+    fn kill(&mut self, addresses: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.closing_terminals.extend(addresses.iter().cloned().map(|a| (a, false)));
         // Off the UI thread: a kill waits for the program to go, and for slow machines.
         let core = self.core.clone();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             for address in addresses {
                 let core = core.clone();
                 let addr = address.clone();
                 let result = cx.background_executor().spawn(async move {
                     core.call("terminal.kill", json!({ "terminal": addr }))
                 }).await;
-                let _ = this.update(cx, |this, _| {
-                    if result.is_ok() && this.live.contains_key(&address) {
+                // A terminal the core no longer knows has ended.
+                let result = result.err().filter(|e| crate::hc::error_kind(e) != Some("not_found"));
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if result.is_none() && this.live.contains_key(&address) {
                         // The live snapshot may still predate the kill's reply.
                         this.closing_terminals.insert(address, true);
-                    } else {
-                        this.closing_terminals.remove(&address);
+                        return;
                     }
+                    this.closing_terminals.remove(&address);
+                    let Some(error) = result else { return };
+                    tracing::error!("terminal.kill {address}: {error:#}");
+                    let given = this.model.pane_name(&address);
+                    let name = this.live.get(&address).map(|r| ending_name(&address, r, given.as_deref())).unwrap_or_else(|| address.clone());
+                    let body = format!("It is still running. {}", error.root_cause());
+                    this.error_notice(&format!("Could not end {name}"), &body, window, cx);
                 });
             }
         }).detach();
@@ -3479,8 +4072,26 @@ impl AppWindow {
     }
 
     fn command_error(&mut self, name: &str, error: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let spec = json!({"kind":"toast", "notification":{"title":format!("{name} failed"),"body":error,"level":"error"}});
+        let (why, login) = self.why_away(error);
+        let spec = json!({"kind":"toast", "notification":{"title":failed_words(name),"body":why,"login":login,"level":"error"}});
         self.open_overlay(mods::new_overlay_id(), spec, window, cx);
+    }
+
+    /// A command's error in the words the rows use, when it is that the space's
+    /// machine can't be reached; the core's own name how it was dialed. With the
+    /// machine to log in to, where that is the way on.
+    fn why_away(&self, error: &str) -> (String, Option<String>) {
+        let refused = |machine: &str| (format!("{machine} refused the key."), Some(machine.to_owned()));
+        if let Some((machine, command)) = error.split_once(" needs login; run hc machine login ")
+            && machine == command {
+            return refused(machine);
+        }
+        let machine = self.model.active_space().and_then(|s| s.machine.as_deref());
+        match machine.and_then(|machine| self.away.get_key_value(machine)) {
+            Some((machine, (pane_strip::AwayState::KeyRefused, _))) if error.starts_with("cannot reach") => refused(machine),
+            Some((machine, _)) if error.starts_with("cannot reach") => (format!("{machine} is offline."), None),
+            _ => (error.to_owned(), None),
+        }
     }
 
     /// Runs a command and says what it made or why not. Scripts and agents
@@ -3489,7 +4100,17 @@ impl AppWindow {
         self.run_command(name, args, person, &mut None, window, cx)
     }
 
-    fn run_command(&mut self, name: &str, mut args: Value, person: bool, reply: &mut Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) -> Value {
+    /// Runs a command; one that goes to a terminal, tab or space also leaves a page that hides it.
+    fn run_command(&mut self, name: &str, args: Value, person: bool, reply: &mut Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) -> Value {
+        let leaves = self.page().is_some() && page::goes_to_the_layout(crate::keys::current(name).split(':').next().unwrap_or(name), &args);
+        let said = self.run_named(name, args, person, reply, window, cx);
+        if leaves && said.get("error").is_none() {
+            self.leave_pages(window, cx);
+        }
+        said
+    }
+
+    fn run_named(&mut self, name: &str, mut args: Value, person: bool, reply: &mut Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) -> Value {
         // A mod someone edited under 0.1.0 still says project.* / context.*.
         let current = crate::keys::current(name);
         let name = current.as_str();
@@ -3508,7 +4129,7 @@ impl AppWindow {
                 s.extend(extra.clone());
             }
             args = short;
-            return self.run_command(n, args, person, reply, window, cx);
+            return self.run_named(n, args, person, reply, window, cx);
         }
         let Some(command) = crate::commands::find(name) else {
             // `<mod>.<command>` goes to that mod's nextCommand().
@@ -3537,7 +4158,7 @@ impl AppWindow {
         if let Some(arg) = crate::commands::missing(command, &args) {
             return json!({ "error": format!("{name} needs {arg}") });
         }
-        if person {
+        if person && self.jobs_read.is_none() {
             crate::telemetry::command(command.name);
         }
         if name == "space.new" {
@@ -3671,17 +4292,21 @@ impl AppWindow {
             "space.close" => {
                 let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no space to close") };
                 let Some(p) = self.model.space(&id) else { return self.fail(format!("no space {id:?}")) };
-                if a.get("confirmed").and_then(Value::as_bool) != Some(true) {
-                    if !person {
+                let (tabs, addresses) = (p.tabs.len(), p.tabs.iter().flat_map(|c| model::addresses(&c.root)).collect());
+                let doomed = self.close_targets(addresses);
+                if !person {
+                    let ends = self.ended_by(doomed, None, cx);
+                    if !Self::agreed(a.get("confirmed"), ends.as_deref()) {
                         return self.fail("space.close ends its terminals: pass confirmed: true");
                     }
-                    let panes: usize = p.tabs.iter().map(|c| c.root.panes().len()).sum();
-                    let detail = format!("{} \u{2014} {} tabs, {} terminals", self.model.space_name(p, &home()), p.tabs.len(), panes);
-                    self.confirm("Close space?", &detail, "space.close", json!({ "id": id, "confirmed": true }), window, cx);
+                } else if self.asks_first("space.close", json!({ "id": id }), a.get("confirmed"), doomed, |this, ends| {
+                    let name = this.model.space(&id).map(|p| this.model.space_name(p, &home())).unwrap_or_default();
+                    (close_title("space", &name), format!("{}, {}", counted(tabs, "tab"), counted(ends.len(), "program")))
+                }, window, cx) {
                     return;
                 }
                 let addrs = self.model.remove_space(&id);
-                self.close_terminals(addrs, cx);
+                self.close_terminals(addrs, window, cx);
             }
             "space.rename" => {
                 let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no space to rename") };
@@ -3727,8 +4352,15 @@ impl AppWindow {
                     args["confirmed"] = a.get("confirmed").cloned().unwrap_or(Value::Null);
                     return self.dispatch("space.close", &args, person, window, cx);
                 }
+                if person && let Some(tab) = self.model.tab(&id) {
+                    let title = close_title("tab", &tab.name);
+                    let doomed = self.close_targets(model::addresses(&tab.root));
+                    if self.asks_first("tab.close", json!({ "id": id }), a.get("confirmed"), doomed, |_, ends| (title, close_detail(ends)), window, cx) {
+                        return;
+                    }
+                }
                 let (addrs, _) = self.model.remove_tab(&id);
-                self.close_terminals(addrs, cx);
+                self.close_terminals(addrs, window, cx);
             }
             "tab.rename" => {
                 let Some(id) = Self::owned(a, "id").or(active_ctx) else { return self.fail("no tab to rename") };
@@ -3801,11 +4433,18 @@ impl AppWindow {
                 }
                 if c.root.panes().len() == 1 {
                     let id = c.id.clone();
-                    return self.dispatch("tab.close", &json!({ "id": id }), person, window, cx);
+                    return self.dispatch("tab.close", &json!({ "id": id, "confirmed": a.get("confirmed") }), person, window, cx);
                 }
                 let addr = self.model.address_of(&pane);
+                if person {
+                    let title = close_title("pane", c.root.find(&pane).and_then(|n| n.title.as_deref()).unwrap_or_default());
+                    let doomed = self.close_targets(addr.iter().cloned().collect());
+                    if self.asks_first("pane.close", json!({ "pane": pane }), a.get("confirmed"), doomed, |_, ends| (title, close_detail(ends)), window, cx) {
+                        return;
+                    }
+                }
                 self.model.remove_pane(&pane);
-                self.close_terminals(addr.into_iter().collect(), cx);
+                self.close_terminals(addr.into_iter().collect(), window, cx);
             }
             "pane.zoom" => {
                 if let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) {
@@ -3828,7 +4467,16 @@ impl AppWindow {
                     cx.notify();
                     return;
                 }
-                let pane = Self::owned(a, "pane").or_else(|| Self::arg(a, "terminal").and_then(|t| self.model.pane_of(t)));
+                let named = Self::arg(a, "pane").is_some() || Self::arg(a, "terminal").is_some();
+                // Neither: back to the pane that had the keyboard before a mod took it.
+                if !named && terminal_block(self.shown_chrome(), self.focused_pane.as_deref()).is_some() {
+                    self.focused_block = None;
+                    if let Some(f) = self.focused_pane.as_deref().and_then(|p| self.pane_focus(p, cx)) { f.focus(window, cx); }
+                    self.publish(cx);
+                    cx.notify();
+                    return;
+                }
+                let pane = Self::owned(a, "pane").or_else(|| Self::arg(a, "terminal").and_then(|t| self.model.pane_of(t))).or_else(|| (!named).then(|| self.model.focused_pane()).flatten());
                 let Some(p) = pane.filter(|p| self.model.tab_of(p).is_some()) else { return self.fail("no such pane") };
                 self.focused_block = None;
                 self.model.focus_pane(&p);
@@ -3920,7 +4568,11 @@ impl AppWindow {
                 if !self.live.contains_key(t) {
                     return self.fail(format!("no running terminal {t:?}"));
                 }
-                self.kill_tree(t, cx);
+                let doomed = kill_targets(vec![t.to_owned()], &self.model, &self.live, |_| true);
+                if person && self.asks_first("terminal.kill", json!({ "terminal": t }), a.get("confirmed"), doomed.clone(), |_, ends| ("End this program?".into(), close_detail(ends)), window, cx) {
+                    return;
+                }
+                self.kill(doomed, window, cx);
             }
             "terminal.peek" => {
                 let t = Self::arg(a, "terminal").unwrap_or_default();
@@ -4202,7 +4854,7 @@ impl AppWindow {
                 if self.overlays.iter().any(|o| o.id == "palette") {
                     self.close_overlay("palette", window, cx);
                 } else {
-                    let spec = json!({ "mod": "frame-palette", "kind": "popup", "at": "top", "offset": 60, "width": 620, "height": 0.85 });
+                    let spec = json!({ "mod": "frame-palette", "kind": "popup", "at": "top", "offset": 52, "width": 540, "height": 0.85, "radius": 24, "dim": true });
                     self.open_overlay("palette".into(), spec, window, cx);
                 }
                 return;
@@ -4213,23 +4865,20 @@ impl AppWindow {
                     return self.fail("from must be person or agent");
                 }
                 // A window, not a dialog: the app stays usable behind it (copy an error, paste it in).
-                let spec = json!({ "mod": "frame-feedback", "kind": "window", "key": "feedback", "width": 680,
+                let spec = json!({ "mod": "frame-feedback", "key": "feedback", "width": 680,
                     "props": { "message": Self::owned(a, "message").unwrap_or_default(), "from": from, "layout": self.layout_name } });
-                self.open_overlay(mods::new_overlay_id(), spec, window, cx);
+                self.open_own_window(spec, window, cx);
                 return;
             }
             "app.settings" => {
                 let section = Self::owned(a, "section");
                 if self.overlays.iter().any(|o| o.id == "settings") {
-                    self.raise_window("settings", cx);
                     if let Some(copy) = self.copies.get("overlay:settings") {
                         let command = section.map_or_else(|| "focus".into(), |section| format!("section:{section}"));
                         mods::send_command_to(copy.id, &command);
                     }
                 } else {
-                    let width = (f32::from(window.viewport_size().width) / settings::zoom() - 24.0).clamp(1.0, 920.0);
-                    let spec = json!({ "mod": "frame-settings", "kind": "window", "key": "settings", "frame": true,
-                        "width": width, "props": { "section": section } });
+                    let spec = json!({ "mod": "frame-settings", "kind": "page", "props": { "section": section } });
                     self.open_overlay("settings".into(), spec, window, cx);
                 }
                 return;
@@ -4257,7 +4906,8 @@ impl AppWindow {
                 if self.overlays.iter().any(|o| o.id == "help") {
                     self.close_overlay("help", window, cx);
                 } else {
-                    let spec = json!({ "mod": "help", "kind": "dialog", "width": 640, "height": 520 });
+                    // The keys page of Settings, beside the sidebar.
+                    let spec = json!({ "mod": "frame-settings", "kind": "page", "over": "work", "props": { "section": "keyboard", "alone": true } });
                     self.open_overlay("help".into(), spec, window, cx);
                 }
                 return;
@@ -4458,12 +5108,6 @@ impl AppWindow {
 
     // ---- overlays ----------------------------------------------------------
 
-    fn confirm(&mut self, title: &str, detail: &str, command: &str, args: Value, window: &mut Window, cx: &mut Context<Self>) {
-        let spec = json!({ "mod": "confirm", "kind": "dialog", "width": 380,
-            "props": { "title": title, "detail": detail, "command": { "name": command, "args": args } } });
-        self.open_overlay(mods::new_overlay_id(), spec, window, cx);
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn open_menu(&mut self, tab: &str, target: Value, at: Option<Point<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(p) = at {
@@ -4497,11 +5141,13 @@ impl AppWindow {
         self.open_overlay(mods::new_overlay_id(), spec, window, cx);
     }
 
-    fn open_overlay(&mut self, id: String, spec: Value, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_overlay(&mut self, id: String, mut spec: Value, window: &mut Window, cx: &mut Context<Self>) {
+        self.as_its_page(&mut spec);
         let kind = match spec.get("kind").and_then(Value::as_str) {
             Some("popup") => OverlayKind::Popup,
             Some("toast") => OverlayKind::Toast,
             Some("window") => OverlayKind::Window,
+            Some("page") => OverlayKind::Page,
             _ => OverlayKind::Dialog,
         };
         if kind == OverlayKind::Toast && self.person.notifications == settings::NotificationDelivery::System {
@@ -4515,12 +5161,8 @@ impl AppWindow {
                 cx.dismiss_system_notification(&format!("{}{old_id}", self.notification_prefix)).detach();
             }
             self.notification_actions.push_back((id, note["action"].clone()));
-            cx.show_system_notification(gpui::SystemNotification {
-                tag: tag.into(),
-                title: note["title"].as_str().unwrap_or_default().to_owned().into(),
-                body: note["body"].as_str().unwrap_or_default().to_owned().into(),
-                actions: Vec::new(),
-            });
+            let text = |key: &str| note[key].as_str().unwrap_or_default();
+            cx.show_system_notification(crate::alert::system(tag, text("title"), text("body")));
             return;
         }
         let key = spec.get("key").and_then(Value::as_str).filter(|k| !k.is_empty() && kind == OverlayKind::Window).map(str::to_owned);
@@ -4532,7 +5174,7 @@ impl AppWindow {
             place = old.1.or(place);
             self.remove_overlay(&old.0, window, cx);
         }
-        let layout = spec.get("layout").filter(|_| kind != OverlayKind::Toast).and_then(|l| match serde_json::from_value::<Node>(l.clone()) {
+        let layout = spec.get("layout").filter(|_| !matches!(kind, OverlayKind::Toast | OverlayKind::Page)).and_then(|l| match serde_json::from_value::<Node>(l.clone()) {
             Ok(n) => Some(overlay_layout(n, &id)),
             Err(e) => {
                 tracing::warn!("overlay layout: {e}");
@@ -4555,7 +5197,7 @@ impl AppWindow {
             props["fitHeight"] = json!(fit_toast);
         }
         let size = match kind {
-            OverlayKind::Toast => size(340.0, if fit_toast { 0.85 } else { num("height", 72.0) }),
+            OverlayKind::Toast => size(TOAST_WIDTH, if fit_toast { 0.85 } else { num("height", 72.0) }),
             // No size: as big as its content (0 = unset).
             OverlayKind::Window => size(num("width", 0.0), num("height", 0.0)),
             // No height: as tall as the content, up to most of the window.
@@ -4574,10 +5216,23 @@ impl AppWindow {
             Some("error" | "warning") => 8000.0,
             _ => 5000.0,
         });
+        // An agent's alert is about something still open: it goes when that is
+        // answered, never by the clock.
+        let notice = kind == OverlayKind::Toast && !id.starts_with(ALERT);
+        // What failed is said until somebody saw it.
+        let failed = notice && props.get("level").and_then(Value::as_str) == Some("error");
+        let leaves = notice && !failed;
+        let stays = Duration::from_millis(timeout.max(0.0) as u64);
         let slot = format!("overlay:{id}");
+        // One page at a time: the next takes its place.
+        if kind == OverlayKind::Page {
+            self.leave_pages(window, cx);
+        }
+        let back = window.focused(cx).filter(|had| kind.modal_keys() && *had != self.focus && self.focused_block.is_none()
+            && !self.terms.iter().any(|(pane, t)| t.focus == *had && self.model.tab_of(pane.trim_end_matches(SWAP)).is_some()));
         // The frame takes the keyboard first, so a mod that focuses itself while loading wins.
         let focus = cx.focus_handle();
-        if kind.modal_keys() || id == "settings" {
+        if kind.modal_keys() {
             focus.focus(window, cx);
         }
         if layout.is_none() {
@@ -4597,17 +5252,26 @@ impl AppWindow {
             kind,
             slot,
             at,
+            ends_at: spec.get("at").and_then(|at| at.get("align")).and_then(Value::as_str) == Some("right"),
             size,
-            expires: (kind == OverlayKind::Toast).then(|| Instant::now() + Duration::from_millis(timeout as u64)),
+            toast: Toasted::Card((kind == OverlayKind::Toast && !leaves).then(|| Instant::now() + if failed { stays } else { CARD_STAYS })),
+            waits: false,
+            failed,
+            expires: leaves.then(|| Instant::now() + stays),
             focus,
+            back,
             layout,
             top,
+            corner: kind == OverlayKind::Window && spec.get("at").and_then(Value::as_str) == Some("corner"),
             fit,
             modal: spec.get("modal").and_then(Value::as_bool).unwrap_or(false),
             bare: spec.get("frame").and_then(Value::as_str) == Some("none"),
+            radius: spec.get("radius").and_then(Value::as_f64).map(|v| (v as f32).clamp(0.0, 64.0)),
+            dim: spec.get("dim").and_then(Value::as_bool).unwrap_or(kind == OverlayKind::Dialog),
             place,
             key: key.clone(),
             frame: spec.get("mod").and_then(Value::as_str).is_some_and(|m| m.starts_with("frame-")),
+            over: spec.get("over").and_then(Value::as_str).filter(|_| kind == OverlayKind::Page).map(str::to_owned),
         });
         if let Some(k) = &key {
             if spec.get("keep").and_then(Value::as_bool) == Some(true) {
@@ -4617,6 +5281,16 @@ impl AppWindow {
             }
         }
         if kind == OverlayKind::Toast {
+            // One card: the newest. The others wait in the pill.
+            let last = self.overlays.len() - 1;
+            for o in self.overlays[..last].iter_mut().filter(|o| o.kind == OverlayKind::Toast) {
+                // An alert is counted until it is answered; what only tells something is read first.
+                o.waits |= !o.id.starts_with(ALERT) && matches!(o.toast, Toasted::Card(_));
+                o.toast = Toasted::Folded;
+            }
+            if self.toasts_open.is_some() {
+                self.toasts_open = Some(Instant::now() + CARD_STAYS);
+            }
             self.toast_scroll.set_offset(Point::default());
         }
         if has_layout {
@@ -4634,18 +5308,28 @@ impl AppWindow {
 
     fn peek_terminal(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.close_overlay("terminal-peek", window, cx);
+        let (width, height, header) = PEEK;
         self.open_overlay("terminal-peek".into(), json!({
-            "kind": "dialog",
-            "width": 0.8,
-            "height": 0.8,
+            "kind": "window",
+            "at": "corner",
+            "radius": 16,
+            "width": width,
+            "height": height,
             "layout": {
                 "type": "column",
                 "children": [
-                    { "type": "block", "size": { "px": 34 }, "content": { "mod": "peek", "props": { "terminal": address } } },
-                    { "type": "block", "content": { "terminal": address } }
+                    { "type": "block", "size": { "px": header }, "content": { "mod": "peek", "props": { "terminal": address } } },
+                    { "type": "block", "id": "screen", "content": { "terminal": address } }
                 ]
             }
         }), window, cx);
+        // The card shows the last lines of a full screen: a program given one of
+        // three rows would draw itself again for them, and stay that way.
+        let viewport = window.viewport_size();
+        if let Some(term) = self.terms.get(PEEK_SCREEN) {
+            let screen = size(viewport.width * 0.8, viewport.height * 0.8);
+            term.view.update(cx, |view, cx| view.show_glimpse(screen, settings::z(height - header - 2.0), cx));
+        }
     }
 
     /// Which copies are on screen, for `<mod>.<command>` (`mods::send_command`).
@@ -4657,6 +5341,177 @@ impl AppWindow {
     fn take_notification_action(&mut self, id: &str) -> Option<Value> {
         let index = self.notification_actions.iter().position(|(key, _)| key == id)?;
         self.notification_actions.remove(index).map(|(_, action)| action)
+    }
+
+    /// A notice's time runs only while it can be read, not behind another card.
+    fn time_toasts(&mut self, now: Instant) {
+        let passed = now.saturating_duration_since(std::mem::replace(&mut self.toasts_at, now));
+        if self.toasts_open.is_some() { return; }
+        for o in self.overlays.iter_mut().filter(|o| o.kind == OverlayKind::Toast && o.toast == Toasted::Folded) {
+            if let Some(at) = &mut o.expires { *at += passed; }
+        }
+    }
+
+    /// With no card left, the newest notice that was cut short has it again.
+    fn next_toast(&mut self, now: Instant, cx: &mut Context<Self>) {
+        let shown = self.overlays.iter().any(|o| o.kind == OverlayKind::Toast && o.toast != Toasted::Folded && !self.out_of_reach(o));
+        if shown || self.toasts_open.is_some() { return; }
+        let Some(o) = self.overlays.iter_mut().rfind(|o| o.kind == OverlayKind::Toast && o.waits) else { return };
+        o.waits = false;
+        o.toast = Toasted::Card(o.expires.is_none().then(|| now + CARD_STAYS));
+        cx.notify();
+    }
+
+    /// Folds the card and the open list into the pill once nobody has pointed at
+    /// them or had the keyboard there for a while: an alert stays until it is
+    /// answered, but not over the work.
+    fn fold_toasts(&mut self, now: Instant, window: &mut Window, cx: &mut Context<Self>) {
+        let mut toasts = self.overlays.iter().filter(|o| o.kind == OverlayKind::Toast).peekable();
+        if toasts.peek().is_none() {
+            self.toasts_open = None;
+            return;
+        }
+        // A test window never says that the pointer is in it.
+        let pointed = (cfg!(test) || window.is_window_hovered()) && self.bounds.borrow().get(TOAST_STACK_ID).is_some_and(|b| b.contains(&window.mouse_position()));
+        let held = pointed || self.toasts_focus.is_focused(window) || toasts.any(|o| o.focus.contains_focused(window, cx));
+        if held {
+            let until = now + CARD_STAYS;
+            self.toasts_open = self.toasts_open.map(|_| until);
+            for o in &mut self.overlays {
+                // One that failed was seen now, and leaves in its time.
+                if o.failed && matches!(o.toast, Toasted::Card(_)) {
+                    o.toast = Toasted::Card(None);
+                    o.expires = Some(until);
+                }
+                if let Toasted::Card(Some(at)) = &mut o.toast { *at = until; }
+            }
+            return;
+        }
+        if self.toasts_open.is_some_and(|until| until <= now) {
+            self.close_toasts(window, cx);
+        }
+        let animated = !cx.reduce_motion();
+        for i in 0..self.overlays.len() {
+            let o = &mut self.overlays[i];
+            if !matches!(o.toast, Toasted::Card(Some(at)) if at <= now) { continue; }
+            cx.notify();
+            if !animated {
+                o.toast = Toasted::Folded;
+                continue;
+            }
+            o.toast = Toasted::Folding;
+            let id = o.id.clone();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(arrive::FOLD).await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(o) = this.overlays.iter_mut().find(|o| o.id == id && o.toast == Toasted::Folding) {
+                        o.toast = Toasted::Folded;
+                        cx.notify();
+                    }
+                });
+            }).detach();
+        }
+    }
+
+    /// Back to the pill, which counts the alerts still open; what else was in the
+    /// list has been read.
+    fn close_toasts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toasts_open = None;
+        let read: Vec<String> = self.overlays.iter().filter(|o| o.kind == OverlayKind::Toast && !o.id.starts_with(ALERT)).map(|o| o.id.clone()).collect();
+        for id in read {
+            self.close_overlay(&id, window, cx);
+        }
+        for o in self.overlays.iter_mut().filter(|o| o.kind == OverlayKind::Toast) {
+            o.toast = Toasted::Folded;
+        }
+        cx.notify();
+    }
+
+    /// An alert whose agent can't be reached: what it asked may be old, so it
+    /// waits out of sight, as its row says Offline, and is back with its machine
+    /// if it still asks.
+    fn out_of_reach(&self, overlay: &Overlay) -> bool {
+        let machine = overlay.id.strip_prefix(ALERT).and_then(|addr| addr.split_once('/')).map(|(machine, _)| machine);
+        machine.is_some_and(|machine| self.away.contains_key(machine))
+    }
+
+    /// Whether a bar on screen shows how many notices wait (its mod says so in shared
+    /// `notices.bar`, as sheet-tabs does): then none are counted in the corner. One that
+    /// a page covers shows nobody anything.
+    fn counted_in_bar(&self) -> bool {
+        let bars = mods::shared("notices.bar").unwrap_or_default();
+        self.visible().1.iter().any(|(slot, inst)| bars[&inst.name] == true && !self.under_page(slot))
+    }
+
+    /// Tells that bar what the pill would say: shared `notices.folded`, null with none.
+    fn tell_bar(&mut self) {
+        let folded = self.toasts_waiting().filter(|_| self.counted_in_bar()).map_or(Value::Null, |w| {
+            json!({ "count": w.count, "icon": format!("mods/workspace-chrome/{}.svg", w.icon), "tint": w.tint, "about": w.about, "open": w.open })
+        });
+        if self.told_bar.as_ref() != Some(&folded) {
+            mods::set_shared("notices.folded".into(), folded.clone());
+            self.told_bar = Some(folded);
+        }
+    }
+
+    /// The bar's count was pressed: it counts up shared `notices.pressed`.
+    fn hear_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pressed = mods::shared("notices.pressed");
+        if pressed == self.bar_pressed { return; }
+        self.bar_pressed = pressed;
+        if self.toasts_waiting().is_some() { self.turn_toasts(window, cx); }
+    }
+
+    /// Opens the list of all that waits, or closes it.
+    fn turn_toasts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.toasts_open.is_some() {
+            self.close_toasts(window, cx);
+        } else {
+            self.toasts_open = Some(Instant::now() + CARD_STAYS);
+            self.toast_scroll.set_offset(Point::default());
+            cx.notify();
+        }
+    }
+
+    /// The notices that have no card: how many, and while no card says what they
+    /// are, the state of the newest. None: nothing waits.
+    fn toasts_waiting(&self) -> Option<Waiting> {
+        let toasts = || self.overlays.iter().filter(|o| o.kind == OverlayKind::Toast && !self.out_of_reach(o));
+        let open = self.toasts_open.is_some() && toasts().next().is_some();
+        let folded = toasts().filter(|o| o.toast == Toasted::Folded).count();
+        if folded == 0 && !open { return None; }
+        let hidden = || toasts().filter(|o| o.toast == Toasted::Folded);
+        let count = if open { toasts().count() } else { folded };
+        let what = if toasts().filter(|o| open || o.toast == Toasted::Folded).all(|o| o.id.starts_with(ALERT)) { "alert" } else { "notice" };
+        let about = format!("{} waiting", counted(count, what));
+        // Something that failed is in there: said first.
+        let failed = hidden().any(|o| o.failed).then(|| pane_strip::mark(model::Kind::Error));
+        let shown = folded < toasts().count();
+        let (icon, tint) = if shown && !open {
+            failed.unwrap_or(("layers", "foreground"))
+        } else {
+            let state = toasts().next_back().and_then(|o| self.copies.get(&o.slot)).and_then(|c| c.inst.props["state"].as_str());
+            let kind = [model::Kind::Permission, model::Kind::Question, model::Kind::SignIn, model::Kind::NeedsYou, model::Kind::Error].into_iter().find(|k| Some(k.state()) == state);
+            failed.unwrap_or_else(|| kind.map_or(("layers", "foreground"), pane_strip::mark))
+        };
+        Some(Waiting { count, icon, tint, about, open, shown })
+    }
+
+    /// The pill that counts them in the corner, for a layout without a bar that does.
+    fn render_toasts_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let waiting = self.toasts_waiting().filter(|_| !self.counted_in_bar())?;
+        let pill = if waiting.open {
+            ui::pill("toasts-more", "chevron-down", "Show less")
+        } else {
+            let label = if waiting.shown { format!("{} more", waiting.count) } else { waiting.count.to_string() };
+            ui::pill("toasts-more", waiting.icon, label).tint(waiting.tint).about(waiting.about)
+        };
+        let pill = pill.small().focus(&self.toasts_focus).on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+            this.turn_toasts(window, cx);
+            // A click is no reason to take the keyboard from the terminal.
+            if !ev.is_keyboard() { this.refocus(window, cx); }
+        }));
+        Some(ui::over_terminal(div()).occlude().child(pill).into_any_element())
     }
 
     /// Closes an overlay; a kept window stays closed on the next start too.
@@ -4694,7 +5549,11 @@ impl AppWindow {
             // window in the background had none to give back (one that had it:
             // `restore_focus` runs on its own when its focus goes).
             if o.kind.modal_keys() {
-                self.restore_focus(window, cx);
+                // Not on screen any more: `restore_focus` runs when that is seen.
+                match o.back {
+                    Some(back) => back.focus(window, cx),
+                    None => self.restore_focus(window, cx),
+                }
             }
             cx.notify();
         }
@@ -4728,14 +5587,52 @@ impl AppWindow {
     fn handle(&mut self, req: Request, window: &mut Window, cx: &mut Context<Self>) {
         match req {
             Request::Run { name, args } => self.run(&name, args, window, cx),
+            Request::WouldEnd { target, reply } => self.would_end(&target, reply, cx),
             Request::OpenOverlay { id, spec } => self.open_overlay(id, spec, window, cx),
             Request::CloseOverlay { id } => self.close_overlay(&id, window, cx),
             Request::SetWindowTitle(title) => window.set_window_title(title.as_deref().unwrap_or("Herdr")),
             Request::SetBadge(text) => crate::badge::set(text.as_deref()),
             Request::SystemNotify(notification) => cx.show_system_notification(notification),
             Request::WithdrawSystemNotification(tag) => cx.dismiss_system_notification(&tag).detach(),
+            Request::PaneNote { terminal, note, pressed } => {
+                match note {
+                    // Nothing to be over: the caller hears that it went.
+                    Some(_) if !self.live.contains_key(&terminal) => {}
+                    Some((note, stays)) => {
+                        let id = self.notes.leave(&terminal, note, self.live.get(&terminal), pressed);
+                        if self.notes.counts(&terminal, id) {
+                            let terminal = terminal.clone();
+                            cx.spawn(async move |this, cx| loop {
+                                cx.background_executor().timer(Duration::from_secs(1)).await;
+                                let up = this.update(cx, |this, cx| {
+                                    for t in this.terms.values().filter(|t| t.address == terminal) {
+                                        t.view.update(cx, |_, cx| cx.notify());
+                                    }
+                                    this.notes.counts(&terminal, id)
+                                });
+                                if !matches!(up, Ok(true)) { break; }
+                            })
+                            .detach();
+                        }
+                        let terminal = terminal.clone();
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(stays).await;
+                            let _ = this.update(cx, |this, cx| {
+                                this.notes.expire(&terminal, id);
+                                this.tell_note(&terminal, cx);
+                            });
+                        })
+                        .detach();
+                    }
+                    None => self.notes.take_down(&terminal),
+                }
+                self.tell_note(&terminal, cx);
+            }
             Request::Refresh => self.refresh_mods(cx),
-            Request::Changed => self.refresh_snapshot_mods(cx),
+            Request::Changed => {
+                self.hear_bar(window, cx);
+                self.refresh_snapshot_mods(cx);
+            }
             Request::Control { cmd, reply } => {
                 let mut reply = Some(reply);
                 let value = if let Some(name) = cmd.get("do").and_then(Value::as_str) {
@@ -4867,13 +5764,24 @@ impl AppWindow {
             self.sync_folders(window, cx);
         }
         let now = Instant::now();
+        self.time_toasts(now);
+        // A terminal's own output draws no window: the count, and a notice that stays,
+        // follow the row they are clear of.
+        if self.staying(cx) != self.stay_lifts || self.overlays.iter().any(|o| o.toast == Toasted::Folded && o.kind == OverlayKind::Toast)
+            && self.notices_from(window.viewport_size(), cx) != self.notices_at {
+            cx.notify();
+        }
         let expired: Vec<String> = self.overlays.iter().filter(|o| o.expires.is_some_and(|e| e <= now)).map(|o| o.id.clone()).collect();
         for id in expired {
             self.close_overlay(&id, window, cx);
         }
+        self.next_toast(now, cx);
+        self.fold_toasts(now, window, cx);
         let active = window.is_window_active();
         if active != self.window_active {
             self.window_active = active;
+            // Keys let go elsewhere are not heard here.
+            self.answered = None;
             if active {
                 self.sync(window, cx);
             } else {
@@ -5431,22 +6339,11 @@ impl AppWindow {
                     }
                     None if self.documents.get("").is_some_and(|s| s.layout() == "loading") => div().size_full().into_any_element(),
                     None => {
-                        let hint = crate::keys::listing().into_iter().find(|(section, _, action)| section == "global" && action == "space.new")
-                            .map_or_else(
-                                || "A space keeps a folder, its terminals, and its agents together.".into(),
-                                |(_, key, _)| format!("Press {} to create a space.", crate::keys::shortcut_label(&key)),
-                            );
                         let surface = c("surface");
                         let opacity = settings::get().terminal_opacity;
                         let radius = settings::z(pane.as_ref().and_then(|frame| frame.radius).unwrap_or_default());
-                        div().size_full().flex().items_center().justify_center().bg(surface.opacity(opacity)).rounded(radius)
-                            .child(div().w_full().max_w(settings::z(420.0)).min_w_0()
-                                .flex().flex_col().items_center().gap(settings::z(8.0))
-                                .p(settings::z(12.0)).text_center().whitespace_normal()
-                                .when(opacity < 1.0, |d| d.bg(surface).rounded(radius))
-                                .child(div().text_size(settings::z(16.0)).font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(c("foreground")).child("No space open"))
-                                .child(div().w_full().text_size(settings::z(13.0)).text_color(c("muted")).child(hint)))
+                        div().size_full().flex().items_center().justify_center().pb(self.bar_over_work()).bg(surface.opacity(opacity)).rounded(radius)
+                            .child(self.nothing_running(cx).when(opacity < 1.0, |d| d.bg(surface).rounded(radius)))
                             .into_any_element()
                     }
                 };
@@ -5495,7 +6392,7 @@ impl AppWindow {
                 // Not cached here: ShellRoot caches the mod's view itself and draws its
                 // spinners over it, waking only itself (GPUI rebuilds all under a cached
                 // view that changed, so a spinner step would rebuild the mod).
-                .map(|d| if in_overlay { d.h_auto().min_h_0().flex().flex_col().child(root.clone()) } else { d.child(root.clone()) })
+                .map(|d| if in_overlay && !self.page().is_some_and(|o| o.slot == slot) { d.h_auto().min_h_0().flex().flex_col().child(root.clone()) } else { d.child(root.clone()) })
                 .into_any_element(),
             Some(Copy { error, inst, .. }) => div()
                 .id(SharedString::from(format!("err-{slot}")))
@@ -5542,7 +6439,9 @@ impl AppWindow {
         let hovered = self.divider_window_hovered && self.drag.is_none()
             && hover_key.as_ref().is_some_and(|key| self.divider_hover.contains(key));
         let dragging = resizable && self.drag.as_ref().is_some_and(|d| d.container == n.id && d.index == index && d.axis == axis);
-        let line = n.divider.as_ref().map(|d| (d.width * zoom, c(d.color_for(hovered, dragging))));
+        // With no space open there is nothing over the work area to part from it.
+        let bare = !row && self.model.spaces.is_empty();
+        let line = n.divider.as_ref().filter(|_| !bare).map(|d| (d.width * zoom, c(d.color_for(hovered, dragging))));
         let width = pane_size::separator_width(n, gap) * zoom;
         let mut sep = div().flex_none().relative().flex().items_center().justify_center();
         sep = if row { sep.w(px(width)).h_full() } else { sep.h(px(width)).w_full() };
@@ -5694,31 +6593,53 @@ impl AppWindow {
         let mut windows = Vec::new();
         let mut overlays = Vec::new();
         let mut toasts = Vec::new();
-        let inset = settings::z(16.0);
+        let inset = settings::z(ui::EDGE);
         let gap = settings::z(8.0);
-        for o in &self.overlays {
+        let more = self.render_toasts_pill(cx);
+        for o in self.overlays.iter().filter(|o| o.kind != OverlayKind::Page) {
+            if o.kind == OverlayKind::Toast && (self.out_of_reach(o) || (self.toasts_open.is_none() && o.toast == Toasted::Folded)) {
+                continue;
+            }
             let id = o.id.clone();
             // Up to 1: a share of the window (terminals in overlays want room, not px).
             let span = |v: f32, full: Pixels| if v <= 1.0 { full * v } else { settings::z(v) };
-            let (w, h) = (span(o.size.width, viewport.width), span(o.size.height, viewport.height));
-            let sized = |v: f32| v > 0.0 || o.kind != OverlayKind::Window;
+            let (mut w, mut h) = (span(o.size.width, viewport.width), span(o.size.height, viewport.height));
+            // The app's own windows keep their foot, with what can be done there, in any window.
+            let most = (o.frame && o.kind == OverlayKind::Window).then(|| viewport.map(|side| (side - settings::z(24.0)).max(px(1.0))));
+            if let Some(most) = most {
+                (w, h) = (w.min(most.width), h.min(most.height));
+            }
+            // 0: as wide or tall as its content, for a window and a menu.
+            let sized = |v: f32| v > 0.0 || !matches!(o.kind, OverlayKind::Window | OverlayKind::Popup);
             let content = match &o.layout {
                 Some(l) => self.render_node(l, &HashSet::new(), None, corners::Scope::Disabled, rendered_dividers, cx),
-                None => self.render_slot(&o.slot, cx),
+                None => {
+                    let corner = if o.bare { px(0.0) } else { settings::z(o.radius.unwrap_or(o.kind.over().corner())) - px(1.0) };
+                    self.fit_corner(&o.slot, corner, cx);
+                    self.render_slot(&o.slot, cx)
+                }
             };
             let fit_toast = o.kind == OverlayKind::Toast && o.fit;
+            // A toast mod of one's own may hold a field: only the bundled one gives a press back.
+            let bundled = o.kind == OverlayKind::Toast && self.copies.get(&o.slot).is_some_and(|copy| copy.inst.name == "toast");
+            let named = o.id.clone();
             let body = div()
                 .id(SharedString::from(format!("ov-{}", o.id)))
+                .debug_selector(move || format!("overlay-{named}"))
                 .track_focus(&o.focus)
                 // Esc stays with terminals (agents use it to interrupt) and windows.
                 .when(o.layout.is_none() && o.kind.modal_keys(), |d| d.key_context("Overlay"))
                 .when(sized(o.size.width), |d| d.w(w))
                 .when(sized(o.size.height), |d| if o.fit { d.max_h(h) } else { d.h(h) })
-                .when(!o.bare, |d| d.bg(c("popover")).border_1().border_color(c("border")).rounded(settings::z(8.0)).shadow_lg())
+                .when_some(most.filter(|_| !sized(o.size.height)), |d, most| d.max_h(most.height))
+                .when(!o.bare, |d| {
+                    ui::frame(d, o.kind.over(), o.corner.then_some("float_border"), o.radius, o.dim)
+                })
                 .overflow_hidden()
-                .when(o.kind == OverlayKind::Toast && !fit_toast, |d| d.flex_none())
+                // Many scroll in the stack; none gives up its last lines for the others.
+                .when(o.kind == OverlayKind::Toast, |d| d.flex_none())
                 .when(fit_toast, |d| {
-                    d.min_h(settings::z(72.0).min(h))
+                    d.min_h(settings::z(TOAST_LEAST).min(h))
                         .max_w((viewport.width - inset * 2.0).max(px(1.0)))
                         .overflow_y_scroll()
                 })
@@ -5738,21 +6659,21 @@ impl AppWindow {
                     cx.stop_propagation();
                 })))
                 .when(o.kind != OverlayKind::Window, |d| d.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
-                .child(content);
+                .child(content)
+                .map(|d| if bundled { ui::over_terminal(d) } else { d });
             match o.kind {
                 OverlayKind::Window => windows.push(self.render_window(o, body, viewport, cx)),
                 OverlayKind::Dialog => overlays.push(
                     div()
                         .absolute()
                         .inset_0()
-                        .bg(hsla(0.0, 0.0, 0.0, 0.35))
                         .occlude()
                         .flex()
                         .items_center()
                         .justify_center()
                         .when(!o.modal, |d| d.on_mouse_down(MouseButton::Left, cx.listener(move |this, _, w, cx| this.close_overlay(&id, w, cx))))
-                        .child(body)
-                        .into_any_element(),
+                        .child(arrive::arrive(body, &o.id, arrive::DIALOG))
+                        .map(|d| if o.dim { ui::dimmed(d, &o.id) } else { d.into_any_element() }),
                 ),
                 OverlayKind::Popup => {
                     let at = match o.top {
@@ -5769,50 +6690,67 @@ impl AppWindow {
                                 let id = o.id.clone();
                                 move |this, _, w, cx| this.close_overlay(&id, w, cx)
                             }))
-                            .child(position_popup(at, body))
-                            .into_any_element(),
+                            .child(position_popup(at, o.ends_at && o.top.is_none(), body))
+                            .map(|d| if o.dim { ui::dimmed(d, &o.id) } else { d.into_any_element() }),
                     );
                 }
                 OverlayKind::Toast => {
+                    let body = if o.toast == Toasted::Folding { arrive::fold(body, &o.id) } else { arrive::arrive(body, &o.id, arrive::NOTICE) };
                     let (slot, card) = OverlaySlot::new(body, Some(TOAST_STACK_ID));
                     toasts.push(slot);
                     overlays.push(card);
                 }
+                OverlayKind::Page => {}
             }
         }
         let core = crate::update::core();
         let update_error = core.error.filter(|error| core.managed.is_none() && self.core_update_error_dismissed.as_ref() != Some(error)).map(|error| {
-            div().flex_none()
+            ui::over_terminal(div()).flex_none()
                 .max_w(settings::z(540.0)).p(settings::z(12.0)).rounded_lg().bg(c("popover"))
                 .border_1().border_color(c("border")).text_size(settings::z(13.0)).text_color(c("foreground"))
                 .occlude().flex().items_center().gap(settings::z(8.0))
-                .child(div().id("core-update-error").flex_1().min_w_0().cursor_pointer()
-                    .on_click(cx.listener(|this, _, w, cx| this.run("app.settings", json!({ "section": "updates" }), w, cx)))
-                    .child(format!("herdr-core update failed: {error} · Open Updates")))
-                .child(div().id("core-update-error-dismiss").size(settings::z(24.0)).flex_none()
+                .child(ui::reached("core-update-error", div().id("core-update-error").flex_1().min_w_0().cursor_pointer()
+                    .child(format!("herdr-core update failed: {error} · Open Updates")), 2.0, 4.0)
+                    .on_click(cx.listener(|this, _, w, cx| this.run("app.settings", json!({ "section": "updates" }), w, cx))))
+                .child(ui::reached("core-update-error-dismiss", div().id("core-update-error-dismiss").size(settings::z(24.0)).flex_none()
                     .flex().items_center().justify_center().rounded_full().cursor_pointer()
-                    .text_color(c("dim")).hover(|s| s.bg(c("raised")).text_color(c("foreground"))).child("×")
+                    .text_color(c("dim")).hover(|s| s.bg(c("raised")).text_color(c("foreground"))).child("×").aria_label("Hide this notice"), 2.0, 12.0)
                     .on_click(cx.listener(|this, _, w, cx| this.close_overlay("core-update-error", w, cx))))
         });
         let (update_error_slot, update_error) = update_error.map(|body| OverlaySlot::new(body, None)).unzip();
         let (update_pill_slot, update_pill) = self.render_update_pill(cx).map(|body| OverlaySlot::new(body, None)).unzip();
-        // The padding gives the cards' shadows room while keeping their positions.
-        let shadow = px(16.0);
+        let (more_slot, more) = more.map(|body| OverlaySlot::new(body, None)).unzip();
+        // The padding gives the cards' shadows room while keeping their positions:
+        // they are 14 wide and fall 14 lower.
+        let (shadow, under) = (settings::z(16.0), settings::z(28.0));
+        // One stack for all that is told in this corner: a layout's own notice
+        // (which machine is away) lies under it, and none covers another.
+        let (right, bottom) = self.notices_at;
         windows.push(
-            div().absolute().right(inset).bottom(inset)
-                .max_h((viewport.height - inset * 2.0).max(px(0.0)))
+            div().absolute().right(right).bottom(bottom)
+                .max_h((viewport.height - inset - bottom).max(px(0.0)))
                 .flex().flex_col().items_end().gap(gap)
+                .child(canvas({
+                    let bounds = self.bounds.clone();
+                    move |b, window, _| {
+                        let before = bounds.borrow_mut().insert(TOAST_STACK_ID.into(), b);
+                        if before != Some(b) { window.request_animation_frame(); }
+                    }
+                }, |_, _, _, _| {}).absolute().size_full())
                 .children(update_error_slot)
                 .when(!toasts.is_empty(), |layer| layer.child(
-                    div().id(TOAST_STACK_ID).p(shadow).m(-shadow)
+                    div().id(TOAST_STACK_ID).p(shadow).pb(under).m(-shadow).mb(-under)
                         .min_h_0().overflow_y_scroll().track_scroll(&self.toast_scroll)
                         .on_scroll(|_, _, cx| cx.stop_propagation())
                         .flex().flex_col().items_end().gap(gap)
                         .children(toasts.into_iter().rev()),
                 ))
+                .children(more_slot)
                 .children(update_pill_slot)
                 .into_any_element(),
         );
+        // The count is part of the window: what dims that dims it, and a menu lies over it.
+        windows.extend(more);
         windows.extend(overlays);
         windows.extend(update_error);
         windows.extend(update_pill);
@@ -5821,6 +6759,13 @@ impl AppWindow {
 }
 
 const TOAST_STACK_ID: &str = "toast-stack";
+const TOAST_WIDTH: f32 = 320.0;
+/// An alert of a name and a state, as the guide draws it (F04, Needs you).
+const TOAST_LEAST: f32 = 64.0;
+/// How long an alert's card, and the open list, stay with nobody on them.
+const CARD_STAYS: Duration = Duration::from_secs(8);
+/// The id of a terminal's alert starts with this, then its address.
+const ALERT: &str = "alert:";
 
 // Measure cards in the scrollable stack, then draw and hit-test each card in
 // opening order with the other overlays.
@@ -5922,7 +6867,8 @@ impl AppWindow {
         let label = self.update_ready.clone().or_else(|| success.then(|| format!("Updated to {}", env!("CARGO_PKG_VERSION"))))?;
         let dismissal = app_version.map(|v| format!("app:{v}")).unwrap_or_else(|| label.clone());
         if self.update_dismissed.as_ref() == Some(&dismissal) { return None; }
-        let pill = div()
+        let pill = ui::over_terminal(div())
+            .debug_selector(|| "update-pill".to_owned())
             .flex_none()
             .h(settings::z(UPDATE_PILL_HEIGHT))
             .pl(settings::z(14.0))
@@ -5939,8 +6885,7 @@ impl AppWindow {
             .text_size(settings::z(13.0))
             .child(div().text_color(c("foreground")).child(label.clone()))
             .when(app_ready, |pill| pill.child(
-                div()
-                    .id("update-restart")
+                ui::reached("update-restart", div().id("update-restart")
                     .h(settings::z(24.0))
                     .px(settings::z(10.0))
                     .flex()
@@ -5951,18 +6896,17 @@ impl AppWindow {
                     .text_color(c("accent_foreground"))
                     .font_weight(FontWeight::SEMIBOLD)
                     .hover(|s| s.opacity(0.9))
-                    .child("Restart")
+                    .child("Restart"), 2.0, 12.0)
                     .on_click(cx.listener(|this, _, w, cx| this.run("app.update", json!({}), w, cx))),
             ))
-            .child(div().id("update-notes").px(settings::z(6.0)).cursor_pointer().text_color(c("accent"))
-                .child(if app_ready || success { "What changed" } else { "Open Updates" })
+            .child(ui::reached("update-notes", div().id("update-notes").px(settings::z(6.0)).cursor_pointer().text_color(c("accent"))
+                .child(if app_ready || success { "What changed" } else { "Open Updates" }), 2.0, 6.0)
                 .on_click(cx.listener(move |this, _, w, cx| {
                     if success { this.update_success = false; }
                     this.run("app.settings", json!({ "section": "updates" }), w, cx);
                 })))
             .child(
-                div()
-                    .id("update-dismiss")
+                ui::reached("update-dismiss", div().id("update-dismiss")
                     .size(settings::z(24.0))
                     .flex()
                     .items_center()
@@ -5972,6 +6916,7 @@ impl AppWindow {
                     .text_color(c("dim"))
                     .hover(|s| s.bg(c("raised")).text_color(c("foreground")))
                     .child("×")
+                    .aria_label("Hide this notice"), 2.0, 12.0)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.update_dismissed = Some(dismissal.clone());
                         cx.notify();
@@ -6021,8 +6966,9 @@ fn nearest(cur: Bounds<Pixels>, dir: &str, candidates: impl IntoIterator<Item = 
         .map(|(_, _, _, id)| id)
 }
 
-fn position_popup(at: Point<Pixels>, body: Stateful<Div>) -> Anchored {
+fn position_popup(at: Point<Pixels>, ends: bool, body: Stateful<Div>) -> Anchored {
     anchored()
+        .anchor(if ends { gpui::Anchor::TopRight } else { gpui::Anchor::TopLeft })
         .position(point(at.x.max(px(8.0)), at.y.max(px(8.0))))
         .snap_to_window_with_margin(px(8.0))
         .child(body)
@@ -6330,6 +7276,176 @@ fn kill_targets(mut doomed: Vec<String>, model: &Model, live: &HashMap<String, V
     doomed
 }
 
+/// What closing `doomed` ends: those, and every helper the core ends with its
+/// parent (it may have a pane of its own elsewhere).
+fn ended_with(mut doomed: Vec<String>, live: &HashMap<String, Value>) -> Vec<String> {
+    let mut i = 0;
+    while i < doomed.len() {
+        let parent = doomed[i].clone();
+        i += 1;
+        let mut helpers: Vec<_> = live.iter()
+            .filter(|(addr, rec)| rec["die_with_parent"] == true && rec["parent"].as_str() == Some(parent.as_str()) && !doomed.contains(addr))
+            .map(|(addr, _)| addr.clone())
+            .collect();
+        helpers.sort();
+        doomed.extend(helpers);
+    }
+    doomed
+}
+
+/// The state (`reason.js`) a close would end a terminal in: what it or a child
+/// record of it asks (a startup question has no root status), else that one of
+/// them works, else that it failed, else none.
+fn end_state(record: &Value) -> Option<&'static str> {
+    let said = |r: &Value| match model::Request::read(r) {
+        Some(request) => Some(request.kind.state()),
+        None => (crate::hc::status_word(r) == "working").then_some("working"),
+    };
+    let children = record["records"].as_object().into_iter().flatten().map(|(_, r)| r);
+    // `status` repeats the word that counts, without what is asked.
+    std::iter::once(&record["report"]).chain(children).chain([&record["status"]]).filter_map(said)
+        .min_by_key(|state| match *state { "error" => 2, "working" => 1, _ => 0 })
+}
+
+/// Whether closing what this entry of the close question names would interrupt
+/// it: it works, or it waits for an answer.
+fn interrupted(end: &Value) -> bool {
+    end["state"].as_str().is_some_and(|state| state != "error")
+}
+
+/// Whether a terminal is a plain shell waiting at its prompt: what has the
+/// foreground is the process the terminal started, and that is a shell given
+/// nothing to run. Anything else, or anything not known, is not.
+fn at_prompt(record: &Value) -> bool {
+    let own = record["foreground"]["pid"].as_i64().is_some_and(|pid| Some(pid) == record["pid"].as_i64());
+    own && quiet(record) && resting(record)
+}
+
+/// Whether nothing in it reports a state.
+fn quiet(record: &Value) -> bool {
+    crate::hc::status_word(&record["status"]).as_str().is_none_or(str::is_empty)
+        && record["records"].as_object().is_none_or(|records| records.is_empty())
+}
+
+/// What the core will tell of this terminal once it sees that its shell is back at its prompt.
+fn at_rest(record: &Value) -> Value {
+    let argv: Vec<String> = record["argv"][0].as_str().map(str::to_owned).into_iter().collect();
+    let mut rest = record.clone();
+    rest["foreground"] = json!({ "pid": record["pid"], "name": argv.first(), "argv": argv });
+    rest["program"] = crate::programs::of(None, &argv);
+    rest
+}
+
+/// Whether what has the foreground is a shell given nothing to run, also one
+/// started in another shell.
+fn resting(record: &Value) -> bool {
+    let argv: Vec<String> = record["foreground"]["argv"].as_array().into_iter().flatten().map(|a| a.as_str().unwrap_or_default().to_owned()).collect();
+    if argv.is_empty() { return false; }
+    // `-c` and its like (`-lic`, `-Command`) and a bare word (a script) run something.
+    let bare = argv[1..].iter().all(|arg| arg.starts_with("--") && !arg.starts_with("--command") || arg.starts_with('-') && !arg.starts_with("--") && !arg.to_ascii_lowercase().contains('c'));
+    bare && crate::programs::of(None, &argv)["shell"] == true
+}
+
+/// Which process a close would end, and which program that was: a process can
+/// turn into another one (`exec`). `command`: its name, or what was typed.
+fn process(pid: u64, command: Option<&str>) -> String {
+    format!("{pid} {}", command.and_then(|command| command.split(' ').next()).unwrap_or_default())
+}
+
+/// Tells one whole command line from another, whichever process runs it: the same
+/// for as long as the app runs. `agent`: what an agent is called, whatever runs it.
+fn command_mark(agent: Option<&str>, argv: &[String]) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut mark = std::hash::DefaultHasher::new();
+    (agent, argv).hash(&mut mark);
+    format!("{:016x}", mark.finish())
+}
+
+/// A plain program as the person would type it, "npm run dev": the close question
+/// names it by that, and an agent by its name.
+fn running_command(record: &Value) -> Option<String> {
+    if record["program"]["agent"] == true { return None; }
+    let argv: Vec<String> = record["foreground"]["argv"].as_array()?.iter().filter_map(Value::as_str).map(str::to_owned).collect();
+    typed_command(&crate::programs::typed(&argv).iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+fn typed_command(argv: &[&str]) -> Option<String> {
+    let base = |word: &str| word.rsplit(['/', '\\']).next().unwrap_or(word).to_owned();
+    // `node /usr/bin/npm run dev`: the script is what was typed.
+    let interpreted = argv.first().is_some_and(|first| ["node", "python", "ruby", "perl", "bun", "deno"].iter().any(|i| base(first).starts_with(i)))
+        && argv.get(1).is_some_and(|script| script.contains('/'));
+    let typed = &argv[usize::from(interpreted)..];
+    let words: Vec<String> = std::iter::once(base(typed.first()?)).chain(typed[1..].iter().map(|w| w.to_string())).collect();
+    Some(model::plain(&words.join(" "), 60)).filter(|command| !command.is_empty())
+}
+
+/// What the shells a close would end run behind their prompt, by address; None:
+/// it can't be read.
+type Jobs = HashMap<String, Option<crate::shell_jobs::Found>>;
+/// A terminal, the process it started and the one the core says is in front.
+type Shell = (String, u64, Option<u64>);
+type JobsOf = fn(u64, Option<u64>) -> Option<crate::shell_jobs::Found>;
+
+/// Reads them side by side, off the UI thread: some need a moment to tell.
+fn read_all(shells: Vec<Shell>, read: JobsOf, cx: &App) -> impl Future<Output = Jobs> + use<> {
+    let reading: Vec<_> = shells.into_iter().map(|(address, pid, front)| cx.background_executor().spawn(async move { (address, read(pid, front)) })).collect();
+    async move {
+        let mut jobs = Jobs::new();
+        for one in reading { jobs.extend([one.await]); }
+        jobs
+    }
+}
+
+/// How the close question and the kill notice call a terminal: its program,
+/// and its pane's name, else the name it was started with, else (an agent) the
+/// title it shows.
+fn ending_name(address: &str, record: &Value, pane_name: Option<&str>) -> String {
+    let program = record["program"]["name"].as_str().filter(|s| !s.is_empty());
+    let agent = record["program"]["agent"] == true;
+    let title = record["title"].as_str().filter(|_| agent);
+    let name = [pane_name, record["name"].as_str(), title].into_iter().flatten()
+        .find(|s| !s.is_empty() && program.is_none_or(|p| !s.eq_ignore_ascii_case(p)));
+    match (program, name) {
+        (Some(program), Some(name)) => format!("{program} ({name})"),
+        (Some(program), None) => program.to_owned(),
+        (None, name) => name.unwrap_or(address).to_owned(),
+    }
+}
+
+/// What a person's command that failed didn't do: "Could not close the tab". One
+/// of a mod or of the app keeps its name, which is all that is known of it.
+fn failed_words(command: &str) -> String {
+    let (what, verb) = command.split_once('.').unwrap_or_default();
+    match (what, verb) {
+        ("space" | "tab", "new") | ("terminal", "open") => format!("Could not open a new {what}"),
+        ("terminal", "send_key") => "Could not send the key".into(),
+        ("terminal", "paste" | "paste_image") => "Could not paste".into(),
+        ("terminal", "kill") => "Could not end the terminal".into(),
+        ("terminal", "peek" | "show") => "Could not show the terminal".into(),
+        ("space" | "tab" | "pane" | "terminal", "close" | "rename" | "move" | "select" | "focus" | "split" | "zoom" | "resize" | "swap" | "pin" | "keep") => format!("Could not {verb} the {what}"),
+        _ => format!("{command} failed"),
+    }
+}
+
+fn counted(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
+/// The close question in words, for agents listed first.
+fn close_detail(ends: &[Value]) -> String {
+    let line = |end: &Value| {
+        let name = end["name"].as_str().unwrap_or_default();
+        match end["state"].as_str() {
+            Some("working") => format!("{name} is still working."),
+            Some("error") => format!("{name} stopped on an error."),
+            Some(_) => format!("{name} is waiting for your answer."),
+            None => format!("{name} is running."),
+        }
+    };
+    let ending = if ends.len() == 1 { "Closing ends it." } else { "Closing ends them all." };
+    ends.iter().map(line).chain([ending.to_owned()]).collect::<Vec<_>>().join(" ")
+}
+
 fn running_argv(rec: &serde_json::Map<String, Value>) -> Option<&Value> {
     rec.get("foreground").and_then(|f| f.get("argv")).filter(|a| a.as_array().is_some_and(|a| !a.is_empty())).or_else(|| rec.get("argv"))
 }
@@ -6392,8 +7508,10 @@ fn adoptable(record: &Value, space: &str, tab: Option<&str>, machine: Option<&st
         && labeled_tab == tab.map(|t| crate::mirror::local(t, machine))
 }
 
-fn program_of(report: &Value, argv: Option<&Value>) -> Value {
-    let app = report.get("app").and_then(Value::as_str);
+fn program_of(report: &Value, records: Option<&Value>, argv: Option<&Value>) -> Value {
+    // Before an agent reports itself, its startup question says which one it is.
+    let app = report.get("app").and_then(Value::as_str)
+        .or_else(|| records.and_then(Value::as_object)?.values().find_map(|r| r.pointer("/status/app").or_else(|| r.get("app"))?.as_str()));
     let argv: Vec<String> = argv.and_then(Value::as_array).into_iter().flatten().filter_map(|a| a.as_str().map(str::to_owned)).collect();
     crate::programs::of(app, &argv)
 }
@@ -6451,6 +7569,10 @@ impl Render for AppWindow {
         crate::bench::frame_start();
         crate::terminal::next_frame();
         window.set_rem_size(px(settings::ui_font_size()));
+        self.tell_bar();
+        self.corner_lift = self.lines_in_corner(window.viewport_size(), px(0.0), cx);
+        self.stay_lifts = self.staying(cx);
+        self.notices_at = self.notices_from(window.viewport_size(), cx);
         // A terminal the person clicked into becomes the focused pane.
         let clicked = self
             .terms
@@ -6495,6 +7617,7 @@ impl Render for AppWindow {
         let background = c("background");
         let scope = corners::Scope::root(self.chrome.window_blur, background);
         let tree = self.render_node(self.shown_chrome(), &focused, None, scope, &mut rendered_dividers, cx);
+        let tree = self.with_page(tree, window.viewport_size().height, cx);
         let tree = self.window_frame(tree, window, cx);
         let overlays = self.render_overlays(window.viewport_size(), &mut rendered_dividers, cx);
         // GPUI drops a removed handle without sending its hover-leave callback.
@@ -6540,6 +7663,11 @@ impl Render for AppWindow {
                     Err(error) => this.command_error("Key binding", &error, w, cx),
                 }
             }))
+            // Escape on what floats over the terminals.
+            .on_action(cx.listener(|this, _: &ui::LeaveNotice, window, cx| {
+                this.focused_block = None;
+                this.restore_focus(window, cx);
+            }))
             // Ctrl (Cmd) alone shows links in the pane under the pointer, focused or not.
             .on_modifiers_changed(cx.listener(|this, _: &ModifiersChangedEvent, _, cx| {
                 for t in this.terms.values() {
@@ -6558,7 +7686,27 @@ impl Render for AppWindow {
                     }
                 }
             }))
-            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, _| this.pointer = ev.position))
+            // Escape that nothing here had a use for, in a mod of the layout or a
+            // window over it: back to the pane the person was in.
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                let typing = this.terms.values().any(|t| t.view.read(cx).owns_keyboard_focus(window, cx));
+                let pane = this.model.focused_pane().filter(|p| this.model.address_of(p).is_some());
+                if ev.keystroke.key == "escape" && !ev.keystroke.modifiers.modified() && !typing && pane.is_some()
+                    && !this.overlays.iter().any(|o| o.kind.modal_keys())
+                {
+                    this.run("pane.focus", json!({}), window, cx);
+                }
+            }))
+            .capture_key_up(cx.listener(|this, ev: &gpui::KeyUpEvent, _, _| {
+                if let Some(was) = this.answered.as_mut().filter(|was| was.key == ev.keystroke.key) {
+                    was.up = Some(Instant::now());
+                }
+            }))
+            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, _| {
+                this.pointer = ev.position;
+                // Clicked into the terminal: the next key is meant for it.
+                if let Some(was) = &mut this.answered { was.until = Instant::now(); }
+            }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 this.drag_window(ev, window);
                 if this.drag.is_none() {
@@ -7212,6 +8360,7 @@ mod tests {
                 };
                 div().size_full().child(super::position_popup(
                     at,
+                    false,
                     div()
                         .id("popup")
                         .debug_selector(|| "popup".into())
@@ -7272,6 +8421,76 @@ mod tests {
         assert!(out.status.success() && log.contains("1 passed"), "{log}");
     }
 
+    #[test]
+    fn a_page_takes_the_place_of_its_node_until_someone_goes_to_a_terminal() {
+        in_own_process("pages");
+    }
+
+    #[gpui::test]
+    fn pages(cx: &mut gpui::TestAppContext) {
+        use gpui::{point, px, size};
+        use serde_json::json;
+        if !running_alone("pages") { return; }
+        let folder = crate::mods::mods_dir().join("board");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("mod.json"), r#"{ "place": "none", "overlay": { "kind": "page", "over": "work" } }"#).unwrap();
+        std::fs::write(folder.join("main.js"), "import { div } from 'gpui-kit'; export default () => div();").unwrap();
+        let (view, cx) = open_window(cx, "side", "export default () => null;", json!({ "id": "root", "type": "row", "children": [
+            { "id": "side", "type": "block", "size": { "px": 200 }, "content": { "mod": "side" } },
+            { "id": "work", "type": "column", "children": [{ "id": "main", "type": "block", "content": { "terminal": "t1" } }] },
+        ] }));
+        cx.simulate_resize(size(px(1000.0), px(600.0)));
+        cx.run_until_parked();
+        let run = |cx: &mut gpui::VisualTestContext, name: &str, args: serde_json::Value| {
+            cx.update(|window, cx| view.update(cx, |this, cx| { this.run_as(name, args, false, window, cx); }));
+            cx.run_until_parked();
+        };
+        let pages = |cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Page).map(|o| o.id.clone()).collect::<Vec<_>>());
+        assert_eq!(view.update(cx, |this, _| this.visible_addresses()), ["t1"]);
+        // Asked for as a dialog, as older mods do: it opens as the page it is.
+        cx.update(|window, cx| view.update(cx, |this, cx| this.open_overlay("mod-board".into(), json!({ "mod": "board", "kind": "dialog", "width": 620 }), window, cx)));
+        cx.run_until_parked();
+        assert_eq!(pages(cx), ["mod-board"]);
+        assert_eq!(cx.debug_bounds("page").unwrap(), gpui::bounds(point(px(200.0), px(0.0)), size(px(800.0), px(600.0))));
+        // Nobody looks at a terminal under it, and it has the keyboard.
+        assert!(view.update(cx, |this, _| this.visible_addresses()).is_empty());
+        assert!(cx.update(|window, cx| view.read(cx).page().unwrap().focus.contains_focused(window, cx)));
+        // Esc leaves it.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(pages(cx).is_empty());
+        assert_eq!(view.update(cx, |this, _| this.visible_addresses()), ["t1"]);
+
+        // Settings has the whole window; Keys opens beside the sidebar and takes its place.
+        run(cx, "app.settings", json!({}));
+        assert_eq!((pages(cx), cx.debug_bounds("page").unwrap().size), (vec!["settings".to_owned()], size(px(1000.0), px(600.0))));
+        run(cx, "app.help", json!({}));
+        assert_eq!((pages(cx), cx.debug_bounds("page").unwrap().size.width), (vec!["help".to_owned()], px(800.0)));
+        // A place the layout doesn't show: the whole window.
+        run(cx, "layout.hide", json!({ "id": "work" }));
+        assert_eq!(cx.debug_bounds("page").unwrap().size.width, px(1000.0));
+        run(cx, "layout.show", json!({ "id": "work" }));
+        // A command that leaves the terminals alone leaves the page; one that shows a terminal doesn't.
+        run(cx, "app.zoom_reset", json!({}));
+        assert_eq!(pages(cx), ["help"]);
+        run(cx, "pane.focus", json!({ "terminal": "t1" }));
+        assert!(pages(cx).is_empty());
+        // `app.help` again closes it, as it says.
+        run(cx, "app.help", json!({}));
+        run(cx, "app.help", json!({}));
+        assert!(pages(cx).is_empty());
+
+        use super::page::goes_to_the_layout as goes;
+        assert!(goes("tab.new", &json!({})) && goes("agent.focus", &json!({ "terminal": "t1" })) && goes("space.select", &serde_json::Value::Null));
+        assert!(!goes("tab.new", &json!({ "focus": false })) && !goes("tab.close", &json!({})) && !goes("app.theme", &json!({})) && !goes("layout.switch", &json!({})));
+
+        // A second key of the person's own doesn't take the first one's place in what Herdr says.
+        std::fs::write(crate::keys::path(), r#"{"global":{"ctrl-alt-n":"tab.new","ctrl-shift-t":"tab.new"}}"#).unwrap();
+        let told = crate::keys::listing().into_iter().find(|(_, _, action)| action == "tab.new").map(|(_, key, _)| key);
+        let shipped = if cfg!(target_os = "macos") { "ctrl-alt-n" } else { "ctrl-shift-t" };
+        assert_eq!(told.as_deref(), Some(shipped));
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_failed_relaunch_does_not_stop_layout_saves() {
@@ -7318,6 +8537,742 @@ mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| super::AppWindow::with_file_events(crate::hc::offline(), requests, Some(crate::files::FileEvents::for_test(home.clone())), window, cx));
         assert_eq!(view.update(cx, |this, _| this.layout_name.clone()), "test");
         (view, cx)
+    }
+
+    #[test]
+    fn a_first_start_opens_nothing_over_the_empty_window() {
+        in_own_process("first_start");
+    }
+
+    #[gpui::test]
+    fn first_start(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("first_start") { return; }
+        cx.update(crate::mods::init);
+        crate::mods::write_workspace().unwrap();
+        let home = crate::mods::app_dir();
+        std::fs::create_dir_all(home.join("layouts")).unwrap();
+        std::fs::write(home.join("layouts/test.json"), json!({"id":"test","type":"block","content":{"tab":"active"}}).to_string()).unwrap();
+        let requests = crate::mods::install_policy();
+        crate::mods::set_shared("layout".into(), json!("test"));
+        assert_eq!(crate::mods::shared("frame.welcomed"), None, "nobody was here before");
+        let (view, cx) = cx.add_window_view(|window, cx| super::AppWindow::with_file_events(crate::hc::offline(), requests, Some(crate::files::FileEvents::for_test(home.clone())), window, cx));
+        cx.run_until_parked();
+        view.update(cx, |this, _| assert!(this.overlays.is_empty(), "{:?}", this.overlays.iter().map(|o| &o.id).collect::<Vec<_>>()));
+        assert!(cx.debug_bounds("empty-new-terminal").is_some(), "one click to a terminal");
+        // The next start is no first one either, and the tour is there when asked for.
+        assert_eq!(crate::mods::shared("frame.welcomed"), Some(json!("not_shown")));
+        let welcome = |cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |this, window, cx| this.run("app.welcome", json!({}), window, cx));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            view.update(cx, |this, _| this.overlays.iter().map(|o| o.id.clone()).collect::<Vec<_>>())
+        };
+        let first = welcome(cx);
+        assert_eq!(first.len(), 1);
+        // Asked for again it is the same one, in front, and has the keyboard again: Esc ends it.
+        view.update_in(cx, |this, window, cx| this.open_overlay("other".into(), json!({ "kind": "window", "mod": "none", "width": 90, "height": 90 }), window, cx));
+        cx.update(|window, cx| window.blur(cx));
+        assert_eq!(welcome(cx), ["other".to_owned(), first[0].clone()]);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        view.update(cx, |this, _| assert_eq!(this.overlays.iter().map(|o| &*o.id).collect::<Vec<_>>(), ["other"]));
+        // In a low window the app's own windows are as large as it lets them, with their foot
+        // in sight; they have a dialog's corner, and a mod's window keeps its own.
+        let bounds = |cx: &mut gpui::VisualTestContext, id: &str| {
+            for _ in 0..3 { cx.run_until_parked(); cx.update(|window, cx| { window.refresh(); window.draw(cx).clear(cx); }); }
+            view.update(cx, |this, _| (this.bounds.borrow()[&format!("overlay:{id}")], this.overlays.iter().find(|o| o.id == id).unwrap().radius))
+        };
+        let (px, size) = (gpui::px, gpui::size);
+        cx.simulate_resize(size(px(1280.0), px(800.0)));
+        view.update_in(cx, |this, window, cx| this.close_overlay("other", window, cx));
+        for (command, wide) in [("app.welcome", size(px(660.0), px(600.0))), ("app.feedback", size(px(680.0), px(650.0)))] {
+            view.update_in(cx, |this, window, cx| { this.run_as(command, json!({}), false, window, cx); });
+            let id = view.update(cx, |this, _| this.overlays[0].id.clone());
+            let (at, radius) = bounds(cx, &id);
+            assert!((at.size.width - wide.width).abs() <= px(2.0) && (at.size.height - wide.height).abs() <= px(2.0), "{command}: {at:?}");
+            assert_eq!(radius, Some(super::ui::Over::Dialog.corner()));
+            cx.simulate_resize(size(px(640.0), px(560.0)));
+            let (at, _) = bounds(cx, &id);
+            assert!(at.origin.x >= px(0.0) && at.origin.y >= px(0.0) && at.right() <= px(640.0) && at.bottom() <= px(560.0), "{command}: {at:?}");
+            cx.simulate_resize(size(px(1280.0), px(800.0)));
+            view.update_in(cx, |this, window, cx| this.close_overlay(&id, window, cx));
+        }
+    }
+
+    #[test]
+    fn whats_new_is_reused_for_the_same_notes_and_replaced_for_others() {
+        in_own_process("whats_new_twice");
+    }
+
+    #[gpui::test]
+    fn whats_new_twice(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("whats_new_twice") { return; }
+        let (view, cx) = open_window(cx, "unused", "", json!({ "id": "root", "type": "block", "content": { "tab": "active" } }));
+        let ask = |cx: &mut gpui::VisualTestContext, version: &str| {
+            let notes = json!([{ "version": version, "date": "2026-12-27", "items": [] }]);
+            view.update_in(cx, |this, window, cx| this.show_whats_new(notes, window, cx));
+            cx.run_until_parked();
+            view.update(cx, |this, _| {
+                let open: Vec<_> = this.overlays.iter().filter(|o| this.copies.get(&o.slot).is_some_and(|c| c.inst.name == "frame-whatsnew")).collect();
+                assert_eq!(open.len(), 1);
+                (open[0].id.clone(), this.copies[&open[0].slot].inst.props["notes"][0]["version"].clone())
+            })
+        };
+        let first = ask(cx, "1.0.0");
+        assert_eq!(ask(cx, "1.0.0"), first);
+        // An update came meanwhile: its notes, in a window of their own, not the old ones.
+        let next = ask(cx, "1.1.0");
+        assert!(next.0 != first.0 && next.1 == "1.1.0", "{next:?}");
+    }
+
+    #[test]
+    fn a_bar_that_counts_what_waits_takes_the_count_out_of_the_corner() {
+        in_own_process("count_in_bar");
+    }
+
+    #[gpui::test]
+    fn count_in_bar(cx: &mut gpui::TestAppContext) {
+        use gpui::px;
+        use serde_json::{Value, json};
+        if !running_alone("count_in_bar") { return; }
+        let bar = r#"import { View, div } from "gpui-kit";
+export default class Bar extends View { render() { return div().size_full(); } }
+"#;
+        let layout = |mods: &str| json!({ "id": "root", "type": "column", "children": [
+            { "id": "bar", "type": "block", "size": { "px": 46 }, "content": { "mod": mods } }, { "id": "main", "type": "block", "content": { "tab": "active" } } ] });
+        let (view, cx) = open_window(cx, "bar", bar, layout("bar"));
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        std::fs::write(crate::mods::app_dir().join("layouts/plain.json"), layout("none").to_string()).unwrap();
+        crate::mods::set_shared("notices.bar".into(), json!({ "bar": true }));
+        let settle = |cx: &mut gpui::VisualTestContext| for _ in 0..4 {
+            cx.run_until_parked();
+            cx.update(|window, cx| { window.refresh(); window.simulate_next_frame(cx); window.draw(cx).clear(cx); });
+        };
+        let told = || crate::mods::shared("notices.folded").unwrap_or_default();
+        let cards = |cx: &mut gpui::VisualTestContext| ["overlay-alert:t1", "overlay-alert:t2"].into_iter().filter(|id| cx.debug_bounds(id).is_some()).count();
+        settle(cx);
+        assert_eq!(told(), Value::Null);
+        view.update_in(cx, |this, window, cx| {
+            for (id, state) in [("alert:t1", "permission"), ("alert:t2", "signin")] {
+                this.open_overlay(id.into(), json!({ "kind": "toast", "notification": { "state": state, "name": "Flaky test" } }), window, cx);
+            }
+        });
+        settle(cx);
+        // The newest has its card in the corner; the bar counts the other.
+        assert_eq!((cards(cx), told()["count"].clone(), cx.debug_bounds("toasts-more")), (1, json!(1), None));
+        view.update_in(cx, |this, _, cx| { for o in &mut this.overlays { o.toast = super::Toasted::Folded; } cx.notify(); });
+        settle(cx);
+        assert_eq!(told(), json!({ "count": 2, "icon": "mods/workspace-chrome/key-filled.svg", "tint": super::pane_strip::mark(crate::model::Kind::SignIn).1, "about": "2 alerts waiting", "open": false }));
+        assert_eq!((cards(cx), cx.debug_bounds("toasts-more")), (0, None));
+        // A page that covers the bar has the count in the corner, where a press still opens
+        // the list, and ends above it. One beside the bar leaves it there.
+        let height = cx.update(|window, _| window.viewport_size().height);
+        for (over, covered) in [(Value::Null, true), (json!("bar"), true), (json!("main"), false)] {
+            view.update_in(cx, |this, window, cx| this.open_overlay("page".into(), json!({ "kind": "page", "mod": "none", "over": over }), window, cx));
+            settle(cx);
+            let (pill, foot) = (cx.debug_bounds("toasts-more"), cx.debug_bounds("page-foot"));
+            assert_eq!((pill.is_some(), foot.is_some(), told().is_null()), (covered, covered && over.is_null(), covered), "{over}");
+            let body = cx.debug_bounds("page-body").unwrap();
+            if let (Some(pill), Some(foot)) = (pill, foot) {
+                assert_eq!(pill.bottom(), height - px(16.0));
+                assert!(body.bottom() < pill.top() && foot.top() == body.bottom(), "{body:?} {foot:?} {pill:?}");
+                cx.simulate_click(pill.center(), gpui::Modifiers::default());
+                settle(cx);
+                assert_eq!(cards(cx), 2, "the list is there on a page too");
+                view.update_in(cx, |this, window, cx| this.close_toasts(window, cx));
+            } else if !covered {
+                assert_eq!(body.bottom(), height, "nothing is taken from it");
+            }
+            view.update_in(cx, |this, window, cx| this.close_overlay("page", window, cx));
+            settle(cx);
+            assert_eq!((cx.debug_bounds("toasts-more"), told()["count"].clone()), (None, json!(2)));
+        }
+        // A press on the bar's count lists them in the corner, the next one folds them.
+        let press = |n: u32, cx: &mut gpui::VisualTestContext| {
+            crate::mods::set_shared("notices.pressed".into(), json!(n));
+            settle(cx);
+            (cards(cx), told()["open"].clone(), told()["count"].clone())
+        };
+        assert_eq!(press(1, cx), (2, json!(true), json!(2)));
+        assert_eq!(press(2, cx), (0, json!(false), json!(2)));
+        // A bar with no room for it, or a layout without one, leaves the count to the corner.
+        crate::mods::set_shared("notices.bar".into(), json!({ "bar": false }));
+        settle(cx);
+        assert!(cx.debug_bounds("toasts-more").is_some_and(|at| at.bottom() == height - px(16.0)));
+        assert_eq!(told(), Value::Null);
+        crate::mods::set_shared("notices.bar".into(), json!({ "bar": true }));
+        settle(cx);
+        assert!(cx.debug_bounds("toasts-more").is_none());
+        view.update_in(cx, |this, window, cx| this.run("layout.switch", json!({ "name": "plain" }), window, cx));
+        settle(cx);
+        assert!(cx.debug_bounds("toasts-more").is_some());
+    }
+
+    #[test]
+    fn a_menu_is_as_wide_as_its_rows_and_a_peek_lies_in_the_corner_under_the_notices() {
+        in_own_process("menu_and_peek");
+    }
+
+    #[gpui::test]
+    fn menu_and_peek(cx: &mut gpui::TestAppContext) {
+        use gpui::{VisualTestContext, px};
+        use serde_json::json;
+        if !running_alone("menu_and_peek") { return; }
+        let main = r#"import { View, div } from "gpui-kit"; import { props } from "herdr";
+            export default class Rows extends View { render() { return div().h(40).child(div().w(props().wide ?? 100).h(20)); } }"#;
+        let (view, cx) = open_window(cx, "rows", main, json!({"id":"test","type":"block","content":{"tab":"active"}}));
+        cx.run_until_parked();
+        let open = |cx: &mut VisualTestContext, id: &str, spec: serde_json::Value| {
+            view.update_in(cx, |this, window, cx| this.open_overlay(id.into(), spec, window, cx));
+            for _ in 0..3 { cx.run_until_parked(); cx.update(|window, _| window.refresh()); }
+            cx.run_until_parked();
+        };
+        // Its frame has a line of 1 on each side.
+        for wide in [230.0_f32, 301.0] {
+            open(cx, "menu", json!({"kind":"popup", "mod":"rows", "width":0, "at":{"x":20,"y":20}, "props":{"wide":wide}}));
+            assert_eq!(cx.debug_bounds("overlay-menu").unwrap().size.width, px(wide + 2.0));
+            view.update_in(cx, |this, window, cx| this.close_overlay("menu", window, cx));
+        }
+        // An alert that asks nothing in words is its name and its state, as tall as the guide's.
+        open(cx, "alert:t9", json!({"kind":"toast", "notification":{"state":"needs", "name":"Flaky test"}}));
+        assert_eq!(cx.debug_bounds("overlay-alert:t9").unwrap().size.height, px(super::TOAST_LEAST));
+        view.update_in(cx, |this, window, cx| this.close_overlay("alert:t9", window, cx));
+        // Under a button, it ends where the button does.
+        open(cx, "menu", json!({"kind":"popup", "mod":"rows", "width":0, "at":{"x":400,"y":20,"align":"right"}, "props":{"wide":230}}));
+        assert_eq!(cx.debug_bounds("overlay-menu").unwrap().right(), px(400.0));
+        view.update_in(cx, |this, window, cx| this.close_overlay("menu", window, cx));
+        view.update_in(cx, |this, window, cx| this.peek_terminal("t1", window, cx));
+        view.update_in(cx, |this, window, cx| this.error_notice("Could not end zsh", "", window, cx));
+        for _ in 0..3 { cx.run_until_parked(); cx.update(|window, _| window.refresh()); }
+        cx.run_until_parked();
+        let viewport = cx.update(|window, _| window.viewport_size());
+        let card = cx.debug_bounds("overlay-terminal-peek").unwrap();
+        assert_eq!((card.size.width, card.size.height), (px(380.0), px(111.0)));
+        assert_eq!((viewport.width - card.right(), viewport.height - card.bottom()), (px(16.0), px(16.0)));
+        let notice = view.update(cx, |this, _| this.overlays.iter().find(|o| o.id != "terminal-peek").unwrap().id.clone());
+        let notice = cx.debug_bounds(Box::leak(format!("overlay-{notice}").into_boxed_str())).unwrap();
+        assert!(!notice.intersects(&card), "{notice:?} lies on {card:?}");
+    }
+
+    #[test]
+    fn a_startup_question_shows_the_agent_that_asks_it() {
+        let asks = serde_json::json!({ "startup": { "state": "blocked", "app": "claude-code" } });
+        // A program named like another agent's command (Cursor's is `agent`) says nothing against it.
+        let argv = serde_json::json!(["agent"]);
+        assert_eq!(super::program_of(&serde_json::Value::Null, Some(&asks), Some(&argv))["key"], "claude");
+        assert_eq!(super::program_of(&serde_json::Value::Null, None, Some(&argv))["key"], "cursor");
+        assert_eq!(super::program_of(&serde_json::json!({ "app": "codex" }), Some(&asks), None)["key"], "codex");
+    }
+
+    #[test]
+    fn another_layout_does_not_keep_the_badge_of_the_last() {
+        in_own_process("badge_of_the_last_layout");
+    }
+
+    #[gpui::test]
+    fn badge_of_the_last_layout(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("badge_of_the_last_layout") { return; }
+        let counts = r#"import { View, div } from "gpui-kit";
+import { setBadge } from "herdr";
+export default class Counts extends View {
+  init() { setBadge("3"); }
+  render() { return div(); }
+}
+"#;
+        let counting = json!({ "id": "root", "type": "block", "content": { "mod": "counts" } });
+        let (view, cx) = open_window(cx, "counts", counts, counting);
+        std::fs::write(crate::mods::app_dir().join("layouts/plain.json"), json!({ "id": "root", "type": "row", "children": [] }).to_string()).unwrap();
+        let switch = |cx: &mut gpui::VisualTestContext, name: &str| {
+            view.update_in(cx, |this, window, cx| this.run("layout.switch", json!({ "name": name }), window, cx));
+            cx.run_until_parked();
+            crate::badge::shown()
+        };
+        cx.run_until_parked();
+        assert_eq!(crate::badge::shown().as_deref(), Some("3"));
+        // The same layout again keeps its mods, which won't say it again.
+        assert_eq!(switch(cx, "test").as_deref(), Some("3"));
+        assert_eq!(switch(cx, "plain"), None, "none of its mods counts anything");
+        assert_eq!(switch(cx, "test").as_deref(), Some("3"), "a layout that counts says so again");
+    }
+
+    #[test]
+    fn notices_stack_in_one_corner_and_alerts_stay() {
+        in_own_process("notice_stack");
+    }
+
+    /// What a mod draws in a row or a tooltip is the listing's word for it.
+    #[gpui::test]
+    fn what_an_agent_calls_itself_is_plain_text_in_a_listing(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        let empty = "import { div } from 'gpui-kit'; export default () => div();";
+        let (view, cx) = open_window(cx, "plain-names", empty, json!({ "id": "root", "type": "column", "children": [
+            { "id": "work", "type": "block", "content": { "tab": "active" } }
+        ] }));
+        view.update_in(cx, |this, window, cx| {
+            this.terminals_listed(json!({ "terminals": [{
+                "address": "t0", "state": "live", "name": "\u{202e}check\u{200b}er", "title": "\u{2839} Fix\u{7} it",
+                "status": { "state": "working", "app": format!("my\u{202e}agent{}", "x".repeat(5000)) }
+            }] }), window, cx);
+            let t = &this.live["t0"];
+            assert_eq!((&t["name"], &t["title"]), (&json!("checker"), &json!("Fix it")));
+            let program = t["program"]["name"].as_str().unwrap();
+            assert!(program.starts_with("myagentx") && program.chars().count() == crate::model::MESSAGE_MAX, "{program}");
+        });
+    }
+
+    #[gpui::test]
+    fn notice_stack(cx: &mut gpui::TestAppContext) {
+        use gpui::{Bounds, Pixels, VisualTestContext, px};
+        use serde_json::{Value, json};
+        if !running_alone("notice_stack") { return; }
+        cx.update(herdr_shell::init);
+        // A layout's own notice in the corner, as tall as shared "card" says.
+        let card = r#"import { View, div } from "gpui-kit";
+import { shared } from "herdr";
+export default class Card extends View {
+  render() { const h = shared("card") ?? 0; return h ? div().w(380).h(h) : div(); }
+}
+"#;
+        let (view, cx) = open_window(cx, "card", card, json!({ "id": "root", "type": "column", "children": [
+            { "id": "work", "type": "block", "content": { "tab": "active" } }
+        ], "floating": [{ "id": "corner", "edge": "bottom", "align": "end", "content": { "mod": "card" } }] }));
+        let settle = |cx: &mut VisualTestContext| for _ in 0..4 {
+            cx.run_until_parked();
+            cx.update(|window, cx| { window.simulate_next_frame(cx); window.draw(cx).clear(cx); });
+        };
+        let listed = |n: usize| json!({ "terminals": (0..n).map(|i| json!({
+            "address": format!("t{i}"), "state": "live", "name": format!("agent {i}"), "status": { "state": "error", "msg": "relation exists" }
+        })).collect::<Vec<Value>>() });
+        view.update_in(cx, |this, window, cx| {
+            this.window_active = false;
+            this.listed_once = true;
+            for i in 0..6 {
+                this.model.add_space(&format!("s{i}"), "one", "", crate::model::Tab::new(&format!("c{i}"), "", &format!("p{i}"), &format!("t{i}")));
+            }
+            // "Updated to 0.1.21", and one that goes by itself.
+            this.update_success = true;
+            this.terminals_listed(listed(2), window, cx);
+            this.error_notice("Could not end zsh", "", window, cx);
+        });
+        crate::mods::set_shared("card".into(), json!(70));
+        settle(cx);
+        let corner = |cx: &mut VisualTestContext| view.update(cx, |this, _| this.bounds.borrow()[&super::floats::slot("corner")]);
+        let shown = |cx: &mut VisualTestContext| {
+            let ids: Vec<String> = view.update(cx, |this, _| this.overlays.iter().map(|o| format!("overlay-{}", o.id)).collect());
+            let mut all: Vec<(String, Bounds<Pixels>)> = ids.into_iter().filter_map(|id| {
+                let bounds = cx.debug_bounds(Box::leak(id.clone().into_boxed_str()))?;
+                Some((id, bounds))
+            }).collect();
+            for part in ["update-pill", "toasts-more"] {
+                if let Some(bounds) = cx.debug_bounds(part) { all.push((part.into(), bounds)); }
+            }
+            all
+        };
+        let apart = |cx: &mut VisualTestContext| {
+            let mut all = shown(cx);
+            let card = corner(cx);
+            if card.size.height > px(1.0) { all.push(("the layout's own".into(), card)); }
+            for (i, (a, at)) in all.iter().enumerate() {
+                for (b, other) in &all[i + 1..] {
+                    assert!(!at.intersects(other), "{a} {at:?} lies on {b} {other:?}");
+                }
+            }
+            all.len()
+        };
+        assert!(corner(cx).size.height >= px(70.0));
+        assert_eq!(apart(cx), 4, "the newest card, the pill for two more, the update and the layout's own");
+        // It goes, and the stack comes down to the edge.
+        let low = |cx: &mut VisualTestContext| shown(cx).iter().map(|(_, b)| b.bottom()).fold(px(0.0), Pixels::max);
+        let above = low(cx);
+        crate::mods::set_shared("card".into(), json!(0));
+        settle(cx);
+        assert!(low(cx) > above + px(70.0), "{above:?} {:?}", low(cx));
+
+        // Six alerts: the newest has the card, and the rest are a count away.
+        view.update_in(cx, |this, window, cx| this.terminals_listed(listed(6), window, cx));
+        settle(cx);
+        let alerts = |cx: &mut VisualTestContext| shown(cx).iter().filter(|(id, _)| id.starts_with("overlay-alert:")).count();
+        assert_eq!(alerts(cx), 1);
+        apart(cx);
+        // The clock without waiting for it: every card's time is over, `poll` sees it.
+        let later = |cx: &mut VisualTestContext| {
+            view.update_in(cx, |this, window, cx| {
+                let past = std::time::Instant::now();
+                this.toasts_open = this.toasts_open.map(|_| past);
+                for o in &mut this.overlays {
+                    if let super::Toasted::Card(Some(at)) = &mut o.toast { *at = past; }
+                }
+                this.poll(window, cx);
+            });
+            cx.executor().advance_clock(super::arrive::FOLD);
+            settle(cx);
+        };
+        let far = gpui::point(px(5.0), px(5.0));
+        // The pointer on it keeps it.
+        let card = shown(cx).into_iter().find(|(id, _)| id.starts_with("overlay-alert:")).unwrap().1;
+        cx.simulate_mouse_move(card.center(), None, gpui::Modifiers::default());
+        later(cx);
+        assert_eq!(alerts(cx), 1, "somebody is reading it");
+        cx.simulate_mouse_move(far, None, gpui::Modifiers::default());
+        later(cx);
+        assert_eq!(alerts(cx), 0, "folded");
+        view.update(cx, |this, _| assert_eq!(this.overlays.iter().filter(|o| o.id.starts_with("alert:")).count(), 6, "none is gone"));
+        // What dims the window dims the count with it, and takes the press.
+        view.update_in(cx, |this, window, cx| this.open_overlay("asks".into(), json!({ "kind": "dialog", "mod": "card", "width": 200, "height": 100, "modal": true }), window, cx));
+        settle(cx);
+        let at = cx.debug_bounds("toasts-more").expect("the pill").center();
+        cx.simulate_click(at, gpui::Modifiers::default());
+        settle(cx);
+        assert_eq!(alerts(cx), 0, "nothing opens behind a question");
+        view.update_in(cx, |this, window, cx| this.close_overlay("asks", window, cx));
+        settle(cx);
+        // A click opens the list, and time closes it again.
+        let pill = |cx: &mut VisualTestContext| cx.debug_bounds("toasts-more").expect("the pill").center();
+        let at = pill(cx);
+        cx.simulate_click(at, gpui::Modifiers::default());
+        cx.simulate_mouse_move(far, None, gpui::Modifiers::default());
+        settle(cx);
+        assert_eq!(alerts(cx), 6, "all of them");
+        // In a low window they scroll, each as tall as it was.
+        let tall = |cx: &mut VisualTestContext| shown(cx).into_iter().filter(|(id, _)| id.starts_with("overlay-alert:")).map(|(_, at)| at.size.height).collect::<Vec<_>>();
+        let (roomy, window) = (tall(cx), cx.update(|window, _| window.viewport_size()));
+        cx.simulate_resize(gpui::size(window.width, px(360.0)));
+        settle(cx);
+        assert_eq!(tall(cx), roomy);
+        cx.simulate_resize(window);
+        settle(cx);
+        later(cx);
+        assert_eq!(alerts(cx), 0);
+        // So does Enter; the keyboard on it keeps the list open.
+        view.update_in(cx, |this, window, cx| this.toasts_focus.focus(window, cx));
+        settle(cx);
+        // A key press is its down and its up.
+        let enter = |cx: &mut VisualTestContext| {
+            let keystroke = gpui::Keystroke::parse("enter").unwrap();
+            cx.simulate_event(gpui::KeyDownEvent { keystroke: keystroke.clone(), is_held: false, prefer_character_input: false });
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+            settle(cx);
+        };
+        enter(cx);
+        assert_eq!(alerts(cx), 6);
+        later(cx);
+        assert_eq!(alerts(cx), 6, "the keyboard is on it");
+        enter(cx);
+        assert_eq!(alerts(cx), 0, "Show less");
+        cx.update(|window, cx| window.blur(cx));
+        // A new request shows its card again, alone.
+        let mut asks = listed(6);
+        asks["terminals"][2]["status"] = json!({ "state": "blocked", "kind": "question", "msg": "Which port?" });
+        view.update_in(cx, |this, window, cx| this.terminals_listed(asks, window, cx));
+        settle(cx);
+        assert_eq!(shown(cx).iter().filter(|(id, _)| id.starts_with("overlay-alert:")).map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["overlay-alert:t2"]);
+        // Without motion it folds at once, with nothing on its way.
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        view.update_in(cx, |this, window, cx| {
+            for o in &mut this.overlays {
+                if let super::Toasted::Card(Some(at)) = &mut o.toast { *at = std::time::Instant::now(); }
+            }
+            this.poll(window, cx);
+            assert!(this.overlays.iter().filter(|o| o.id.starts_with("alert:")).all(|o| o.toast == super::Toasted::Folded));
+        });
+
+        // Out of reach they are out of sight, card and count; back, the ones that still ask are too.
+        view.update_in(cx, |this, _, cx| {
+            for (i, o) in this.overlays.iter_mut().filter(|o| o.id.starts_with("alert:")).enumerate() {
+                o.id = format!("alert:vps/t{i}");
+            }
+            this.note_away(&[json!({ "name": "vps", "state": "unreachable" })]);
+            // The whole list, so none is only folded.
+            this.toasts_open = Some(std::time::Instant::now() + super::CARD_STAYS);
+            cx.notify();
+        });
+        settle(cx);
+        assert_eq!(alerts(cx), 0, "six wait for their machine");
+        view.update_in(cx, |this, _, cx| {
+            this.note_away(&[json!({ "name": "vps", "state": "connected" })]);
+            for (i, o) in this.overlays.iter_mut().filter(|o| o.id.starts_with("alert:")).enumerate() {
+                o.id = format!("alert:t{i}");
+            }
+            cx.notify();
+        });
+        settle(cx);
+        assert_eq!(alerts(cx), 6, "nobody answered them");
+        view.update_in(cx, |this, window, cx| this.close_toasts(window, cx));
+
+        // Time takes the notice and no alert; the answer takes the alert.
+        view.update_in(cx, |this, window, cx| {
+            for o in &mut this.overlays {
+                assert_eq!(o.expires.is_none(), o.id.starts_with("alert:"), "{}", o.id);
+                o.expires = o.expires.map(|_| std::time::Instant::now());
+            }
+            this.poll(window, cx);
+            assert_eq!(this.overlays.len(), 6);
+            this.terminals_listed(json!({ "terminals": [{ "address": "t0", "state": "live", "status": { "state": "working" } }] }), window, cx);
+            assert!(this.overlays.is_empty(), "answered or gone");
+        });
+        settle(cx);
+        assert!(cx.debug_bounds("toasts-more").is_none());
+
+        // The foot a mod asked for stays in sight: the lone pane's own is as wide as the window.
+        view.update_in(cx, |this, window, cx| {
+            this.model.active = Some("s1".into());
+            this.model.tab_mut("c1").unwrap().root = crate::layout::Node::container("c1", super::Axis::Row, vec![
+                crate::layout::Node::block("m1", super::Content::Mod { name: "card".into(), props: serde_json::Value::Null })]);
+            this.sync(window, cx);
+            this.error_notice("Could not end zsh", "", window, cx);
+        });
+        crate::mods::set_shared("notices.clear".into(), json!({ "card": 110 }));
+        settle(cx);
+        let foot = cx.update(|window, _| window.viewport_size().height) - px(110.0);
+        assert!(shown(cx).iter().all(|(id, b)| b.bottom() < foot || panic!("{id} {b:?} covers {foot:?}")));
+        // A helper's card in that corner keeps off it too, and off the notices.
+        view.update_in(cx, |this, window, cx| this.peek_terminal("t0", window, cx));
+        settle(cx);
+        let peek = cx.debug_bounds("overlay-terminal-peek").unwrap();
+        assert!(peek.bottom() < foot, "{peek:?} covers {foot:?}");
+        apart(cx);
+        view.update_in(cx, |this, window, cx| this.close_overlay("terminal-peek", window, cx));
+        // Under a page the foot is out of sight: the notices come down, and the page ends above them.
+        view.update_in(cx, |this, window, cx| this.open_overlay("page".into(), json!({ "kind": "page", "mod": "card" }), window, cx));
+        settle(cx);
+        settle(cx);
+        let height = cx.update(|window, _| window.viewport_size().height);
+        let notices: Vec<_> = shown(cx).into_iter().filter(|(id, _)| id != "overlay-page").map(|(_, at)| at).collect();
+        assert_eq!(notices.iter().map(|at| at.bottom()).fold(px(0.0), Pixels::max), height - px(16.0));
+        let body = cx.debug_bounds("page-body").unwrap();
+        assert!(notices.iter().all(|at| body.bottom() < at.top()), "{body:?} runs under {notices:?}");
+        view.update_in(cx, |this, window, cx| this.close_overlay("page", window, cx));
+        crate::mods::set_shared("notices.clear".into(), json!({}));
+        view.update_in(cx, |this, window, cx| { let ids: Vec<_> = this.overlays.iter().map(|o| o.id.clone()).collect(); for id in ids { this.close_overlay(&id, window, cx); } });
+
+        // In a narrow window the notice would lie on the pane's own line: it stands over it.
+        crate::mods::set_shared("card".into(), json!(70));
+        view.update_in(cx, |this, window, cx| {
+            this.model.active = Some("s0".into());
+            this.sync(window, cx);
+            this.terminals_listed(json!({ "terminals": [{ "address": "t0", "state": "live", "status": { "state": "blocked", "kind": "permission" } }] }), window, cx);
+            this.error_notice("Could not end zsh", "", window, cx);
+        });
+        for (width, lifted) in [(600.0, true), (1400.0, false)] {
+            cx.simulate_resize(gpui::size(px(width), px(700.0)));
+            settle(cx);
+            let line = cx.debug_bounds("pane-line").expect("the pane asks");
+            let words = Bounds::new(line.origin, gpui::size(px(crate::pane_strip::ROOM), line.size.height));
+            assert!(!words.intersects(&corner(cx)), "{width}: {words:?} {:?}", corner(cx));
+            assert!(shown(cx).iter().all(|(_, notice)| !words.intersects(notice)), "{width}");
+            assert_eq!(corner(cx).bottom() < line.origin.y, lifted, "{width}");
+            apart(cx);
+        }
+        // Nor on the Send Esc over that line.
+        cx.simulate_resize(gpui::size(px(600.0), px(700.0)));
+        let (note, _) = crate::pane_note::Note::parse(&json!({ "text": "Still working", "icon": "x.svg", "action": { "icon": "x.svg", "label": "Send Esc again" } })).unwrap();
+        let (pressed, _held) = async_channel::bounded(1);
+        view.update_in(cx, |this, _, cx| {
+            this.notes.leave("t0", note, this.live.get("t0"), pressed);
+            this.tell_note("t0", cx);
+        });
+        settle(cx);
+        let capsule = cx.debug_bounds("pane-note").expect("the pane says so");
+        assert!(!capsule.intersects(&corner(cx)) && shown(cx).iter().all(|(_, notice)| !capsule.intersects(notice)), "{capsule:?}");
+    }
+
+    #[test]
+    fn the_count_of_alerts_stands_beside_a_panel_that_is_read() {
+        in_own_process("count_beside_panel");
+    }
+
+    #[gpui::test]
+    fn count_beside_panel(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("count_beside_panel") { return; }
+        cx.update(herdr_shell::init);
+        let panel = "import { View, div } from 'gpui-kit'; export default class Panel extends View { render() { return div().size_full(); } }";
+        let (view, cx) = open_window(cx, "panel", panel, json!({ "id": "root", "type": "row", "children": [
+            { "id": "work", "type": "block", "content": { "tab": "active" } },
+            { "id": "side", "type": "block", "size": { "px": 300 }, "content": { "mod": "panel" } }
+        ] }));
+        // Nothing on its way to its place.
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        crate::mods::set_shared("notices.clear".into(), json!({ "panel": 110 }));
+        let settle = |cx: &mut gpui::VisualTestContext| for _ in 0..4 {
+            cx.run_until_parked();
+            cx.update(|window, cx| { window.refresh(); window.simulate_next_frame(cx); window.draw(cx).clear(cx); });
+        };
+        view.update_in(cx, |this, window, cx| {
+            this.open_overlay("alert:t0".into(), json!({ "kind": "toast", "notification": { "state": "needs", "name": "Flaky test" } }), window, cx);
+        });
+        settle(cx);
+        let (width, height) = cx.update(|window, _| { let v = window.viewport_size(); (v.width, v.height) });
+        // Its card is in the corner, over the panel's foot.
+        let card = cx.debug_bounds("overlay-alert:t0").unwrap();
+        assert!(card.right() == width - gpui::px(16.0) && card.bottom() <= height - gpui::px(110.0), "{card:?}");
+        view.update_in(cx, |this, _, cx| { for o in &mut this.overlays { o.toast = super::Toasted::Folded; } cx.notify(); });
+        settle(cx);
+        // Folded, it lies over the terminals, down at the edge.
+        let count = cx.debug_bounds("toasts-more").unwrap();
+        assert_eq!((count.right(), count.bottom()), (width - gpui::px(316.0), height - gpui::px(16.0)));
+    }
+
+    #[test]
+    fn a_layouts_notice_stands_at_the_edge_whatever_waits() {
+        in_own_process("notice_at_the_edge");
+    }
+
+    /// Every mix of a layout's notice, an alert's card, the count, the answer line,
+    /// Send Esc and a panel's Commit, with the cursor in the last row.
+    #[gpui::test]
+    fn notice_at_the_edge(cx: &mut gpui::TestAppContext) {
+        use gpui::{Bounds, point, px, size};
+        use serde_json::json;
+        if !running_alone("notice_at_the_edge") { return; }
+        cx.update(herdr_shell::init);
+        let card = r#"import { View, div } from "gpui-kit";
+import { props, shared } from "herdr";
+export default class Card extends View {
+  render() { const h = shared("card") ?? 0; return props()?.panel ? div().size_full() : h ? div().w(320).h(h) : div(); }
+}
+"#;
+        let (view, cx) = open_window(cx, "card", card, json!({ "id": "root", "type": "row", "children": [
+            { "id": "work", "type": "block", "content": { "tab": "active" } },
+            { "id": "side", "type": "block", "size": { "px": 368 }, "content": { "mod": "card", "props": { "panel": true } } }
+        ], "floating": [{ "id": "corner", "edge": "bottom", "align": "end", "content": { "mod": "card" } }] }));
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        let settle = |cx: &mut gpui::VisualTestContext| for _ in 0..4 {
+            cx.run_until_parked();
+            cx.update(|window, cx| { window.refresh(); window.simulate_next_frame(cx); window.draw(cx).clear(cx); });
+        };
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+            this.sync(window, cx);
+        });
+        settle(cx);
+        view.update(cx, |this, cx| this.terms["pa"].view.update(cx, |term, cx| term.ingest_test_output(b"\x1b[999;1H$ ", cx)));
+        let height = px(700.0);
+        let (press, _held) = async_channel::bounded(1);
+        for mix in 0..64 {
+            let on = |bit: u32| mix >> bit & 1 == 1;
+            let (panel, asks, noted, told, count, wide) = (on(0), on(1), on(2), on(3), on(4), on(5));
+            let width = px(if wide { 1138.0 } else { 800.0 });
+            cx.simulate_resize(size(width, height));
+            crate::mods::set_shared("notices.clear".into(), if panel { json!({ "card": 110 }) } else { json!({}) });
+            // None, one that stays (a machine is away) and one that is gone in a moment.
+            for (notice, stays) in [(true, true), (true, false), (false, false)] {
+                crate::mods::set_shared("notices.stays".into(), json!({ "card": stays }));
+                crate::mods::set_shared("card".into(), json!(if notice { 60 } else { 0 }));
+                view.update_in(cx, |this, window, cx| {
+                    this.chrome.find_mut("side").unwrap().hidden = !panel;
+                    this.option_projection = None;
+                    this.live.insert("t1".into(), json!({ "address": "t1", "state": "live", "report": if asks { json!({ "state": "blocked", "kind": "permission" }) } else { json!({ "state": "idle" }) } }));
+                    this.notes = Default::default();
+                    if noted {
+                        let (note, _) = crate::pane_note::Note::parse(&json!({ "text": "Still working", "icon": "x.svg", "action": { "icon": "x.svg", "label": "Send Esc again" } })).unwrap();
+                        this.notes.leave("t1", note, this.live.get("t1"), press.clone());
+                    }
+                    this.tell_note("t1", cx);
+                    for id in ["alert:v1", "alert:v2", "alert:v3"] { this.close_overlay(id, window, cx); }
+                    let toast = json!({ "kind": "toast", "notification": { "state": "needs", "name": "Flaky test" } });
+                    if count { for id in ["alert:v1", "alert:v2"] { this.open_overlay(id.into(), toast.clone(), window, cx); } }
+                    for o in &mut this.overlays { o.toast = super::Toasted::Folded; }
+                    if told { this.open_overlay("alert:v3".into(), toast, window, cx); }
+                });
+                settle(cx);
+                settle(cx);
+                let said = format!("{width:?} panel {panel} asks {asks} noted {noted} card {told} count {count} notice {notice} stays {stays}");
+                let pane = view.update(cx, |this, _| this.bounds.borrow()["pa"]);
+                // What must stay in sight, and the row a person types in.
+                let mut keep = Vec::new();
+                if panel { keep.push(("Commit", Bounds::new(point(width - px(368.0), height - px(110.0)), size(px(368.0), px(110.0))))); }
+                let line = cx.debug_bounds("pane-line");
+                assert_eq!(line.is_some(), asks, "{said}");
+                if let Some(line) = line { keep.push(("the line", Bounds::new(line.origin, size(px(crate::pane_strip::ROOM).min(line.size.width), line.size.height)))); }
+                let capsule = cx.debug_bounds("pane-note");
+                assert_eq!(capsule.is_some(), noted, "{said}");
+                if let Some(capsule) = capsule { keep.push(("Send Esc", capsule)); }
+                let row = view.update(cx, |this, cx| this.terms["pa"].view.read(cx).cursor_line()).unwrap();
+                let row = Bounds::from_corners(point(pane.left(), row.0), point(pane.right(), row.1));
+                if stays { keep.push(("the row", row)); }
+                let mut drawn = Vec::new();
+                if notice { drawn.push(("the notice", view.update(cx, |this, _| this.bounds.borrow()[&super::floats::slot("corner")]))); }
+                if let Some(card) = cx.debug_bounds("overlay-alert:v3").filter(|_| told) { drawn.push(("the card", card)); }
+                let pill = cx.debug_bounds("toasts-more");
+                assert_eq!(pill.is_some(), count, "{said}");
+                if let Some(pill) = pill {
+                    assert!(!pill.intersects(&row), "{said}: the count {pill:?} lies on the row {row:?}");
+                    drawn.push(("the count", pill));
+                }
+                assert_eq!(drawn.len(), usize::from(notice) + usize::from(told) + usize::from(count), "{said}");
+                for (i, (what, at)) in drawn.iter().enumerate() {
+                    assert!(at.left() >= px(0.0) && at.top() >= px(0.0) && at.right() <= width - px(16.0) && at.bottom() <= height - px(16.0), "{said}: {what} {at:?}");
+                    for (other, under) in keep.iter().chain(&drawn[i + 1..]) {
+                        assert!(!at.intersects(under), "{said}: {what} {at:?} lies on {other} {under:?}");
+                    }
+                }
+                // With nothing under it that must stay in sight, the notice lies at the
+                // edge, and so does a card that is alone.
+                if let Some((what, at)) = drawn.first().filter(|_| !panel && !noted && (notice || !count)) {
+                    if stays && at.right() > pane.left() && !asks { assert!(at.bottom() <= row.top() - px(3.0) && at.bottom() > row.top() - px(6.0), "{said}: {at:?} {row:?}"); }
+                    else if !stays { assert_eq!(at.bottom(), height - px(16.0), "{said}: {what}"); }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mods_text_in_the_terminals_font_follows_font_ligatures() {
+        in_own_process("mods_ligatures");
+    }
+
+    /// Alone: the kit's setting is one for the whole process.
+    #[test]
+    fn mods_ligatures() {
+        use crate::settings::{self, Settings};
+        use gpui::Styled as _;
+        if !running_alone("mods_ligatures") { return; }
+        let features = |family: &str| herdr_shell::in_family(gpui::div(), family.to_owned()).style().text.font_features.clone();
+        // As the app starts, with settings that are all the defaults.
+        for (family, on) in [(settings::DEFAULT_FONT, false), ("Fira Code", true), ("Fira Code", false)] {
+            settings::set(Settings { font_family: family.into(), font_ligatures: on, ..Settings::default() });
+            let expected = Some(crate::terminal::ligature_features(on));
+            assert_eq!(features(family), expected, "{family} {on}");
+            assert_eq!(crate::ui::keycap("x").style().text.font_features, expected, "{family} {on}");
+            assert_eq!(features(&Settings::default().ui_font_family), None);
+        }
+    }
+
+    #[test]
+    fn an_empty_window_offers_the_next_step() {
+        in_own_process("empty_window_offers");
+    }
+
+    #[gpui::test]
+    fn empty_window_offers(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("empty_window_offers") { return; }
+        let layout = json!({"id":"test","type":"block","content":{"tab":"active"}});
+        let (view, cx) = open_window(cx, "machine-add", "export default () => null;", layout);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("empty-new-terminal").is_some(), "New terminal");
+        // It is in the window's middle, as the guide has it, though a bar is over it.
+        view.update_in(cx, |this, _, cx| {
+            this.chrome = serde_json::from_value(json!({ "id": "root", "type": "column", "children": [
+                { "id": "tabs", "type": "block", "size": { "px": 46 }, "content": { "mod": "machine-add" } },
+                { "id": "main", "type": "block", "content": { "tab": "active" } }
+            ] })).unwrap();
+            this.option_projection = None;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let words = cx.debug_bounds("nothing-running").unwrap();
+        let middle = cx.update(|window, _| window.viewport_size().height / 2.0);
+        assert!((words.center().y - middle).abs() <= gpui::px(1.0), "{words:?} in {middle:?}");
+        let connect = cx.debug_bounds("empty-connect").expect("Connect a machine");
+        cx.simulate_click(connect.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(view.update(cx, |this, _| this.overlays.iter().any(|o| o.id == "mod-machine-add")));
     }
 
     #[test]
@@ -7877,7 +9832,7 @@ export default class TestSettings extends Settings {
 }
 "#).unwrap();
         cx.update(|window, cx| view.update(cx, |this, cx| {
-            this.run("app.settings", serde_json::json!({}), window, cx);
+            this.run("app.settings", serde_json::json!({ "section": "look" }), window, cx);
         }));
         let settings_tree = |cx: &mut gpui::VisualTestContext| {
             cx.update(|window, cx| {
@@ -8514,6 +10469,1425 @@ export default class extends View {
     }
 
     #[test]
+    fn closing_an_idle_shell_asks_nothing() {
+        in_own_process("close_idle_shell");
+    }
+
+    #[test]
+    fn closing_a_working_or_asking_agent_asks_and_names_it() {
+        in_own_process("close_working_agent");
+    }
+
+    #[test]
+    fn end_and_close_asks_again_about_an_agent_it_never_named() {
+        in_own_process("close_agent_that_appeared");
+    }
+
+    #[test]
+    fn closing_names_a_helper_that_has_its_own_pane() {
+        in_own_process("close_helper_with_own_pane");
+    }
+
+    #[test]
+    fn enter_keeps_the_agent_running_until_the_person_moves_to_end() {
+        in_own_process("close_question_keys");
+    }
+
+    #[test]
+    fn scripts_and_agents_close_without_a_question() {
+        in_own_process("close_by_script");
+    }
+
+    #[test]
+    fn a_failed_kill_shows_a_notice() {
+        in_own_process("close_failed_kill");
+    }
+
+    /// Tab `a` of space `s1` holds `pa` (t1) and `pb` (t2), tab `b` holds `pc`
+    /// (t3), and the returned list gets every terminal.kill the core is asked for.
+    fn close_fixture<'a>(cx: &'a mut gpui::TestAppContext, records: &[(&str, serde_json::Value)]) -> (gpui::Entity<super::AppWindow>, &'a mut gpui::VisualTestContext, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use serde_json::json;
+        let confirm = include_str!("../defaults/mods/confirm/main.js");
+        let (view, cx) = open_window(cx, "confirm", confirm, json!({ "id": "root", "type": "block", "content": { "tab": "active" } }));
+        let killed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kills = killed.clone();
+        let core = crate::hc::with_test_rpc(move |request| {
+            if request["method"] != "terminal.kill" { return Some(Ok(json!({}))); }
+            let terminal = request["params"]["terminal"].as_str().unwrap().to_owned();
+            kills.lock().unwrap().push(terminal.clone());
+            Some(match terminal.as_str() {
+                "stuck" => Err(json!({ "message": "the machine is offline", "data": { "kind": "unavailable" } })),
+                "gone" => Err(json!({ "message": "no terminal", "data": { "kind": "not_found" } })),
+                _ => Ok(json!({})),
+            })
+        });
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.core = core;
+            // Nothing behind any prompt.
+            this.jobs_of = |_, _| Some(crate::shell_jobs::Found { prompt: true, ..Default::default() });
+            this.documents.entry(String::new()).or_default().available = true;
+            this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.model.split("pa", crate::layout::Axis::Row, "pb", "t2");
+            this.model.add_tab_unselected("s1", crate::model::Tab::new("b", "", "pc", "t3"));
+            for address in ["t1", "t2", "t3"] {
+                // A shell at its prompt.
+                this.live.insert(address.into(), json!({ "address": address, "state": "live", "program": { "name": "zsh" },
+                    "pid": 7, "argv": ["/bin/zsh"], "foreground": { "pid": 7, "name": "zsh", "argv": ["/bin/zsh"] } }));
+            }
+            for (address, patch) in records {
+                let record = this.live.entry((*address).into()).or_insert_with(|| json!({ "address": address, "state": "live" }));
+                record.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
+            }
+            this.sync(window, cx);
+        }));
+        (view, cx, killed)
+    }
+
+    /// What a person does: the shells it would end are read before it goes on.
+    fn press(view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext, name: &str, args: serde_json::Value) -> Option<serde_json::Value> {
+        cx.update(|window, cx| view.update(cx, |this, cx| this.run(name, args, window, cx)));
+        cx.run_until_parked();
+        asked(view, cx)
+    }
+
+    fn asked(view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext) -> Option<serde_json::Value> {
+        cx.update(|_, cx| view.read_with(cx, |this, _| question(this)))
+    }
+
+    /// Answers the question that is open, and says what is asked then.
+    fn answer(view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext, end: bool) -> Option<serde_json::Value> {
+        cx.update(|window, cx| view.update(cx, |this, cx| if end { end_and_close(this, window, cx) } else { this.close_overlay("close-confirm", window, cx) }));
+        cx.run_until_parked();
+        asked(view, cx)
+    }
+
+    fn names(asked: &serde_json::Value) -> Vec<&str> {
+        asked["ends"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap()).collect()
+    }
+
+    /// The open close question's props.
+    fn question(this: &super::AppWindow) -> Option<serde_json::Value> {
+        let overlay = this.overlays.iter().find(|o| o.id == "close-confirm")?;
+        Some(this.copies[&overlay.slot].inst.props.clone())
+    }
+
+    /// Answers "End and close", as the confirm mod does.
+    fn end_and_close(this: &mut super::AppWindow, window: &mut gpui::Window, cx: &mut gpui::Context<super::AppWindow>) {
+        let command = question(this).expect("a question is open")["command"].clone();
+        this.close_overlay("close-confirm", window, cx);
+        this.run(command["name"].as_str().unwrap(), command["args"].clone(), window, cx);
+    }
+
+    fn claude(status: &str) -> serde_json::Value {
+        serde_json::json!({ "status": status, "program": { "name": "Claude Code", "agent": true } })
+    }
+
+    #[gpui::test]
+    fn close_idle_shell(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("close_idle_shell") { return; }
+        // One pane, one tab and a space follow one rule: only shells go unasked.
+        let (view, cx, killed) = close_fixture(cx, &[("t2", claude("idle")), ("t3", claude("error"))]);
+        let has = |cx: &mut gpui::VisualTestContext, pane: &str| cx.update(|_, cx| view.read_with(cx, |this, _| this.model.tab_of(pane).is_some()));
+        assert!(press(&view, cx, "pane.close", json!({ "pane": "pa" })).is_none());
+        assert!(!has(cx, "pa"), "an idle shell closes at once");
+        let failed = press(&view, cx, "tab.close", json!({ "id": "b" })).expect("an agent that failed is named");
+        assert_eq!((&failed["ends"][0]["state"], names(&failed)), (&json!("error"), vec!["Claude Code"]));
+        assert!(has(cx, "pc"));
+        assert!(answer(&view, cx, true).is_none());
+        assert!(!has(cx, "pc"));
+        // The space's last terminal takes the space with it.
+        let idle = press(&view, cx, "tab.close", json!({ "id": "a" })).expect("an idle agent is named");
+        assert_eq!(idle["command"]["name"], "space.close");
+        assert!(answer(&view, cx, true).is_none());
+        assert!(cx.update(|_, cx| view.read_with(cx, |this, _| this.model.spaces.is_empty())));
+        wait_for(cx, || killed.lock().unwrap().len() == 3);
+        let mut killed = killed.lock().unwrap().clone();
+        killed.sort();
+        assert_eq!(killed, ["t1", "t2", "t3"]);
+    }
+
+    #[test]
+    fn every_way_to_close_asks_about_the_same_programs() {
+        in_own_process("close_by_one_rule");
+    }
+
+    #[gpui::test]
+    fn close_by_one_rule(cx: &mut gpui::TestAppContext) {
+        use crate::shell_jobs::{Found, Job};
+        use serde_json::json;
+        if !running_alone("close_by_one_rule") { return; }
+        // Each line is a process of its own, the same one each time it is read.
+        fn jobs(pid: u64, lines: &[&str], behind: bool) -> Found {
+            let jobs = lines.iter().zip(100..).filter(|_| pid == 70).map(|(line, pid)| Job { pid, argv: line.split(' ').filter(|word| !word.is_empty()).map(str::to_owned).collect(), behind, group: pid, held: line.starts_with("vi"), stays: false }).collect();
+            Found { jobs, prompt: true, ..Default::default() }
+        }
+        type Read = super::JobsOf;
+        let (view, cx, killed) = close_fixture(cx, &[]);
+        let mut shell = cx.update(|_, cx| view.read_with(cx, |this, _| this.live["t3"].clone()));
+        // Only what this one started: the other two are plain shells all along.
+        (shell["pid"], shell["foreground"]["pid"]) = (json!(70), json!(70));
+        let running = |argv: serde_json::Value| { let mut r = shell.clone(); r["foreground"] = json!({ "pid": 9, "name": "x", "argv": argv }); r };
+        let mut resting = running(json!(["claude"]));
+        resting.as_object_mut().unwrap().extend(claude("idle").as_object().unwrap().clone());
+        let nothing: Read = |_, _| Some(Found { prompt: true, ..Default::default() });
+        let behind: Read = |pid, _| Some(jobs(pid, &["sleep 1000", "vi notes.md"], true));
+        // Started with an agent by Herdr's launcher, which left a shell when it ended.
+        let left = |mut record: serde_json::Value| { record["argv"] = json!(["/bin/bash", "-ic", "\"$@\"; exec \"$0\" -i", "/bin/bash", "codex"]); record };
+        let cases: Vec<(&str, serde_json::Value, Read, Option<Vec<&str>>)> = vec![
+            ("a shell at its prompt", shell.clone(), nothing, None),
+            ("a server", running(json!(["python3", "-m", "http.server"])), nothing, Some(vec!["python3 -m http.server"])),
+            ("an agent at rest", resting, nothing, Some(vec!["Claude Code"])),
+            ("a job and a stopped editor behind the prompt", shell.clone(), behind, Some(vec!["sleep 1000", "vi notes.md"])),
+            ("a program in front and jobs behind it", running(json!(["top"])), behind, Some(vec!["top", "sleep 1000", "vi notes.md"])),
+            // What it runs isn't its own job: only what is behind it counts.
+            ("what the program in front started", running(json!(["top"])), |pid, _| Some(jobs(pid, &["top"], false)), Some(vec!["top"])),
+            ("a program that started since the last listing", shell.clone(), |pid, _| Some(jobs(pid, &["make"], false)), Some(vec!["make"])),
+            ("a shell whose jobs can't be read", shell.clone(), |pid, _| (pid != 70).then(|| Found { prompt: true, ..Default::default() }), Some(vec!["zsh"])),
+            ("a shell between two commands", shell.clone(), |pid, _| Some(Found { prompt: pid != 70, ..Default::default() }), Some(vec!["zsh"])),
+            ("a shell that an agent left, with a job behind it", left(shell.clone()), behind, Some(vec!["sleep 1000", "vi notes.md"])),
+            ("a program and a job behind it in such a shell", left(running(json!(["vi", "x"]))), behind, Some(vec!["vi x", "sleep 1000", "vi notes.md"])),
+            // The one that can't be read counts as running, and its shell stands for it.
+            ("a stopped `sudo vim`", shell.clone(), |pid, _| Some(jobs(pid, &["", "sleep 1000"], true)), Some(vec!["zsh", "sleep 1000"])),
+            ("a stopped `sudo vim` behind a program", running(json!(["top"])), |pid, _| Some(jobs(pid, &[""], true)), Some(vec!["top", "zsh"])),
+        ];
+        let ways = [("pane.close", json!({ "pane": "pc" })), ("tab.close", json!({ "id": "b" })), ("space.close", json!({ "id": "s1" })), ("terminal.kill", json!({ "terminal": "t3" }))];
+        for (what, record, jobs, named) in cases {
+            for (way, args) in &ways {
+                if named.is_none() && *way != "terminal.kill" { continue; }
+                cx.update(|_, cx| view.update(cx, |this, _| {
+                    this.live.insert("t3".into(), record.clone());
+                    this.jobs_of = jobs;
+                    this.closing_terminals.clear();
+                }));
+                let before = killed.lock().unwrap().len();
+                let asked = press(&view, cx, way, args.clone());
+                let Some(named) = &named else {
+                    assert!(asked.is_none(), "{what}: {way}");
+                    wait_for(cx, || killed.lock().unwrap().len() == before + 1);
+                    continue;
+                };
+                let asked = asked.unwrap_or_else(|| panic!("{what}: {way} ended it unasked"));
+                assert_eq!(names(&asked)[..named.len()], *named, "{what}: {way}");
+                assert_eq!(names(&asked).len(), named.len() + if *way == "space.close" { 2 } else { 0 }, "{what}: {way}");
+                assert_eq!(killed.lock().unwrap().len(), before, "{what}: {way}: nothing ends before the answer");
+                assert!(answer(&view, cx, false).is_none());
+                assert!(cx.update(|_, cx| view.read_with(cx, |this, _| this.model.pane_of("t3").is_some())), "{what}: {way}: kept");
+                // A mod that names it first hears the same.
+                let target = json!({ (way.split('.').next().unwrap()): args.as_object().unwrap().values().next().unwrap() });
+                let (reply, said) = async_channel::bounded(1);
+                cx.update(|_, cx| view.update(cx, |this, cx| this.would_end(&target, reply, cx)));
+                cx.run_until_parked();
+                assert_eq!(said.try_recv().unwrap(), asked["ends"], "{what}: {way}");
+            }
+        }
+
+        // Jobs that were named end; one that came since is asked about.
+        cx.update(|_, cx| view.update(cx, |this, _| { this.live.insert("t3".into(), shell.clone()); this.jobs_of = behind; }));
+        assert!(press(&view, cx, "tab.close", json!({ "id": "b" })).is_some());
+        cx.update(|_, cx| view.update(cx, |this, _| this.jobs_of = |pid, _| Some(jobs(pid, &["sleep 1000", "vi notes.md", "make"], true))));
+        assert_eq!(names(&answer(&view, cx, true).expect("make was never named")), ["sleep 1000", "vi notes.md", "make"]);
+        // Asked again: whatever runs there by now, but for an editor that was not named.
+        cx.update(|_, cx| view.update(cx, |this, _| this.jobs_of = |pid, _| Some(jobs(pid, &["sleep 1", "vi notes.md", "vi other.md"], true))));
+        assert_eq!(names(&answer(&view, cx, true).expect("the other text was never named")), ["sleep 1", "vi notes.md", "vi other.md"]);
+
+        // What is in front is covered as the command it was: not the next one in the
+        // same terminal, nor what it turned into, nor the same program on another file.
+        let front = |pid: u64, argv: &[&str]| { let mut r = shell.clone(); r["foreground"] = json!({ "pid": pid, "name": argv[0], "argv": argv }); r };
+        let put = |cx: &mut gpui::VisualTestContext, record: serde_json::Value, jobs: Read| cx.update(|_, cx| view.update(cx, |this, _| { this.live.insert("t3".into(), record); this.jobs_of = jobs; }));
+        for (what, then, now) in [
+            ("the next in a chain", front(9, &["sleep", "4"]), front(10, &["vi", "notes"])),
+            ("exec", front(9, &["bash", "run.sh"]), front(9, &["vi", "notes"])),
+            ("another file", front(9, &["vi", "todo"]), front(10, &["vi", "notes"])),
+        ] {
+            answer(&view, cx, false);
+            put(cx, then, nothing);
+            assert!(press(&view, cx, "tab.close", json!({ "id": "b" })).is_some());
+            put(cx, now.clone(), nothing);
+            let asked = answer(&view, cx, true).unwrap_or_else(|| panic!("{what}: it was never named"));
+            assert_eq!(asked["ends"][0]["name"], "vi notes", "{what}");
+        }
+        // Started after the core last told what is in front: read, it is one more.
+        put(cx, front(9, &["sleep", "4"]), nothing);
+        answer(&view, cx, false);
+        assert_eq!(names(&press(&view, cx, "tab.close", json!({ "id": "b" })).unwrap()), ["sleep 4"]);
+        put(cx, front(9, &["sleep", "4"]), |pid, _| Some(jobs(pid, &["vi notes"], true)));
+        assert_eq!(names(&answer(&view, cx, true).expect("vi was never named")), ["sleep 4", "vi notes"]);
+        answer(&view, cx, false);
+        assert!(press(&view, cx, "tab.close", json!({ "id": "b" })).is_some());
+        put(cx, front(9, &["sleep", "4"]), |pid, _| Some(Found { over: true, ..jobs(pid, &["vi notes"], true) }));
+        assert_eq!(names(&answer(&view, cx, false).or_else(|| press(&view, cx, "tab.close", json!({ "id": "b" }))).unwrap()), ["vi notes"], "what ended is not named");
+        // Stopped and brought back, it is the one that was named.
+        put(cx, front(100, &["vi", "notes"]), nothing);
+        assert!(answer(&view, cx, true).is_none());
+        assert!(cx.update(|_, cx| view.read_with(cx, |this, _| this.model.tab("b").is_none())), "all that ends was named");
+        cx.update(|_, cx| view.update(cx, |this, _| this.model.add_tab_unselected("s1", crate::model::Tab::new("b", "", "pc", "t3"))));
+        put(cx, shell.clone(), behind);
+        assert!(press(&view, cx, "tab.close", json!({ "id": "b" })).is_some());
+
+        // Pressed twice before the shells are read, it asks once, about the tab it was pressed for.
+        answer(&view, cx, false);
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.run("tab.close", json!({ "id": "b" }), window, cx);
+            this.run("tab.close", json!({ "id": "b" }), window, cx);
+            assert_eq!(this.closes_waiting.len(), 1);
+        }));
+        cx.run_until_parked();
+        assert!(asked(&view, cx).is_some());
+        assert!(answer(&view, cx, true).is_none());
+        assert!(cx.update(|_, cx| view.read_with(cx, |this, _| this.model.tab("b").is_none() && this.overlays.is_empty())));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_loop_can_be_closed_in_two_answers_and_no_editor_ends_unnamed() {
+        in_own_process("close_real_loops");
+    }
+
+    /// Real shells in real terminals, and what the core would tell of them.
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn close_real_loops(cx: &mut gpui::TestAppContext) {
+        use crate::shell_jobs::tests::Terminal;
+        use serde_json::json;
+        use std::time::{Duration, Instant};
+        if !running_alone("close_real_loops") { return; }
+        let (view, cx, _) = close_fixture(cx, &[]);
+        let tell = |cx: &mut gpui::VisualTestContext, shell: &Terminal| {
+            let Some((pid, argv, own)) = shell.front() else { return false };
+            let record = json!({ "address": "t3", "state": "live", "pid": own, "argv": ["/bin/bash"], "program": crate::programs::of(None, &argv),
+                "foreground": { "pid": pid, "name": argv[0], "argv": argv } });
+            cx.update(|_, cx| view.update(cx, |this, _| { this.live.insert("t3".into(), record); this.jobs_of = crate::shell_jobs::read; }));
+            pid != own
+        };
+        // Not the shell itself, nor its copy that is about to become the command.
+        let until = |cx: &mut gpui::VisualTestContext, shell: &Terminal, last: &str, but: u64| {
+            let end = Instant::now() + Duration::from_secs(20);
+            while !(shell.front().is_some_and(|(pid, argv, _)| pid != but && argv.last().is_some_and(|word| word.ends_with(last))) && tell(cx, shell)) {
+                assert!(Instant::now() < end, "no {last:?} in front: {:?}", shell.front());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        // What is in front ends, and its shell goes on: a round later, whenever that is.
+        let next = |shell: &Terminal| { let pid = shell.front().unwrap().0; unsafe { libc::kill(pid as i32, libc::SIGTERM); } pid };
+        let ways = [("pane.close", json!({ "pane": "pc" })), ("tab.close", json!({ "id": "b" })), ("space.close", json!({ "id": "s1" })), ("terminal.kill", json!({ "terminal": "t3" }))];
+        let make = std::env::temp_dir().join(format!("herdr-loop-{}.mk", std::process::id()));
+        std::fs::write(&make, "all:\n\t@while :; do ls >/dev/null; sleep 0.03; sleep 0.04; done\n").unwrap();
+        for (line, rounds) in [
+            ("while :; do sleep 107; done".to_owned(), vec!["107", "107"]),
+            // The commands differ: the second answer covers the third.
+            ("while :; do sleep 121; sleep 122; sleep 123; done".into(), vec!["121", "122", "123"]),
+            // A server that comes back whenever it goes.
+            ("while :; do perl -e 'sleep 108' serve; done".into(), vec!["serve", "serve"]),
+            // A build stays the same, whatever it starts.
+            (format!("make -f {}", make.display()), vec![".mk"]),
+        ] {
+            for (way, args) in &ways {
+                let mut shell = Terminal::shell();
+                shell.say(&line);
+                until(cx, &shell, rounds[0], 0);
+                let mut open = press(&view, cx, way, args.clone());
+                assert!(open.is_some(), "{line}: {way} ended it unasked");
+                for (answers, last) in rounds[1..].iter().enumerate() {
+                    assert!(open.is_some(), "{line}: {way} ended after {answers} what was not named");
+                    let before = next(&shell);
+                    until(cx, &shell, last, before);
+                    open = answer(&view, cx, true);
+                }
+                if rounds.len() == 1 { open = answer(&view, cx, true); }
+                assert!(open.is_none(), "{line}: {way} asks again: {:?}", names(&open.unwrap()));
+                shell.close();
+                // The next one gets what this one closed.
+                cx.update(|window, cx| view.update(cx, |this, cx| {
+                    this.closing_terminals.clear();
+                    if this.model.space("s1").is_none() { this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "", "pa", "t1")); }
+                    if this.model.tab("b").is_none() { this.model.add_tab_unselected("s1", crate::model::Tab::new("b", "", "pc", "t3")); }
+                    this.sync(window, cx);
+                }));
+            }
+        }
+        std::fs::remove_file(&make).unwrap();
+
+        // One command after another, up to an editor: it is named, however often it was asked before.
+        let mut shell = Terminal::shell();
+        shell.say("trap : INT; sleep 101; sleep 102; (exec -a vi perl -e 'sleep 103' notes); (exec -a vi perl -e 'sleep 104' notes)");
+        let tab = json!({ "id": "b" });
+        until(cx, &shell, "101", 0);
+        assert_eq!(names(&press(&view, cx, "tab.close", tab.clone()).unwrap()), ["sleep 101"]);
+        next(&shell);
+        until(cx, &shell, "102", 0);
+        assert_eq!(names(&answer(&view, cx, true).expect("the next command was never named")), ["sleep 102"]);
+        next(&shell);
+        let end = Instant::now() + Duration::from_secs(20);
+        while !shell.front().is_some_and(|(_, argv, _)| argv[0] == "vi" && argv.iter().any(|word| word.contains("103"))) || !tell(cx, &shell) { assert!(Instant::now() < end); std::thread::sleep(Duration::from_millis(5)); }
+        let vi = shell.front().unwrap().0;
+        assert_eq!(names(&answer(&view, cx, true).expect("an editor is always named")).len(), 1);
+        assert!(unsafe { libc::kill(vi as i32, 0) } == 0 && cx.update(|_, cx| view.read_with(cx, |this, _| this.model.tab("b").is_some())));
+        // Named, it ends; another one would be asked about.
+        assert!(answer(&view, cx, true).is_none());
+        shell.close();
+
+        // N2: the core tells of a program only once the shell's jobs are being read.
+        cx.update(|_, cx| view.update(cx, |this, _| this.model.add_tab_unselected("s1", crate::model::Tab::new("b", "", "pc", "t3"))));
+        let mut shell = Terminal::shell();
+        let end = Instant::now() + Duration::from_secs(20);
+        while shell.front().is_none_or(|(pid, _, own)| pid != own) { assert!(Instant::now() < end); std::thread::sleep(Duration::from_millis(5)); }
+        tell(cx, &shell);
+        shell.say("sleep 105 | cat");
+        while shell.front().is_none_or(|(_, argv, _)| argv.last().is_none_or(|word| word != "105")) { assert!(Instant::now() < end); std::thread::sleep(Duration::from_millis(5)); }
+        cx.update(|window, cx| view.update(cx, |this, cx| this.run("tab.close", tab, window, cx)));
+        assert!(tell(cx, &shell));
+        cx.run_until_parked();
+        assert_eq!(names(&asked(&view, cx).unwrap()), ["sleep 105"], "one program is named once");
+        shell.close();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_editor_that_opens_in_a_named_program_is_named_and_a_prompt_that_is_back_closes() {
+        in_own_process("close_real_editors");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn close_real_editors(cx: &mut gpui::TestAppContext) {
+        use crate::shell_jobs::tests::Terminal;
+        use serde_json::json;
+        use std::time::{Duration, Instant};
+        if !running_alone("close_real_editors") { return; }
+        let (view, cx, killed) = close_fixture(cx, &[]);
+        let wait = |what: &str, ready: &mut dyn FnMut() -> bool| {
+            let end = Instant::now() + Duration::from_secs(20);
+            while !ready() { assert!(Instant::now() < end, "{what}"); std::thread::sleep(Duration::from_millis(5)); }
+        };
+        // As the core tells it, with what it printed on the tab's screen. `seen`: its processes can be read.
+        let tell = |cx: &mut gpui::VisualTestContext, shell: &Terminal, seen: bool| {
+            let Some((pid, argv, own)) = shell.front() else { return };
+            let record = json!({ "address": "t3", "state": "live", "pid": own, "argv": ["/bin/bash"], "program": crate::programs::of(None, &argv),
+                "foreground": { "pid": pid, "name": argv[0], "argv": argv } });
+            let printed = shell.printed();
+            cx.update(|_, cx| view.update(cx, |this, cx| {
+                this.live.insert("t3".into(), record);
+                this.jobs_of = if seen { crate::shell_jobs::read } else { |_, _| None };
+                if !printed.is_empty() { this.terms["pc"].view.update(cx, |t, cx| t.ingest_test_output(&printed, cx)); }
+            }));
+        };
+        let fresh = |cx: &mut gpui::VisualTestContext| {
+            answer(&view, cx, false);
+            cx.update(|window, cx| view.update(cx, |this, cx| {
+                this.closing_terminals.clear();
+                if this.model.tab("b").is_some() { this.model.remove_tab("b"); }
+                this.sync(window, cx);
+                this.model.add_tab_unselected("s1", crate::model::Tab::new("b", "", "pc", "t3"));
+                this.sync(window, cx);
+            }));
+            let shell = Terminal::shell();
+            wait("no prompt", &mut || shell.at_prompt());
+            shell
+        };
+        let last = |shell: &Terminal, word: &str| shell.front().is_some_and(|(_, argv, _)| argv.last().is_some_and(|last| last == word));
+        let next = |shell: &Terminal| { let pid = shell.front().unwrap().0; unsafe { libc::kill(pid as i32, libc::SIGTERM); } };
+        let tab = json!({ "id": "b" });
+        let gate = std::env::temp_dir().join(format!("herdr-gate-{}", std::process::id()));
+        let _ = std::fs::remove_file(&gate);
+        // Like a commit with a slow hook: one program, and later an editor in it, then another text.
+        let vi = |n: u32| format!(r#"(exec -a vi perl -e '$| = 1; print qq(\e[?1049h\e[?1h); sleep {n}' notes{n})"#);
+        let script = std::env::temp_dir().join(format!("herdr-commit-{}", std::process::id()));
+        std::fs::write(&script, format!("while [ ! -e {} ]; do sleep 0.01; done\n{}\n{}\n", gate.display(), vi(141), vi(142))).unwrap();
+        let commit = script.to_string_lossy().into_owned();
+        let editors = |shell: &Terminal| crate::shell_jobs::read(shell.front().unwrap().2, None).unwrap().jobs.into_iter().filter(|job| job.held).map(|job| (job.pid, job.argv.last().unwrap().clone())).collect::<Vec<_>>();
+        for seen in [true, false] {
+            let mut shell = fresh(cx);
+            shell.say(&format!("bash {commit}"));
+            wait("no script", &mut || last(&shell, &commit));
+            tell(cx, &shell, seen);
+            assert_eq!(names(&press(&view, cx, "tab.close", tab.clone()).unwrap()).len(), 1, "seen: {seen}");
+            std::fs::write(&gate, "").unwrap();
+            wait("no editor", &mut || editors(&shell).iter().any(|(_, text)| text == "notes141"));
+            // Its screen changes a moment after it starts.
+            let mut screen = Vec::new();
+            wait("no screen", &mut || { screen.extend(shell.printed()); String::from_utf8_lossy(&screen).contains("?1h") });
+            cx.update(|_, cx| view.update(cx, |this, cx| this.terms["pc"].view.update(cx, |t, cx| t.ingest_test_output(&screen, cx))));
+            tell(cx, &shell, seen);
+            let asked = answer(&view, cx, true).unwrap_or_else(|| panic!("seen: {seen}: an editor ended unnamed"));
+            let ends = asked["ends"].as_array().unwrap();
+            if seen {
+                assert_eq!(ends.len(), 2);
+                assert!(names(&asked)[1].starts_with("vi ") && names(&asked)[1].contains("sleep 141"), "{asked}");
+                // Another text in the same program is another one.
+                unsafe { libc::kill(editors(&shell)[0].0 as i32, libc::SIGTERM); }
+                wait("no second", &mut || editors(&shell).iter().any(|(_, text)| text == "notes142"));
+                assert!(names(&answer(&view, cx, true).expect("the second text was never named"))[1].contains("sleep 142"));
+            } else {
+                assert_eq!((ends.len(), &ends[0]["held"], &ends[0]["unread"]), (1, &json!(true), &json!(true)), "it says what it may be");
+            }
+            assert!(answer(&view, cx, true).is_none(), "seen: {seen}: all of it was named");
+            for (pid, _) in editors(&shell) { unsafe { libc::kill(pid as i32, libc::SIGKILL); } }
+            shell.close();
+            std::fs::remove_file(&gate).unwrap();
+        }
+
+        // Out of sight, one command after another up to such a program: named on the third.
+        std::fs::write(&gate, "").unwrap();
+        let mut shell = fresh(cx);
+        shell.say(&format!("trap : INT; sleep 151; sleep 152; bash {commit}"));
+        wait("no first", &mut || last(&shell, "151"));
+        tell(cx, &shell, false);
+        assert!(press(&view, cx, "tab.close", tab.clone()).is_some());
+        next(&shell);
+        wait("no second", &mut || last(&shell, "152"));
+        tell(cx, &shell, false);
+        assert_eq!(names(&answer(&view, cx, true).unwrap()), ["sleep 152"]);
+        next(&shell);
+        let mut screen = Vec::new();
+        wait("no editor", &mut || { screen.extend(shell.printed()); last(&shell, &commit) && String::from_utf8_lossy(&screen).contains("?1h") });
+        cx.update(|_, cx| view.update(cx, |this, cx| this.terms["pc"].view.update(cx, |t, cx| t.ingest_test_output(&screen, cx))));
+        tell(cx, &shell, false);
+        assert_eq!(answer(&view, cx, true).expect("an editor may be open there")["ends"][0]["held"], true);
+        for (pid, _) in editors(&shell) { unsafe { libc::kill(pid as i32, libc::SIGKILL); } }
+        shell.close();
+        // A loop there, of commands that never come twice, still takes two answers.
+        let mut shell = fresh(cx);
+        shell.say("n=160; while :; do n=$((n+1)); bash -c 'sleep $0; true' $n; done");
+        wait("no loop", &mut || last(&shell, "161"));
+        tell(cx, &shell, false);
+        assert!(press(&view, cx, "tab.close", tab.clone()).is_some());
+        for (round, asks) in [("162", true), ("163", false)] {
+            // The whole group: the sleep, and the bash that waits for it.
+            unsafe { libc::kill(-(shell.front().unwrap().0 as i32), libc::SIGTERM); }
+            wait("no next round", &mut || last(&shell, round));
+            tell(cx, &shell, false);
+            assert_eq!(answer(&view, cx, true).is_some(), asks, "round {round}");
+        }
+        shell.close();
+
+        // P3: the core still names a command that is over. A prompt closes; a shell that
+        // goes on by itself, or that has a job, asks.
+        for (line, asks) in [("sleep 171", None), ("sleep 171; while :; do :; done", Some("sleep 171")), ("sleep 172 & sleep 171", Some("sleep 172"))] {
+            let mut shell = fresh(cx);
+            shell.say(line);
+            wait("no sleep", &mut || last(&shell, "171"));
+            tell(cx, &shell, true);
+            let before = killed.lock().unwrap().len();
+            next(&shell);
+            wait("not back", &mut || shell.front().is_some_and(|(pid, _, own)| pid == own) && (shell.at_prompt() || line.contains("while")));
+            let asked = press(&view, cx, "tab.close", tab.clone());
+            assert_eq!(asked.as_ref().map(names), asks.map(|name| vec![name]), "{line}");
+            if asks.is_some() { shell.close(); continue; }
+            wait_for(cx, || killed.lock().unwrap().len() == before + 1);
+            shell.close();
+        }
+        // The core tells of a command only while the shell is read, and by then it is over.
+        let mut shell = fresh(cx);
+        tell(cx, &shell, true);
+        shell.say("sleep 173");
+        wait("no sleep", &mut || last(&shell, "173"));
+        let late = shell.front().unwrap();
+        next(&shell);
+        wait("not back", &mut || shell.at_prompt());
+        let before = killed.lock().unwrap().len();
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.run("tab.close", tab.clone(), window, cx);
+            this.live.get_mut("t3").unwrap()["foreground"] = json!({ "pid": late.0, "name": "sleep", "argv": late.1 });
+        }));
+        cx.run_until_parked();
+        assert!(asked(&view, cx).is_none(), "a command that is over is not named");
+        wait_for(cx, || killed.lock().unwrap().len() == before + 1);
+        shell.close();
+        for file in [gate, script] { std::fs::remove_file(file).unwrap(); }
+
+        // The core tells the shell itself in front: at its prompt, and in a loop of its own.
+        for argv in crate::shell_jobs::tests::shells() {
+            drop(fresh(cx));
+            let mut shell = Terminal::new(&argv);
+            wait("no prompt", &mut || shell.at_prompt());
+            tell(cx, &shell, true);
+            shell.say(if argv[0].ends_with("fish") { "while true; end" } else { "while :; do :; done" });
+            std::thread::sleep(Duration::from_millis(200));
+            let before = killed.lock().unwrap().len();
+            let asked = press(&view, cx, "tab.close", tab.clone()).unwrap_or_else(|| panic!("{argv:?}: a loop ended unasked"));
+            assert_eq!((asked["ends"].as_array().unwrap().len(), killed.lock().unwrap().len()), (1, before));
+            assert!(answer(&view, cx, true).is_none(), "{argv:?}: one answer ends it");
+            shell.close();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_herdr_started_is_named_once_and_a_shell_the_core_tells_nothing_of_closes() {
+        in_own_process("close_what_herdr_started");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn close_what_herdr_started(cx: &mut gpui::TestAppContext) {
+        use crate::shell_jobs::tests::{Terminal, shells};
+        use serde_json::json;
+        use std::time::{Duration, Instant};
+        if !running_alone("close_what_herdr_started") { return; }
+        let (view, cx, killed) = close_fixture(cx, &[]);
+        // Programs under the names of real ones, which only wait.
+        let bin = std::env::temp_dir().join(format!("herdr-started-{}", std::process::id()));
+        std::fs::create_dir_all(&bin).unwrap();
+        for name in ["claude", "vi", "less"] { std::os::unix::fs::symlink("/usr/bin/perl", bin.join(name)).unwrap(); }
+        // A shell that can't read the launcher line: Herdr starts sh in its place.
+        std::os::unix::fs::symlink("/bin/bash", bin.join("nu")).unwrap();
+        let mut starters: Vec<String> = shells().into_iter().map(|argv| argv[0].to_owned()).chain([bin.join("nu").to_string_lossy().into_owned()]).collect();
+        starters.dedup();
+        let tab = json!({ "id": "b" });
+        // As the core tells it; `told`: with what is in front.
+        let tell = |cx: &mut gpui::VisualTestContext, argv: &[String], own: u64, front: Option<(u64, Vec<String>)>, app: Option<&str>| {
+            let running = front.as_ref().map_or(argv, |(_, argv)| argv.as_slice());
+            let record = json!({ "address": "t3", "state": "live", "pid": own, "argv": argv, "program": crate::programs::of(app, running),
+                "foreground": front.as_ref().map(|(pid, argv)| json!({ "pid": pid, "name": argv[0], "argv": argv })) });
+            cx.update(|window, cx| view.update(cx, |this, cx| {
+                this.live.insert("t3".into(), record);
+                this.jobs_of = crate::shell_jobs::read;
+                this.closing_terminals.clear();
+                if this.model.tab("b").is_none() { this.model.add_tab_unselected("s1", crate::model::Tab::new("b", "", "pc", "t3")); }
+                this.sync(window, cx);
+            }));
+        };
+        for shell in &starters {
+            // An agent goes by its name once it reports, and by its command till then.
+            for (name, app, says) in [("claude", Some("claude-code"), "Claude Code"), ("claude", None, "claude -e sleep 1061"), ("vi", None, "vi -e sleep 1061"), ("less", None, "less -e sleep 1061")] {
+                let program = bin.join(name).to_string_lossy().into_owned();
+                let argv = super::unix_agent_argv(shell.clone(), vec![program.clone(), "-e".into(), "sleep 1061".into()], false);
+                let terminal = Terminal::new(&argv.iter().map(String::as_str).collect::<Vec<_>>());
+                let end = Instant::now() + Duration::from_secs(20);
+                let mut front = None;
+                while front.is_none() {
+                    assert!(Instant::now() < end, "{shell} did not start {name}");
+                    std::thread::sleep(Duration::from_millis(10));
+                    // sh has it in its own group, so the core tells sh.
+                    front = terminal.front().filter(|(pid, argv, own)| argv[0] == program || pid == own && shell.ends_with("nu") && crate::shell_jobs::read(*own, None).unwrap().jobs.iter().any(|job| job.argv[0] == program));
+                }
+                let (pid, line, own) = front.unwrap();
+                for told in [Some((pid, line)), None] {
+                    let what = format!("{shell} started {name}, told: {}", told.is_some());
+                    tell(cx, &argv, own, told, app);
+                    let asked = press(&view, cx, "tab.close", tab.clone()).unwrap_or_else(|| panic!("{what}: ended unasked"));
+                    assert_eq!(names(&asked), [says], "{what}");
+                    assert!(answer(&view, cx, false).is_none());
+                }
+                terminal.close();
+            }
+        }
+        // Typed at a prompt it is the same, and what the core hasn't told yet runs too.
+        for argv in shells() {
+            let words: Vec<String> = argv.iter().map(|word| (*word).to_owned()).collect();
+            let mut terminal = Terminal::new(&argv);
+            let end = Instant::now() + Duration::from_secs(20);
+            while !terminal.at_prompt() { assert!(Instant::now() < end, "{argv:?}"); }
+            let own = terminal.front().unwrap().0;
+            terminal.say(&format!("{} -e 'sleep 1062'", bin.join("claude").display()));
+            while terminal.front().is_none_or(|(_, argv, _)| argv.last().is_none_or(|word| word != "sleep 1062")) { assert!(Instant::now() < end, "{argv:?}"); std::thread::sleep(Duration::from_millis(5)); }
+            let (pid, line, _) = terminal.front().unwrap();
+            let line = Some((pid, line));
+            for (told, app, says) in [(line.clone(), Some("claude-code"), "Claude Code"), (None, Some("claude-code"), "Claude Code"), (line, None, "claude -e sleep 1062"), (None, None, "claude -e sleep 1062")] {
+                tell(cx, &words, own, told, app);
+                assert_eq!(names(&press(&view, cx, "tab.close", tab.clone()).unwrap()), [says], "{argv:?}");
+                answer(&view, cx, false);
+            }
+            unsafe { libc::kill(pid as i32, libc::SIGTERM); }
+            while !terminal.at_prompt() { assert!(Instant::now() < end, "{argv:?}"); }
+            // Just opened, it is told with nothing in front, and closes.
+            tell(cx, &words, own, None, None);
+            let before = killed.lock().unwrap().len();
+            assert!(press(&view, cx, "tab.close", tab.clone()).is_none(), "{argv:?} is asked about at its prompt");
+            wait_for(cx, || killed.lock().unwrap().len() == before + 1);
+            terminal.close();
+        }
+        std::fs::remove_dir_all(&bin).unwrap();
+
+        // Not even listed yet: the close waits for that, and then goes by what it is.
+        for (program, asks) in [("/bin/zsh", None), ("top", Some("top"))] {
+            let record = cx.update(|window, cx| view.update(cx, |this, cx| {
+                if this.model.tab("b").is_none() { this.model.add_tab_unselected("s1", crate::model::Tab::new("b", "", "pc", "t3")); }
+                this.sync(window, cx);
+                this.closing_terminals.clear();
+                this.jobs_of = |_, _| Some(crate::shell_jobs::Found { prompt: true, ..Default::default() });
+                this.born.borrow_mut().insert("t3".into(), Instant::now());
+                let mut record = this.live.remove("t3").unwrap();
+                record["pid"] = json!(7);
+                record["program"] = crate::programs::of(None, &[program.to_owned()]);
+                record["foreground"] = json!({ "pid": if asks.is_some() { 9 } else { 7 }, "name": program, "argv": [program] });
+                record
+            }));
+            let before = killed.lock().unwrap().len();
+            assert!(press(&view, cx, "tab.close", tab.clone()).is_none(), "{program}: nothing is said of it yet");
+            assert_eq!(killed.lock().unwrap().len(), before);
+            cx.update(|_, cx| view.update(cx, |this, _| { this.live.insert("t3".into(), record); }));
+            cx.executor().advance_clock(Duration::from_millis(40));
+            cx.run_until_parked();
+            assert_eq!(asked(&view, cx).as_ref().map(names), asks.map(|name| vec![name]), "{program}");
+            if asks.is_none() { wait_for(cx, || killed.lock().unwrap().len() == before + 1); } else { answer(&view, cx, false); }
+        }
+    }
+
+    #[test]
+    fn closing_a_space_ends_only_shells_at_their_prompt_unasked() {
+        in_own_process("close_space_of_programs");
+    }
+
+    #[gpui::test]
+    fn close_space_of_programs(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("close_space_of_programs") { return; }
+        let (view, cx, killed) = close_fixture(cx, &[]);
+        let shell = cx.update(|_, cx| view.read_with(cx, |this, _| this.live["t2"].clone()));
+        let set = |cx: &mut gpui::VisualTestContext, address: &str, record: serde_json::Value| cx.update(|_, cx| view.update(cx, |this, _| { this.live.insert(address.into(), record); }));
+        let running = |argv: serde_json::Value| { let mut r = shell.clone(); r["foreground"] = json!({ "pid": 9, "name": "x", "argv": argv }); r };
+        let mut unknown = shell.clone();
+        unknown.as_object_mut().unwrap().remove("foreground");
+        // Nothing is told of it, and it is found busy.
+        unknown["pid"] = json!(71);
+        cx.update(|_, cx| view.update(cx, |this, _| this.jobs_of = |pid, _| Some(crate::shell_jobs::Found { prompt: pid != 71, ..Default::default() })));
+        let mut resting = running(json!(["claude"]));
+        resting.as_object_mut().unwrap().extend(claude("idle").as_object().unwrap().clone());
+        let space = json!({ "id": "s1" });
+        for (record, name) in [
+            (running(json!(["node", "/usr/bin/npm", "run", "dev"])), "npm run dev"),
+            (running(json!(["/usr/bin/vim", "notes.md"])), "vim notes.md"),
+            (resting, "Claude Code"),
+            (unknown, "zsh"),
+        ] {
+            set(cx, "t2", record);
+            let asked = press(&view, cx, "space.close", space.clone()).unwrap_or_else(|| panic!("{name} was ended unasked"));
+            assert_eq!((&asked["ends"][0]["name"], &asked["ends"][0]["terminal"]), (&json!(name), &json!("t2")), "it leads the list");
+            assert_eq!(asked["ends"].as_array().unwrap().len(), 3, "all that ends is listed");
+            assert_eq!(asked["detail"], "2 tabs, 3 programs", "what is counted is what is listed");
+            answer(&view, cx, false);
+        }
+        // Not listed at all: nobody knows what it runs.
+        cx.update(|_, cx| view.update(cx, |this, _| { this.live.remove("t2"); }));
+        assert!(press(&view, cx, "space.close", space.clone()).is_some());
+        answer(&view, cx, false);
+        set(cx, "t2", shell.clone());
+
+        // A program that starts while the question about another is open.
+        set(cx, "t1", running(json!(["sleep", "1000"])));
+        assert!(press(&view, cx, "space.close", space.clone()).is_some());
+        set(cx, "t2", running(json!(["vim"])));
+        assert!(names(&answer(&view, cx, true).expect("vim was never named")).contains(&"vim"));
+        answer(&view, cx, false);
+        // One pane, by the same rule.
+        assert_eq!(names(&press(&view, cx, "pane.close", json!({ "pane": "pa" })).expect("sleep runs in it")), ["sleep 1000"]);
+        assert!(answer(&view, cx, true).is_none());
+        assert!(press(&view, cx, "tab.close", json!({ "id": "b" })).is_none());
+        // The last pane takes the space with it.
+        assert_eq!(press(&view, cx, "pane.close", json!({ "pane": "pb" })).expect("vim is open")["command"]["name"], "space.close");
+        answer(&view, cx, false);
+        let script = |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| view.update(cx, |this, cx| this.run_as("space.close", json!({ "id": "s1" }), false, window, cx)));
+        assert!(script(cx)["error"].as_str().unwrap().contains("pass confirmed: true"));
+        set(cx, "t2", shell.clone());
+        assert!(script(cx)["error"].as_str().unwrap().contains("pass confirmed: true"), "idle shells too");
+
+        // Another machine's shells can't be looked behind, near or away.
+        let mut far = shell.clone();
+        far["address"] = json!("vps/t1");
+        set(cx, "vps/t1", far);
+        cx.update(|_, cx| view.update(cx, |this, _| this.model.add_space("s2", "two", "", crate::model::Tab::new("c", "", "pd", "vps/t1"))));
+        assert!(press(&view, cx, "space.close", json!({ "id": "s2" })).is_some());
+        answer(&view, cx, false);
+        cx.update(|_, cx| view.update(cx, |this, _| this.note_away(&[json!({ "name": "vps", "state": "unreachable" })])));
+        assert!(press(&view, cx, "space.close", json!({ "id": "s2" })).is_some());
+        answer(&view, cx, false);
+
+        assert!(press(&view, cx, "space.close", space).is_none());
+        assert!(cx.update(|_, cx| view.read_with(cx, |this, _| this.model.space("s1").is_none())), "idle shells close at once");
+        wait_for(cx, || killed.lock().unwrap().len() == 3);
+    }
+
+    #[test]
+    fn only_a_shell_with_nothing_to_run_is_at_its_prompt() {
+        use serde_json::json;
+        let record = |argv: serde_json::Value, pid: i64| json!({ "pid": 7, "foreground": { "pid": pid, "argv": argv } });
+        for argv in [json!(["bash"]), json!(["-zsh"]), json!(["/bin/zsh", "-i"]), json!(["fish", "-l", "-i"]), json!(["bash", "--login"])] {
+            assert!(super::at_prompt(&record(argv.clone(), 7)), "{argv}");
+        }
+        for argv in [json!([]), json!(["bash", "-c", "npm run dev"]), json!(["zsh", "-lic", "x"]), json!(["bash", "deploy.sh"]), json!(["vim"]), json!(["ssh", "vps"])] {
+            assert!(!super::at_prompt(&record(argv.clone(), 7)), "{argv}");
+        }
+        assert!(!super::at_prompt(&record(json!(["bash"]), 9)), "a shell started in the shell");
+        assert!(!super::at_prompt(&json!({ "pid": 7, "foreground": null })));
+        let mut told = record(json!(["bash"]), 7);
+        told["status"] = json!("idle");
+        assert!(!super::at_prompt(&told), "an agent may still be there");
+    }
+
+    #[gpui::test]
+    fn close_agent_that_appeared(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("close_agent_that_appeared") { return; }
+        let (view, cx, killed) = close_fixture(cx, &[("t1", claude("working")), ("t2", claude("idle"))]);
+        let say = |cx: &mut gpui::VisualTestContext, address: &str, status: &str| cx.update(|_, cx| view.update(cx, |this, _| {
+            this.live.get_mut(address).unwrap()["status"] = json!(status);
+        }));
+        let ask = |cx: &mut gpui::VisualTestContext, name: &str, args: serde_json::Value| {
+            say(cx, "t1", "working");
+            say(cx, "t2", "idle");
+            let named = press(&view, cx, name, args).unwrap()["command"]["args"]["confirmed"].clone();
+            assert_eq!((&named[0]["terminal"], &named[0]["state"]), (&json!("t1"), &json!("working")));
+            assert!(named.as_array().unwrap().iter().any(|n| n["terminal"] == "t2" && n["state"].is_null()), "{named}");
+        };
+        for (name, args) in [("tab.close", json!({ "id": "a" })), ("space.close", json!({ "id": "s1" }))] {
+            for state in ["working", "blocked"] {
+                ask(cx, name, args.clone());
+                // Idle when it was listed, and at work by the time of the answer.
+                say(cx, "t2", state);
+                let again = answer(&view, cx, true).unwrap_or_else(|| panic!("{name}: an agent that became {state} was ended unasked"));
+                assert!(cx.update(|_, cx| view.read_with(cx, |this, _| this.model.pane_of("t1").is_some() && this.model.pane_of("t2").is_some())));
+                assert!(again["ends"].as_array().unwrap().iter().any(|e| e["terminal"] == "t2" && !e["state"].is_null()), "{again}");
+            }
+        }
+        // One that was named and now asks, or finished, needs no second question.
+        ask(cx, "tab.close", json!({ "id": "a" }));
+        say(cx, "t1", "blocked");
+        assert!(answer(&view, cx, true).is_none());
+        assert!(cx.update(|_, cx| view.read_with(cx, |this, _| this.model.tab("a").is_none())));
+        wait_for(cx, || killed.lock().unwrap().len() == 2);
+    }
+
+    #[test]
+    fn a_close_question_names_one_state_per_program() {
+        use serde_json::json;
+        for (record, state) in [
+            (json!({ "report": { "state": "blocked", "kind": "question" } }), Some("question")),
+            (json!({ "report": { "state": "working" } }), Some("working")),
+            (json!({ "report": "blocked" }), Some("needs")),
+            // It works, and a child of it asks: that is what a close would cut off.
+            (json!({ "report": { "state": "working" }, "records": { "c": { "state": "blocked", "kind": "permission" } } }), Some("permission")),
+            (json!({ "report": { "state": "error" }, "records": { "c": { "state": "working" } } }), Some("working")),
+            (json!({ "report": { "state": "error" } }), Some("error")),
+            (json!({ "report": { "state": "idle" } }), None),
+            (json!({ "report": null }), None),
+        ] {
+            assert_eq!(super::end_state(&record), state, "{record}");
+        }
+    }
+
+    #[gpui::test]
+    fn close_working_agent(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("close_working_agent") { return; }
+        let startup = json!({ "status": null, "records": { "trust": { "state": "blocked" } }, "title": "Migrate schema", "program": { "name": "Codex", "agent": true } });
+        let (view, cx, killed) = close_fixture(cx, &[("t1", claude("working")), ("t3", startup)]);
+        let pane = json!({ "pane": "pa" });
+        let shown = |cx: &mut gpui::VisualTestContext, address: &str| cx.update(|_, cx| view.read_with(cx, |this, _| this.model.pane_of(address).is_some()));
+        let rename = |cx: &mut gpui::VisualTestContext, name: Option<&str>| cx.update(|_, cx| view.update(cx, |this, _| {
+            this.model.tab_mut("a").unwrap().root.find_mut("pa").unwrap().title = name.map(str::to_owned);
+        }));
+        let asked = press(&view, cx, "pane.close", pane.clone()).expect("closing a working agent asks");
+        assert_eq!(asked["title"], "Close this pane?");
+        assert_eq!(asked["detail"], "Claude Code is still working. Closing ends it.");
+        assert_eq!(asked["ends"], json!([{ "terminal": "t1", "name": "Claude Code", "state": "working", "helper": false, "runs": true, "process": "7 Claude", "command": super::command_mark(Some("Claude Code"), &["/bin/zsh".into()]), "held": true }]));
+        assert!(shown(cx, "t1"), "nothing ends before the answer");
+        rename(cx, Some("retry fix"));
+        let named = press(&view, cx, "pane.close", pane.clone()).unwrap();
+        assert_eq!((&named["title"], names(&named)), (&json!("Close pane \"retry fix\"?"), vec!["Claude Code (retry fix)"]));
+        rename(cx, None);
+        // Keep running: the question goes and nothing ran.
+        answer(&view, cx, false);
+        assert!(shown(cx, "t1"));
+
+        // The tab lists everything that ends, the agent first.
+        let asked = press(&view, cx, "tab.close", json!({ "id": "a" })).expect("closing its tab asks");
+        assert_eq!((&asked["title"], names(&asked)), (&json!("Close this tab?"), vec!["Claude Code", "zsh"]));
+
+        // A startup question counts as asking.
+        let asked = press(&view, cx, "tab.close", json!({ "id": "b" })).expect("closing an asking agent asks");
+        assert_eq!(asked["detail"], "Codex (Migrate schema) is waiting for your answer. Closing ends it.");
+        assert_eq!(asked["ends"][0]["state"], "needs");
+        assert_eq!(cx.update(|_, cx| view.read_with(cx, |this, _| this.overlays.iter().filter(|o| o.id == "close-confirm").count())), 1, "one question at a time");
+
+        // A space names the agents, asking ones first.
+        let asked = press(&view, cx, "space.close", json!({ "id": "s1" })).unwrap();
+        assert_eq!((&asked["title"], &asked["detail"]), (&json!("Close space \"one\"?"), &json!("2 tabs, 3 programs")));
+        assert_eq!(names(&asked)[..2], ["Codex (Migrate schema)", "Claude Code"]);
+
+        // End Task in Herdr 98 is this command.
+        let asked = press(&view, cx, "terminal.kill", json!({ "terminal": "t1" })).expect("so does ending it by itself");
+        assert_eq!((&asked["title"], names(&asked)), (&json!("End this program?"), vec!["Claude Code"]));
+        assert!(killed.lock().unwrap().is_empty());
+
+        press(&view, cx, "pane.close", pane);
+        assert!(answer(&view, cx, true).is_none());
+        assert!(!shown(cx, "t1"));
+        // The last pane of a tab goes through tab.close without asking twice.
+        assert_eq!(press(&view, cx, "pane.close", json!({ "pane": "pc" })).unwrap()["command"]["name"], "tab.close");
+        assert!(answer(&view, cx, true).is_none());
+        assert!(!shown(cx, "t3"));
+        wait_for(cx, || killed.lock().unwrap().len() == 2);
+        let mut killed = killed.lock().unwrap().clone();
+        killed.sort();
+        assert_eq!(killed, ["t1", "t3"]);
+    }
+
+    #[gpui::test]
+    fn close_helper_with_own_pane(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("close_helper_with_own_pane") { return; }
+        // t3 is t1's helper with a pane in another tab; the core ends it with t1.
+        // t4 outlives its parent, so closing t1 leaves it alone.
+        let helper = json!({ "status": "working", "parent": "t1", "die_with_parent": true, "name": "review", "program": { "name": "Codex" } });
+        let outlives = json!({ "status": "working", "parent": "t1", "die_with_parent": false, "program": { "name": "Amp" } });
+        let (view, cx, _) = close_fixture(cx, &[("t3", helper), ("t4", outlives)]);
+        let asked = press(&view, cx, "pane.close", json!({ "pane": "pa" })).expect("the helper in another tab ends too");
+        assert_eq!(asked["ends"], json!([
+            { "terminal": "t3", "name": "Codex (review)", "state": "working", "helper": true, "runs": true, "process": "7 Codex", "command": super::command_mark(Some("Codex"), &["/bin/zsh".into()]), "held": true },
+            { "terminal": "t1", "name": "zsh", "state": null, "helper": false, "runs": false, "process": "7 zsh", "command": super::command_mark(None, &["/bin/zsh".into()]) },
+        ]));
+        assert_eq!(asked["detail"], "Codex (review) is still working. zsh is running. Closing ends them all.");
+
+        let asked = press(&view, cx, "pane.close", json!({ "pane": "pc" })).expect("the helper's own pane asks");
+        assert_eq!(asked["ends"], json!([{ "terminal": "t3", "name": "Codex (review)", "state": "working", "helper": true, "runs": true, "process": "7 Codex", "command": super::command_mark(Some("Codex"), &["/bin/zsh".into()]), "held": true }]));
+    }
+
+    #[gpui::test]
+    fn close_question_keys(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("close_question_keys") { return; }
+        cx.update(herdr_shell::init);
+        let (view, cx, _) = close_fixture(cx, &[("t1", claude("working"))]);
+        let ask = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| view.update(cx, |this, cx| this.run("pane.close", json!({ "pane": "pa" }), window, cx)));
+            cx.run_until_parked();
+        };
+        let open = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| view.read_with(cx, |this, _| (question(this).is_some(), this.model.pane_of("t1").is_some())));
+        for keys in ["enter", "space", "escape", "tab tab enter", "shift-tab shift-tab enter", "right left enter"] {
+            ask(cx);
+            assert_eq!(open(cx), (true, true));
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+            assert_eq!(open(cx), (false, true), "{keys} keeps it running");
+        }
+        ask(cx);
+        cx.simulate_keystrokes("tab enter");
+        cx.run_until_parked();
+        assert_eq!(open(cx), (false, false), "moving to End and close, then Enter, ends it");
+    }
+
+    #[gpui::test]
+    fn close_by_script(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("close_by_script") { return; }
+        let (view, cx, _) = close_fixture(cx, &[("t1", claude("working")), ("t2", claude("blocked")), ("t3", claude("working"))]);
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            assert_eq!(this.run_as("pane.close", json!({ "pane": "pa" }), false, window, cx), json!({ "ok": true }));
+            assert!(this.model.pane_of("t1").is_none());
+            assert_eq!(this.run_as("tab.close", json!({ "id": "a" }), false, window, cx), json!({ "ok": true }));
+            assert!(this.model.tab("a").is_none());
+            assert!(question(this).is_none());
+            // The last tab is the space: as before, a script says it means it.
+            let refused = this.run_as("pane.close", json!({ "pane": "pc" }), false, window, cx);
+            assert!(refused["error"].as_str().unwrap().contains("pass confirmed: true"), "{refused}");
+            assert_eq!(this.run_as("pane.close", json!({ "pane": "pc", "confirmed": true }), false, window, cx), json!({ "ok": true }));
+            assert!(this.model.spaces.is_empty());
+            assert!(question(this).is_none());
+        }));
+    }
+
+    #[gpui::test]
+    fn close_failed_kill(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("close_failed_kill") { return; }
+        let (view, cx, killed) = close_fixture(cx, &[("stuck", claude("idle")), ("gone", json!({}))]);
+        let notices = |this: &super::AppWindow| this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast)
+            .map(|o| this.copies[&o.slot].inst.props.clone()).collect::<Vec<_>>();
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.run("terminal.kill", json!({ "terminal": "gone", "confirmed": true }), window, cx);
+            this.run_as("terminal.kill", json!({ "terminal": "stuck" }), false, window, cx);
+        }));
+        wait_for(cx, || killed.lock().unwrap().len() == 2);
+        cx.run_until_parked();
+        cx.update(|_, cx| view.update(cx, |this, _| {
+            let notices = notices(this);
+            assert_eq!(notices.len(), 1, "a terminal that is already gone is not a failure: {notices:?}");
+            assert_eq!(notices[0]["title"], "Could not end Claude Code");
+            assert_eq!(notices[0]["level"], "error");
+            assert!(notices[0]["body"].as_str().unwrap().starts_with("It is still running."), "{notices:?}");
+            assert!(!this.closing_terminals.contains_key("stuck"), "it can be shown again");
+        }));
+    }
+
+    /// Kills run off the UI thread and the fake core answers on its own.
+    fn wait_for(cx: &mut gpui::VisualTestContext, done: impl Fn() -> bool) {
+        for _ in 0..500 {
+            cx.run_until_parked();
+            if done() { return; }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("timed out");
+    }
+
+    /// With the shipped menu, bar and scheduler: a menu that closes takes along
+    /// whatever its mod waits for, and its mod's own state stays for the next one.
+    #[cfg(unix)]
+    #[test]
+    fn send_esc_goes_and_is_told_and_works_again_whatever_became_of_its_menu() {
+        for bar in ["sheet-tabs", "terminals-bar", "tabs", "win98", ""] {
+            in_own_process_with("send_esc_and_close_the_menu", &[("HERDR_TEST_BAR", bar)]);
+        }
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn send_esc_and_close_the_menu(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        use std::os::unix::fs::PermissionsExt;
+        if !running_alone("send_esc_and_close_the_menu") { return; }
+        let home = crate::mods::app_dir();
+        std::fs::create_dir_all(&home).unwrap();
+        // A core that notes what it was asked for, and refuses while the file `refuses` is there.
+        let core = home.join("herdr-core");
+        std::fs::write(&core, format!("#!/bin/sh\ncd '{}'\n[ \"$1\" = keys ] || exit 1\necho \"$*\" >>asked\n[ ! -e refuses ] || exit 3\n", home.display())).unwrap();
+        std::fs::set_permissions(&core, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::core_bin::use_core(core);
+        let count = |name: &str| std::fs::read_to_string(home.join(name)).unwrap_or_default().lines().count();
+        // Its answers don't come while it stands still.
+        let still = |on: bool| crate::mods::ANSWERS_WAIT.store(on, std::sync::atomic::Ordering::SeqCst);
+
+        let bar = std::env::var("HERDR_TEST_BAR").unwrap();
+        let main = json!({ "id": "main", "type": "block", "content": { "tab": "active" } });
+        let layout = |bar: &str| if bar.is_empty() { main.clone() } else {
+            let content = if bar == "win98" { json!({ "mod": bar, "props": { "role": "taskbar" } }) } else { json!({ "mod": bar }) };
+            json!({ "id": "root", "type": "column", "children": [{ "id": "bar", "type": "block", "size": { "px": 40 }, "content": content }, main.clone()] })
+        };
+        let (view, cx) = open_window(cx, "unused", "", layout(&bar));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |this, cx| {
+                this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+                this.documents.entry(String::new()).or_default().available = true;
+                this.terminals_listed(json!({ "terminals": [{ "address": "t1", "state": "live", "turn": 3, "argv": ["codex"], "status": { "state": "working", "app": "codex" } }] }), window, cx);
+                this.sync(window, cx);
+            });
+        });
+        // Frames and the mods' clock go on.
+        let run = |cx: &mut gpui::VisualTestContext, done: &dyn Fn() -> bool| {
+            for _ in 0..1000 {
+                cx.executor().advance_clock(std::time::Duration::from_millis(50));
+                cx.update(|window, cx| { window.simulate_next_frame(cx); window.draw(cx).clear(cx); });
+                cx.run_until_parked();
+                if done() { return; }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            panic!("bar {bar:?}: it never came: {:?}", crate::mods::shared("esc.asked"));
+        };
+        let pass = |cx: &mut gpui::VisualTestContext| { let n = std::cell::Cell::new(0); run(cx, &|| { n.set(n.get() + 1); n.get() > 12 }); };
+        let is_open = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| view.read_with(cx, |this, _| this.overlays.iter().any(|o| o.id == "menu")));
+        let choose = |cx: &mut gpui::VisualTestContext| {
+            // Herdr 98 starts with its boot screen over everything.
+            pass(cx);
+            cx.update(|window, cx| view.update(cx, |this, cx| {
+                let dialogs: Vec<String> = this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Dialog).map(|o| o.id.clone()).collect();
+                for id in dialogs { this.close_overlay(&id, window, cx); }
+            }));
+            cx.update(|window, cx| view.update(cx, |this, cx| this.open_overlay("menu".into(), json!({ "mod": "menu", "kind": "popup", "props": { "tab": "pane", "target": { "pane": "pa", "terminal": "t1" } } }), window, cx)));
+            pass(cx);
+            // Close, Send Esc.
+            for key in ["up", "up", "enter"] { cx.simulate_keystrokes(key); }
+        };
+        let shut = |cx: &mut gpui::VisualTestContext| { cx.update(|window, cx| view.update(cx, |this, cx| this.close_overlay("menu", window, cx))); pass(cx); };
+        let told = || crate::mods::shared("esc.sent").and_then(|sent| sent["t1"]["at"].as_f64()).unwrap_or(0.0);
+        pass(cx);
+
+        // The menu is closed while the core stands still.
+        still(true);
+        choose(cx);
+        run(cx, &|| count("asked") == 1);
+        shut(cx);
+        assert_eq!(told(), 0.0, "nothing is told before it went");
+        still(false);
+        if !bar.is_empty() {
+            run(cx, &|| told() > 0.0);
+            assert_eq!(crate::mods::shared("esc.sent").unwrap()["t1"]["turn"], 3);
+        }
+        assert_eq!(count("asked"), 1);
+        // And it works again, and closes its menu. Without a bar nobody heard the
+        // answer, and soon nobody is said to wait for it.
+        if bar.is_empty() { std::thread::sleep(std::time::Duration::from_millis(1600)); }
+        let before = told();
+        choose(cx);
+        run(cx, &|| count("asked") == 2 && told() > before);
+        assert!(!is_open(cx), "bar {bar:?}");
+
+        // Pressed again while one is on its way it is one Esc: two mean something else.
+        still(true);
+        choose(cx);
+        cx.simulate_keystrokes("enter");
+        run(cx, &|| count("asked") == 3);
+        if !bar.is_empty() {
+            assert!(!is_open(cx), "the bar has it: nothing keeps the menu");
+            choose(cx);
+            pass(cx);
+            assert!(!is_open(cx));
+        }
+        assert_eq!(count("asked"), 3);
+        still(false);
+        let before = told();
+        run(cx, &|| told() > before);
+        assert_eq!(count("asked"), 3);
+        pass(cx);
+
+        // Refused: a notice says so, and the next one goes.
+        std::fs::write(home.join("refuses"), "").unwrap();
+        choose(cx);
+        run(cx, &|| count("asked") == 4);
+        for _ in 0..4 { pass(cx); }
+        assert!(cx.update(|_, cx| view.read_with(cx, |this, _| this.overlays.iter().any(|o| this.copies.get(&o.slot).is_some_and(|copy| copy.inst.props["title"] == "Esc was not sent")))));
+        std::fs::remove_file(home.join("refuses")).unwrap();
+        choose(cx);
+        run(cx, &|| count("asked") == 5);
+
+        // The bar itself goes while the core stands still, and another one comes.
+        if bar.is_empty() { return; }
+        pass(cx);
+        still(true);
+        choose(cx);
+        run(cx, &|| count("asked") == 6);
+        for next in ["", bar.as_str()] {
+            std::fs::write(home.join("layouts/test.json"), layout(next).to_string()).unwrap();
+            cx.update(|window, cx| view.update(cx, |this, cx| { this.load_layout("test"); this.sync(window, cx); }));
+            pass(cx);
+        }
+        still(false);
+        choose(cx);
+        run(cx, &|| count("asked") == 7);
+        // What an earlier run left there is not pressed now, and holds nothing back.
+        crate::mods::set_shared("esc.asked".into(), json!({ "t1": { "at": 1, "seen": 1, "turn": 1, "by": "bar" }, "t2": { "at": 1, "seen": 1, "turn": 1 } }));
+        pass(cx);
+        pass(cx);
+        choose(cx);
+        run(cx, &|| count("asked") == 8);
+        assert!(!std::fs::read_to_string(home.join("asked")).unwrap().contains("t2"));
+    }
+
+    #[test]
+    fn a_second_click_on_start_closes_its_menu() {
+        in_own_process("click_on_start");
+    }
+
+    #[gpui::test]
+    fn click_on_start(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("click_on_start") { return; }
+        let (view, cx) = open_window(cx, "unused", "", json!({ "id": "root", "type": "column", "children": [
+            { "id": "main", "type": "block", "content": { "tab": "active" } },
+            { "id": "bar", "type": "block", "size": { "px": 28 }, "content": { "mod": "win98", "props": { "role": "taskbar" } } } ] }));
+        cx.simulate_resize(gpui::size(gpui::px(1000.0), gpui::px(800.0)));
+        let pass = |cx: &mut gpui::VisualTestContext| for _ in 0..12 {
+            cx.executor().advance_clock(std::time::Duration::from_millis(50));
+            cx.update(|window, cx| { window.simulate_next_frame(cx); window.draw(cx).clear(cx); });
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        };
+        pass(cx);
+        // Its boot screen.
+        cx.update(|window, cx| view.update(cx, |this, cx| for id in this.overlays.iter().map(|o| o.id.clone()).collect::<Vec<_>>() { this.close_overlay(&id, window, cx); }));
+        pass(cx);
+        let mut click = |x: f32, y: f32| {
+            cx.simulate_click(gpui::point(gpui::px(x), gpui::px(y)), gpui::Modifiers::none());
+            pass(cx);
+            cx.update(|_, cx| view.read_with(cx, |this, _| this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Popup).count()))
+        };
+        assert_eq!([(); 5].map(|_| click(25.0, 787.0)), [1, 0, 1, 0, 1]);
+        // Closed by a click beside it, the next one on Start opens it.
+        assert_eq!((click(700.0, 200.0), click(25.0, 787.0), click(25.0, 787.0)), (0, 1, 0));
+    }
+
+    #[test]
+    fn an_alert_follows_its_request() {
+        in_own_process("alerts_follow_requests");
+    }
+
+    #[gpui::test]
+    fn alerts_follow_requests(cx: &mut gpui::TestAppContext) {
+        use serde_json::{Value, json};
+        if !running_alone("alerts_follow_requests") { return; }
+        let (view, cx) = open_window(cx, "unused", "", json!({ "id": "root", "type": "block", "content": { "tab": "active" } }));
+        // What the core lists for t1 (in a space) and reports for it.
+        let listed = |status: Value, records: Value| json!({ "terminals": [{
+            "address": "t1", "state": "live", "name": "Flaky test", "status": status, "records": records
+        }] });
+        let say = |state: &str, kind: &str, msg: &str| listed(json!({ "state": state, "kind": kind, "msg": msg, "app": "claude-code" }), Value::Null);
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "", "p1", "t1"));
+            this.model.add_tab("s1", crate::model::Tab::new("b", "", "p2", "t2"));
+            this.window_active = false;
+            let alerts = |this: &super::AppWindow| this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast && o.id.starts_with("alert:"))
+                .map(|o| this.copies[&o.slot].inst.props.clone()).collect::<Vec<_>>();
+            let title = |this: &super::AppWindow| {
+                let shown = alerts(this);
+                assert!(shown.len() <= 1, "one alert per terminal: {shown:?}");
+                shown.first().map(|p| p["title"].as_str().unwrap().to_owned())
+            };
+            // What was asked before Herdr started isn't news.
+            this.terminals_listed(say("working", "", ""), window, cx);
+            assert_eq!(title(this), None);
+
+            this.model.settle("a", 1);
+            this.terminals_listed(say("blocked", "permission", "Edit retry.py"), window, cx);
+            assert_eq!(title(this).as_deref(), Some("Permission, Flaky test"));
+            let props = alerts(this).remove(0);
+            assert_eq!((&props["state"], &props["name"], &props["request"]), (&json!("permission"), &json!("Flaky test"), &json!("Edit retry.py")));
+            assert_eq!(props["action"], json!({ "name": "agent.focus", "args": { "terminal": "t1" } }));
+            assert!(this.model.tab("a").unwrap().settled.is_none(), "a request brings its tab back");
+            // A renamed pane is called by that name, as its row and header are.
+            this.terminals_listed(say("working", "", ""), window, cx);
+            let rename = |this: &mut super::AppWindow, name: Option<&str>| {
+                this.model.tab_mut("a").unwrap().root.find_mut("p1").unwrap().title = name.map(str::to_owned);
+            };
+            rename(this, Some("retry fix"));
+            this.terminals_listed(say("blocked", "permission", "Edit retry.py"), window, cx);
+            assert_eq!(title(this).as_deref(), Some("Permission, retry fix"));
+            rename(this, None);
+            this.terminals_listed(say("working", "", ""), window, cx);
+            this.terminals_listed(say("blocked", "permission", "Edit retry.py"), window, cx);
+
+            this.terminals_listed(say("working", "", ""), window, cx);
+            assert_eq!(title(this), None, "answered: the alert goes");
+            this.terminals_listed(say("blocked", "question", "Which database?"), window, cx);
+            assert_eq!(title(this).as_deref(), Some("Question, Flaky test"));
+            this.terminals_listed(say("blocked", "question", "Which port?"), window, cx);
+            assert_eq!(alerts(this)[0]["request"], "Which port?", "a different question replaces it");
+            this.terminals_listed(say("blocked", "auth", ""), window, cx);
+            assert_eq!(title(this).as_deref(), Some("Sign in, Flaky test"));
+
+            this.model.settle("a", 2);
+            this.terminals_listed(say("error", "", "relation exists"), window, cx);
+            assert_eq!(title(this).as_deref(), Some("Error, Flaky test"), "an error never reads needs you");
+            // The same error in other words: its alert says so where it is, and
+            // one that was put away does not come back.
+            let place = |this: &super::AppWindow| this.overlays.iter().position(|o| o.id == "alert:t1");
+            this.error_notice("Later", "", window, cx);
+            let before = place(this);
+            this.terminals_listed(say("error", "", "relation jobs exists"), window, cx);
+            assert_eq!(alerts(this)[0]["request"], "relation jobs exists");
+            assert_eq!(place(this), before);
+            this.close_overlay("alert:t1", window, cx);
+            this.terminals_listed(say("error", "", "relation exists again"), window, cx);
+            assert_eq!(title(this), None);
+            // Its pane went away while it asked: answered, the alert goes too.
+            this.terminals_listed(say("blocked", "question", "Which port?"), window, cx);
+            assert_eq!(title(this).as_deref(), Some("Question, Flaky test"));
+            this.model.remove_pane("p1");
+            assert!(this.model.pane_of("t1").is_none());
+            this.terminals_listed(say("working", "", ""), window, cx);
+            assert_eq!(title(this), None, "an alert goes also when its terminal has no pane");
+            this.model.add_tab("s1", crate::model::Tab::new("a", "", "p1", "t1"));
+            // A report that is only its word asks too.
+            this.terminals_listed(listed(json!("blocked"), Value::Null), window, cx);
+            assert_eq!(title(this).as_deref(), Some("Needs you, Flaky test"));
+            this.model.settle("a", 2);
+            this.terminals_listed(say("error", "", ""), window, cx);
+            assert!(this.model.tab("a").unwrap().settled.is_none(), "an error still brings a settled tab back");
+
+            for quiet in ["done", "working", "idle"] {
+                this.terminals_listed(say(quiet, "", ""), window, cx);
+                assert_eq!(title(this), None, "{quiet} never alerts");
+            }
+
+            // A startup question: a blocked child record and no root status.
+            this.terminals_listed(listed(Value::Null, json!({ "trust": { "state": "blocked", "kind": "question", "msg": "Trust this folder?" } })), window, cx);
+            assert_eq!(title(this).as_deref(), Some("Question, Flaky test"));
+            assert_eq!(this.live["t1"]["status"], "blocked", "it counts as asking everywhere");
+            assert_eq!(this.model.status("t1"), Some("blocked"));
+            this.terminals_listed(say("working", "", ""), window, cx);
+            assert_eq!(title(this), None);
+
+            // A terminal that is gone takes its alert with it.
+            this.terminals_listed(say("blocked", "", ""), window, cx);
+            assert_eq!(title(this).as_deref(), Some("Needs you, Flaky test"));
+            this.terminals_listed(json!({ "terminals": [] }), window, cx);
+            assert_eq!(title(this), None);
+
+            // Looking at it: no alert to answer.
+            this.model.select_tab("a");
+            this.window_active = true;
+            this.sync(window, cx);
+            assert!(this.visible_addresses().iter().any(|a| a == "t1"));
+            this.terminals_listed(say("working", "", ""), window, cx);
+            this.terminals_listed(say("blocked", "permission", ""), window, cx);
+            assert_eq!(title(this), None);
+
+            // In the system, the same request is sent, and withdrawn when answered.
+            this.window_active = false;
+            this.person.notifications = crate::settings::NotificationDelivery::System;
+            this.terminals_listed(say("working", "", ""), window, cx);
+            this.terminals_listed(say("blocked", "permission", "Edit retry.py"), window, cx);
+            assert_eq!(this.notification_actions.len(), 1);
+            this.terminals_listed(say("working", "", ""), window, cx);
+            assert!(this.notification_actions.is_empty(), "no alert outlives its request");
+        }));
+    }
+
+    /// Herdr's question is the only one: a layout's own "are you sure?" before
+    /// it would ask twice, and passing `confirmed` would name nothing.
+    #[test]
+    fn herdr_98_leaves_the_close_question_to_herdr() {
+        for source in [include_str!("../defaults/mods/win98/taskbar.js"), include_str!("../defaults/mods/win98/desktop.js"), include_str!("../defaults/mods/win98/window.js")] {
+            for gone in ["confirmed", "closeTabAsk", "closeSpaceAsk"] {
+                assert!(!source.contains(gone), "{gone}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_command_that_failed_says_what_it_did_not_do() {
+        let said = ["tab.close", "tab.new", "pane.split", "terminal.send_key", "clock.start"].map(super::failed_words);
+        assert_eq!(said, ["Could not close the tab", "Could not open a new tab", "Could not split the pane", "Could not send the key", "clock.start failed"]);
+        in_own_process("why_away");
+    }
+
+    #[gpui::test]
+    fn why_away(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("why_away") { return; }
+        let (view, cx) = open_window(cx, "unused", "", json!({ "id": "root", "type": "block", "content": { "tab": "active" } }));
+        view.update(cx, |this, _| {
+            this.model.add_space("s1", "one", "", crate::model::Tab::new("c1", "", "p1", "laptop/t1"));
+            this.model.space_mut("s1").unwrap().machine = Some("laptop".into());
+            this.model.active = Some("s1".into());
+            let dialed = "cannot reach /x/via-laptop: the connection closed";
+            this.note_away(&[json!({ "name": "laptop", "state": "unreachable" })]);
+            assert_eq!(this.why_away(dialed), ("laptop is offline.".into(), None));
+            // One cause, one wording, whichever way the core tells it, and the way on.
+            let refused = ("laptop refused the key.".to_owned(), Some("laptop".to_owned()));
+            assert_eq!(this.why_away("laptop needs login; run hc machine login laptop"), refused);
+            this.note_away(&[json!({ "name": "laptop", "state": "needs_login" })]);
+            assert_eq!(this.why_away(dialed), refused);
+            assert_eq!(this.why_away("no such tab"), ("no such tab".into(), None));
+        });
+    }
+
+    #[test]
+    fn a_notice_is_read_before_it_leaves() {
+        in_own_process("notices_read");
+    }
+
+    #[gpui::test]
+    fn notices_read(cx: &mut gpui::TestAppContext) {
+        use super::{ALERT, CARD_STAYS, Toasted};
+        use gpui::VisualTestContext;
+        use serde_json::json;
+        use std::time::{Duration, Instant};
+        if !running_alone("notices_read") { return; }
+        let (view, cx) = open_window(cx, "unused", "", json!({ "id": "root", "type": "block", "content": { "tab": "active" } }));
+        let tell = |cx: &mut VisualTestContext, id: &str, level: &str| view.update_in(cx, |this, window, cx| {
+            this.open_overlay(id.into(), json!({ "kind": "toast", "notification": { "title": id, "level": level } }), window, cx);
+        });
+        // `gone` later, as the clock would have it.
+        let later = |cx: &mut VisualTestContext, gone: Duration| {
+            view.update_in(cx, |this, window, cx| {
+                this.toasts_at -= gone;
+                for o in &mut this.overlays {
+                    if let Some(at) = &mut o.expires { *at -= gone; }
+                    if let Toasted::Card(Some(at)) = &mut o.toast { *at -= gone; }
+                }
+                this.toasts_open = this.toasts_open.map(|at| at - gone);
+                this.poll(window, cx);
+            });
+            cx.executor().advance_clock(super::arrive::FOLD);
+            cx.run_until_parked();
+            // The next look, once what folded is in the pill.
+            view.update_in(cx, |this, window, cx| this.poll(window, cx));
+        };
+        let left = |cx: &mut VisualTestContext| view.update(cx, |this, _| this.overlays.iter()
+            .map(|o| (o.id.clone(), o.toast != Toasted::Folded)).collect::<Vec<_>>());
+        let is = |list: &[(&str, bool)]| list.iter().map(|(id, card)| (id.to_string(), *card)).collect::<Vec<_>>();
+
+        // "Copied" right after a failure: the failure has the card again, then waits in the pill.
+        tell(cx, "Commit failed", "error");
+        tell(cx, "Copied", "info");
+        assert_eq!(left(cx), is(&[("Commit failed", false), ("Copied", true)]));
+        later(cx, Duration::from_secs(6));
+        assert_eq!(left(cx), is(&[("Commit failed", true)]));
+        later(cx, CARD_STAYS + Duration::from_secs(1));
+        later(cx, Duration::from_secs(600));
+        assert_eq!(left(cx), is(&[("Commit failed", false)]), "nobody saw it: it stays");
+        // Opened, it was seen: it goes with the list.
+        view.update(cx, |this, _| this.toasts_open = Some(Instant::now() + CARD_STAYS));
+        later(cx, Duration::from_secs(1));
+        assert_eq!(left(cx).len(), 1);
+        later(cx, CARD_STAYS);
+        assert!(left(cx).is_empty());
+
+        // Four at once are read one after another, each in its own time.
+        for id in ["a", "b", "c", "d"] { tell(cx, id, "info"); }
+        for (n, id) in ["d", "c", "b", "a"].into_iter().enumerate() {
+            let shown = left(cx).into_iter().filter(|(_, card)| *card).map(|(id, _)| id).collect::<Vec<_>>();
+            assert_eq!((shown, left(cx).len()), (vec![id.to_owned()], 4 - n));
+            later(cx, Duration::from_secs(4));
+            assert_eq!(left(cx).len(), 4 - n, "{id} has its five seconds");
+            later(cx, Duration::from_secs(2));
+        }
+        assert!(left(cx).is_empty());
+
+        // The keyboard on a failure's card: seen, so it leaves in its time.
+        tell(cx, "Could not end zsh", "error");
+        view.update_in(cx, |this, window, cx| this.overlays[0].focus.focus(window, cx));
+        later(cx, Duration::from_secs(1));
+        cx.update(|window, cx| window.blur(cx));
+        later(cx, CARD_STAYS + Duration::from_secs(1));
+        assert!(left(cx).is_empty());
+
+        // An alert that a notice pushed aside is counted, not shown again by itself.
+        tell(cx, &format!("{ALERT}t1"), "warning");
+        tell(cx, "Copied", "info");
+        later(cx, Duration::from_secs(6));
+        assert_eq!(left(cx), is(&[("alert:t1", false)]));
+    }
+
+    #[test]
+    fn a_pane_says_how_to_answer_or_that_its_machine_is_away() {
+        in_own_process("pane_lines");
+    }
+
+    #[gpui::test]
+    fn pane_lines(cx: &mut gpui::TestAppContext) {
+        use crate::pane_strip::{AwayState, Line};
+        use serde_json::json;
+        if !running_alone("pane_lines") { return; }
+        let (view, cx) = open_window(cx, "unused", "", json!({ "id": "root", "type": "block", "content": { "tab": "active" } }));
+        cx.update(|_, cx| view.update(cx, |this, _| {
+            let asks = |kind: &str| json!({ "address": "t1", "report": { "state": "blocked", "kind": kind } });
+            this.live.insert("t1".into(), asks("permission"));
+            assert_eq!(this.pane_line("t1"), Some(Line::Asking(crate::model::Kind::Permission)));
+            this.live.insert("t1".into(), json!({ "report": null, "records": { "trust": { "state": "blocked", "kind": "question" } } }));
+            assert_eq!(this.pane_line("t1"), Some(Line::Asking(crate::model::Kind::Question)));
+            for state in ["working", "done", "idle", "error"] {
+                this.live.insert("t1".into(), json!({ "report": { "state": state } }));
+                assert_eq!(this.pane_line("t1"), None, "{state} asks nothing");
+            }
+
+            this.live.insert("vps/t1".into(), asks("auth"));
+            let gone = [json!({ "name": "vps", "state": "unreachable", "since_ms": 5000 })];
+            this.note_away(&gone);
+            let away = |state, since_ms| Some(Line::Away { machine: "vps".into(), state, since_ms, told: false });
+            assert_eq!(this.pane_line("vps/t1"), away(AwayState::Offline, 5000), "what it asked may be old");
+            // Retrying doesn't move the time of the break.
+            this.note_away(&[json!({ "name": "vps", "state": "connecting", "since_ms": 9000 })]);
+            assert_eq!(this.pane_line("vps/t1"), away(AwayState::Reconnecting, 5000));
+            // Which machine and why is said once: by the layout's notice while it is there, else here.
+            let float = |hidden: bool| json!({ "id": "root", "type": "block", "content": { "tab": "active" }, "floating": [{ "id": "n", "hidden": hidden, "content": { "mod": "machine-notice" } }] });
+            let told = |this: &mut super::AppWindow, layout: serde_json::Value| {
+                this.chrome = serde_json::from_value(layout).unwrap();
+                this.option_projection = None;
+                matches!(this.pane_line("vps/t1"), Some(Line::Away { told: true, .. }))
+            };
+            assert_eq!([float(false), float(true)].map(|layout| told(this, layout)), [true, false]);
+            for (name, says) in [("main", true), ("terminals", false)] {
+                let text = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("defaults/layouts/{name}.json"))).unwrap();
+                assert_eq!(told(this, serde_json::from_str(&text).unwrap()), says, "{name}");
+            }
+            this.note_away(&[json!({ "name": "vps", "state": "connected", "since_ms": 9500 })]);
+            assert_eq!(this.pane_line("vps/t1"), Some(Line::Asking(crate::model::Kind::SignIn)));
+        }));
+    }
+
+    #[test]
     fn close_keys_dismiss_the_top_dialog_without_closing_the_tab() {
         in_own_process("close_keys_dismiss_dialog");
     }
@@ -9096,6 +12470,221 @@ export default class extends View {
         cx.run_until_parked();
         assert_eq!(root.read_with(cx, |r, _| r.toast_count()), 0, "the toast timed out and left");
         assert_eq!(running(cx), 0, "and the clock stopped with it");
+    }
+
+    #[test]
+    fn a_float_covers_no_answer_line_and_notices_stand_over_the_bar() {
+        in_own_process("float_over_line");
+    }
+
+    #[gpui::test]
+    fn float_over_line(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("float_over_line") { return; }
+        cx.update(herdr_shell::init);
+        let helper = r#"import { View, div } from "gpui-kit";
+export default class Helper extends View { render() { return div().w(90).h(80); } }
+"#;
+        // As Herdr 98 has them: an assistant at the lower left, a bar with a clock under the panes.
+        let (view, cx) = open_window(cx, "helper", helper, json!({ "id": "root", "type": "column", "children": [
+            { "id": "screen", "type": "row", "children": [{ "id": "main", "type": "block", "content": { "tab": "active" } }],
+              "floating": [{ "id": "assistant", "content": { "mod": "helper" }, "edge": "left", "align": "end" }] },
+            { "id": "bar", "type": "block", "content": { "mod": "helper" }, "size": { "px": 40.0 } },
+        ] }));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+            this.sync(window, cx);
+        }));
+        let mut look = |kind: serde_json::Value| {
+            for _ in 0..4 {
+                cx.update(|window, cx| {
+                    view.update(cx, |this, cx| {
+                        this.live.insert("t1".into(), json!({ "address": "t1", "state": "live", "report": kind }));
+                        this.tell_note("t1", cx);
+                        cx.notify();
+                    });
+                    window.simulate_next_frame(cx);
+                    window.draw(cx).clear(cx);
+                });
+                cx.run_until_parked();
+            }
+            cx.update(|window, cx| view.read_with(cx, |this, cx| {
+                let line = this.terms["pa"].view.read(cx).under_height();
+                let bounds = this.bounds.borrow();
+                (bounds["float:assistant"].bottom(), bounds["pa"].bottom() - line, line, this.lines_in_corner(window.viewport_size(), px(0.0), cx))
+            }))
+        };
+        let (rest, _, none, over_bar) = look(json!({ "state": "idle" }));
+        assert_eq!(none, gpui::px(0.0));
+        assert!(over_bar >= gpui::px(40.0 - 16.0), "notices lie on the bar: {over_bar:?}");
+        let (bottom, line, _, _) = look(json!({ "state": "blocked", "kind": "permission" }));
+        assert!(rest > line, "it would lie on the line");
+        assert!(bottom <= line, "it ends at {bottom:?}, the line starts at {line:?}");
+        assert_eq!(look(json!({ "state": "idle" })).0, rest, "it comes down again");
+    }
+
+    #[test]
+    fn a_key_that_closed_something_does_not_go_on_to_the_terminal() {
+        in_own_process("answered_keys");
+    }
+
+    #[gpui::test]
+    fn answered_keys(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("answered_keys") { return; }
+        cx.update(herdr_shell::init);
+        // A field that says each time it gets the keyboard.
+        let probe = r#"import { View, div } from "gpui-kit";
+import { Input, InputState } from "gpui-base";
+import { setShared, shared } from "herdr";
+export default class Probe extends View {
+  init(_, cx) {
+    this.field = InputState.new({ value: "" });
+    this.field.on("focus", () => setShared("probe.focused", (shared("probe.focused") ?? 0) + 1));
+    this.field.focus();
+  }
+  render() { return div().size_full().child(Input.new(this.field)); }
+}
+"#;
+        let (view, cx) = open_window(cx, "probe", probe, json!({ "id": "main", "type": "block", "content": { "tab": "active" } }));
+        // Its machine is away: the pane's line tells whether a key came as far as the terminal.
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |this, cx| {
+                this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "vps/t1"));
+                this.live.insert("vps/t1".into(), json!({ "address": "vps/t1" }));
+                this.note_away(&[json!({ "name": "vps", "state": "unreachable" })]);
+                this.sync(window, cx);
+                this.tell_note("vps/t1", cx);
+            });
+        });
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..3 {
+                cx.update(|window, cx| { window.simulate_next_frame(cx); window.draw(cx).clear(cx); });
+                cx.run_until_parked();
+            }
+        };
+        settle(cx);
+        let reached = |cx: &mut gpui::VisualTestContext, pane: &str| cx.update(|_, cx| view.update(cx, |this, cx| {
+            this.terms[pane].view.update(cx, |v, _| std::mem::take(&mut v.unsent))
+        }));
+        let open = |cx: &mut gpui::VisualTestContext, kind: &str| {
+            cx.update(|window, cx| view.update(cx, |this, cx| this.open_overlay("over".into(), json!({ "mod": "probe", "kind": kind }), window, cx)));
+            settle(cx);
+        };
+        let is_open = |cx: &mut gpui::VisualTestContext, id: &str| cx.update(|_, cx| view.read_with(cx, |this, _| this.overlays.iter().any(|o| o.id == id)));
+        let press = |cx: &mut gpui::VisualTestContext, keys: &str| { cx.simulate_keystrokes(keys); settle(cx); };
+
+        // A finger's press: down and, unless it is held, up again.
+        let down = |cx: &mut gpui::VisualTestContext, key: &str| press(cx, key);
+        let up = |cx: &mut gpui::VisualTestContext, key: &str| {
+            let keystroke = gpui::Keystroke { key: key.to_owned(), ..Default::default() };
+            cx.update(|window, cx| window.dispatch_event(gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }), cx));
+        };
+        let tap = |cx: &mut gpui::VisualTestContext, key: &str| { down(cx, key); up(cx, key); };
+        // Lets time go by without waiting for it.
+        let later = |cx: &mut gpui::VisualTestContext, ms: u64| cx.update(|_, cx| view.update(cx, |this, _| {
+            let by = std::time::Duration::from_millis(ms);
+            if let Some(was) = &mut this.answered { (was.until, was.last, was.up) = (was.until - by, was.last - by, was.up.map(|up| up - by)); }
+        }));
+        let close = |cx: &mut gpui::VisualTestContext, key: &str| {
+            open(cx, "dialog");
+            down(cx, key);
+            // The probe has no use for Enter: what it chose closes it.
+            if key == "enter" { cx.update(|window, cx| view.update(cx, |this, cx| this.close_overlay("over", window, cx))); settle(cx); }
+            assert!(!is_open(cx, "over"));
+        };
+
+        tap(cx, "escape");
+        assert!(reached(cx, "pa"), "with nothing over it, Escape is the program's");
+        for key in ["escape", "enter"] {
+            close(cx, key);
+            up(cx, key);
+            later(cx, 100);
+            tap(cx, key);
+            assert!(!reached(cx, "pa"), "{key} pressed twice went on to the program");
+            // That one is over with the half second, however late it came.
+            later(cx, 150);
+            tap(cx, key);
+            assert!(!reached(cx, "pa"), "{key}: a third one within the half second");
+            later(cx, 300);
+            for n in 1..=4 {
+                tap(cx, key);
+                assert!(reached(cx, "pa"), "{key}: press {n} after that is the program's");
+                later(cx, 70);
+            }
+
+            // Long after a dialog closed, pressed fast.
+            close(cx, key);
+            up(cx, key);
+            later(cx, 20_000);
+            for n in 1..=3 {
+                tap(cx, key);
+                assert!(reached(cx, "pa"), "{key}: press {n} long after a dialog is the program's");
+                later(cx, 70);
+            }
+
+            // The press that closed it, held down: until it is let go, also where
+            // a system tells that as let go and pressed again.
+            close(cx, key);
+            for repeat in 0..40 {
+                later(cx, 40);
+                if repeat % 2 == 1 { up(cx, key); }
+                down(cx, key);
+                assert!(!reached(cx, "pa"), "{key} held down went on to the program");
+            }
+            up(cx, key);
+            later(cx, 70);
+            down(cx, key);
+            assert!(reached(cx, "pa"), "{key} pressed again is the program's");
+            // And held there it comes again and again.
+            for _ in 0..3 { later(cx, 40); down(cx, key); assert!(reached(cx, "pa"), "{key} held in the program"); }
+            up(cx, key);
+
+            // Another key, or a click, says that the person is in the terminal again.
+            close(cx, key);
+            up(cx, key);
+            tap(cx, "a");
+            assert!(reached(cx, "pa"));
+            tap(cx, key);
+            assert!(reached(cx, "pa"), "{key} after another key");
+            close(cx, key);
+            up(cx, key);
+            later(cx, 40);
+            cx.simulate_mouse_down(gpui::point(gpui::px(200.0), gpui::px(200.0)), gpui::MouseButton::Left, gpui::Modifiers::default());
+            settle(cx);
+            tap(cx, key);
+            assert!(reached(cx, "pa"), "{key} after a click into the terminal");
+        }
+
+        // The helper's card, clicked into: Escape closes it and the helper goes on.
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.live.insert("vps/t2".into(), json!({ "address": "vps/t2", "parent": "vps/t1" }));
+            this.peek_terminal("vps/t2", window, cx);
+            this.tell_note("vps/t2", cx);
+            this.terms[super::PEEK_SCREEN].focus.focus(window, cx);
+        }));
+        settle(cx);
+        press(cx, "a");
+        assert!(reached(cx, super::PEEK_SCREEN), "typing goes to it");
+        cx.update(|_, cx| view.read_with(cx, |this, _| assert!(this.answered.is_none())));
+        press(cx, "escape");
+        assert!(!is_open(cx, "terminal-peek"));
+        press(cx, "escape");
+        assert!(!reached(cx, "pa"), "nor does a second one go to the pane under it");
+
+        // What had the keyboard gets it back, not the pane under it.
+        crate::mods::set_shared("probe.focused".into(), json!(0));
+        open(cx, "window");
+        let focused = || crate::mods::shared("probe.focused").and_then(|v| v.as_u64()).unwrap_or(0);
+        let before = focused();
+        cx.update(|window, cx| view.update(cx, |this, cx| this.open_overlay("ask".into(), json!({ "mod": "none", "kind": "dialog" }), window, cx)));
+        settle(cx);
+        cx.update(|window, cx| view.update(cx, |this, cx| this.close_overlay("ask", window, cx)));
+        settle(cx);
+        assert_eq!(focused(), before + 1, "the field in the window under the question is written in again");
+        press(cx, "enter");
+        assert!(!reached(cx, "pa"));
     }
 
     #[test]
@@ -10016,6 +13605,7 @@ export default class Fixture extends View {
             for index in 0..16 {
                 this.open_overlay(format!("toast-{index}"), note.clone(), window, cx);
             }
+            this.toasts_open = Some(std::time::Instant::now() + super::CARD_STAYS);
         });
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -10597,16 +14187,18 @@ export default class Probe extends View { render() { return div().child("probe")
     /// (the reported right-edge menu clip).
     #[gpui::test]
     fn popup_at_right_edge_snaps_inside(cx: &mut TestAppContext) {
-        struct PopupView { at: gpui::Point<gpui::Pixels> }
+        struct PopupView { at: gpui::Point<gpui::Pixels>, ends: bool }
         impl Render for PopupView {
             fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
                 div().size_full().child(super::position_popup(
                     self.at,
+                    self.ends,
                     div().id("popup-body").debug_selector(|| "POPUP".into()).w(px(220.)).h(px(140.)).bg(gpui::rgb(0x00ff00)),
                 ))
             }
         }
         let window = cx.open_window(size(px(800.), px(600.)), |_, _| PopupView {
+            ends: false,
             at: point(px(770.), px(100.)),   // 220 wide: 770 + 220 = 990, well past the 800 px edge
         });
         cx.run_until_parked();
@@ -10626,5 +14218,10 @@ export default class Probe extends View { render() { return div().child("probe")
             "popup lost its left margin: left = {:?}",
             bounds.left(),
         );
+        // One that ends where it is asked to: under its button, right edges together.
+        window.update(cx, |view, _, cx| { (view.ends, view.at) = (true, point(px(711.), px(100.))); cx.notify(); }).unwrap();
+        cx.run_until_parked();
+        let bounds = gpui::VisualTestContext::from_window(window.into(), cx).debug_bounds("POPUP").unwrap();
+        assert_eq!((bounds.left(), bounds.right(), bounds.top()), (px(491.), px(711.), px(100.)));
     }
 }
