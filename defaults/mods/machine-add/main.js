@@ -4,6 +4,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, ScrollHandle } from "gpui-base";
 import { hc, exec, home, readTextFile, settings, shared, theme, props, closeOverlay, run, spaces, terminals } from "herdr";
 import { HerdAdd } from "./herd.js";
+import { answerTo, callOff } from "./adding.js";
 import { alpha, pill } from "./button.js";
 import { checkRows, found, needsPerson, wayPast } from "./checks.js";
 import { field, segmented } from "./controls.js";
@@ -61,36 +62,6 @@ async function parseConfig(text, hosts = [], depth = 0) {
   return hosts;
 }
 
-const listed = (r) => { try { return r?.code === 0 ? JSON.parse(r.stdout).machines ?? [] : null; } catch { return null; } };
-
-// The hosts hc is at work on, for every copy of this page: target -> { at, off?,
-// leaving?, answer }. hc can't be stopped, so a machine it adds although that was
-// called off is taken out again. Only hc's own answer says which one that is: a
-// name alone could be a machine the person added since. So its task is no
-// page's own, and goes on when the page closes.
-const adds = new Map();
-function ask(target, cx, before) {
-  const attempt = { at: Date.now() };
-  adds.set(target, attempt);
-  attempt.answer = new Promise((answered) => cx.spawn(async () => {
-    await before;
-    const known = listed(await hc(["machine", "ls", "--json"]).catch(() => null));
-    // An answer that never came is a machine that didn't answer.
-    const r = await hc(["machine", "add", target, "--json"]).catch((e) => ({ code: 1, stdout: "", stderr: /took longer than/.test(String(e))
-      ? JSON.stringify({ error: { kind: "unreachable", message: String(e) } }) : String(e) }));
-    if (attempt.off && r.code === 0) {
-      attempt.leaving = true;
-      let name = null;
-      try { name = JSON.parse(r.stdout).name; } catch {}
-      // One that may have been there before stays.
-      if (name && known && !known.some((m) => m.name === name)) await hc(["machine", "rm", name]).catch(() => null);
-    }
-    if (adds.get(target) === attempt) adds.delete(target);
-    answered(r);
-  }, { owner: null }));
-  return attempt;
-}
-
 const herdEnabled = () => Boolean(shared("herd.enabled"));
 
 export default class MachineAdd extends View {
@@ -102,7 +73,7 @@ export default class MachineAdd extends View {
     this.hosts = null;
     this.added = [];
     this.state = {}; // target -> "adding" | "failed"
-    this.tries = {}; // target -> its entry of `adds`, while this page waits for it
+    this.tries = {}; // target -> { at, off?, again? } while this page waits for hc's answer (adding.js)
     this.step = "host"; // host, checks, connected (the checks, all passed)
     this.target = ""; // what the checks are about
     this.why = {}; // target -> what hc refused with
@@ -184,19 +155,13 @@ export default class MachineAdd extends View {
     // The field is gone from view: Escape and Enter must still reach the page.
     this.handle?.focus();
     cx.notify();
-    // Called off a moment ago and wanted again, here or on a page closed since:
-    // hc is still at it. One it is taking out again is asked for anew after that.
-    const going = adds.get(target);
-    const attempt = going && !going.leaving ? going : ask(target, cx, going?.answer);
-    attempt.off = false;
-    if (this.tries[target] === attempt) return;
-    this.tries[target] = attempt;
+    // Called off a moment ago and wanted again: hc is still at it.
+    if (this.tries[target]) { Object.assign(this.tries[target], { off: false, again: true }); callOff(target, false); return; }
+    const attempt = this.tries[target] = { at: Date.now() };
     cx.spawn(async (cx) => {
-      const r = await attempt.answer;
-      // Asked for anew meanwhile: that answer counts.
-      if (this.tries[target] !== attempt) return;
+      const r = await answerTo(target, attempt, cx);
       delete this.tries[target];
-      if (attempt.off) {
+      if (!r) {
         await this.refresh();
         cx.notify();
         return;
@@ -324,7 +289,7 @@ export default class MachineAdd extends View {
   // answer; a machine it adds then is not kept.
   callOff(cx) {
     const target = this.target, attempt = this.tries[target];
-    if (attempt) attempt.off = true;
+    if (attempt) { attempt.off = true; callOff(target, true); }
     delete this.state[target];
     this.typed = target;
     this.input.set_value(target);

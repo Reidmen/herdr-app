@@ -5,10 +5,12 @@
 // tabs), so it holds in every layout and right after a switch. They carry
 // copies of shared/keeper.js; no other mod writes
 // these keys or sets the badge.
+// It also runs hc for a machine that is being added (adding.js), as it outlives the page.
 //   shared "machines.link":   machine -> hc's state, for reason.js's reader
 //   shared "machines.listed": [{ name, state, since_ms, temporary, network }]
 
 import { agents, checking, hc, machines, setBadge, setShared, shared, terminals, window } from "herdr";
+import { addFor, adding, put, takeOut } from "./adding.js";
 import { learnHere } from "./here.js";
 import { badgeCount, linksOf, reader, report } from "./reason.js";
 
@@ -30,9 +32,13 @@ export class Keeper {
     if (checking()) return;
     this.cx = cx;
     this.marked = new Set();
+    // Asked for in an earlier run or under another layout, whose bar heard hc: what
+    // became of them stays as it is, and nothing is added now.
+    for (const [target] of adding()) put(target, null);
     cx.spawn(learnHere);
     this.look(cx);
-    cx.timer.every(1000, (cx) => { if (window()?.visible !== false) this.look(cx); });
+    this.adds();
+    cx.timer.every(1000, (cx) => { this.adds(); if (window()?.visible !== false) this.look(cx); });
   }
 
   // `hc machine ls` names the reason (reconnecting, needs a login) that machines() doesn't.
@@ -55,10 +61,23 @@ export class Keeper {
     });
   }
 
+  // Starts what a page asked for since; read in the bar's render, so at once.
+  adds() {
+    for (const [target, ask] of adding()) {
+      if (ask.answer) {
+        // Called off when hc had just answered, by a page that closed at once.
+        if (ask.off && !ask.leaving) this.cx.spawn(() => takeOut(target));
+      } else if (ask.taken) continue;
+      else if (ask.off) put(target, null);
+      else this.cx.spawn(() => addFor(target));
+    }
+  }
+
   // Called from the bar's render, which runs again whenever what it reads changes.
   // A new copy always sets it once: the badge may still be the last layout's.
   count(listed = agents(), all = terminals(), look = reader(listed, all, machines(), shared("machines.link"), Date.now())) {
     if (checking()) return;
+    this.adds();
     this.stopped(all);
     const need = badgeCount(listed, all, look);
     if (need === this.badge) return;
