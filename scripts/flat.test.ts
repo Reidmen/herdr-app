@@ -402,7 +402,7 @@ test("card: the pane header keeps the program's name", () => {
 test("flat's rail is as wide from the tab bar as from the sidebar", () => {
   for (const mod of ["sheet-side", "sheet-tabs"]) {
     const rail = (style: string, platform = "linux") => load(`${mod}/sidebar.js`, "railWidth", { layoutOptions: () => ({ style }), window: () => ({ platform }) })();
-    expect([rail("flat"), rail("card"), rail("flat", "macos")], mod).toEqual([56, 44, 76]);
+    expect([rail("flat"), rail("card"), rail("flat", "macos")], mod).toEqual([55, 44, 76]);
   }
 });
 

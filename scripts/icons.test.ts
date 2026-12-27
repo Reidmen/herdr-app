@@ -182,7 +182,9 @@ test("every drawing the guide has is shipped path for path", () => {
     expect(paths(svg).map(line), file).toEqual(want.map((p) => line(attrs(p).d)));
     if (symbol.startsWith("m-")) continue; // An agent mark is checked for its colors above.
     for (const k of ["fill", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin"]) expect(own[k], `${file} ${k}`).toBe(attrs(paint)[k]);
-    expect(body(svg).map(attrs), file).toEqual(want.map(attrs));
+    // The guide draws its stop square at 82% of its box, by a rule of its own (artifact.html:570).
+    const scaled = symbol === "i-player-stop-filled" ? { transform: "translate(2.16 2.16) scale(.82)" } : {};
+    expect(body(svg).map(attrs), file).toEqual(want.map((p) => ({ ...attrs(p), ...scaled })));
   }
 });
 
