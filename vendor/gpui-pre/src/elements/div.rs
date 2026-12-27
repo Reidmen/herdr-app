@@ -1798,12 +1798,15 @@ pub enum HoverListenerMode {
     /// keyboard-modality filtering; all other [`StatefulInteractiveElement::on_hover`] behavior
     /// remains unchanged.
     InputModalityIndependent,
+    /// HERDR: As `InputModalityAware`, but a pointer that moves within the element while it
+    /// presses it is still over it. The default reports an exit there.
+    KeptWhilePressed,
 }
 
 impl HoverListenerMode {
     fn is_hovered(self, hitbox: &Hitbox, window: &Window) -> bool {
         match self {
-            Self::InputModalityAware => hitbox.is_hovered(window),
+            Self::InputModalityAware | Self::KeptWhilePressed => hitbox.is_hovered(window),
             Self::InputModalityIndependent => hitbox.id.is_hovered_ignoring_last_input(window),
         }
     }
@@ -3299,7 +3302,8 @@ impl Interactivity {
                     let hitbox = hitbox.clone();
                     move |_: &MouseMoveEvent, phase, window, cx| {
                         if phase == DispatchPhase::Bubble {
-                            let is_hovered = has_mouse_down.borrow().is_none()
+                            let is_hovered = (has_mouse_down.borrow().is_none()
+                                || hover_listener_mode == HoverListenerMode::KeptWhilePressed)
                                 && !cx.has_active_drag()
                                 && hover_listener_mode.is_hovered(&hitbox, window);
                             update_hover(is_hovered, window, cx);
