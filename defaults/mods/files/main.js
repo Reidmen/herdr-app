@@ -91,8 +91,7 @@ export default class Files extends View {
   init(_props, cx) {
     this.saved = new Map();
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
-    // Drawn, it reads the folder it is drawn for.
-    if (inSight("files")) this.refresh(cx);
+    this.refresh(cx);
     cx.timer.every(500, cx => this.refreshIfDue(cx));
   }
 

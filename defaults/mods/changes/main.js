@@ -146,8 +146,7 @@ export default class Changes extends View {
     this.input.on("submit", (_e, cx) => this.commit(cx));
     this.input.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
     this.input.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
-    // Drawn, it reads the folder it is drawn for.
-    if (inSight("changes")) this.refresh(cx);
+    this.refresh(cx);
     cx.timer.every(500, cx => { if (this.busySince()) cx.notify(); this.refreshIfDue(cx); });
   }
 

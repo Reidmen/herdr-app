@@ -532,23 +532,27 @@ test("closed, or behind the other panel, Changes and Files leave git alone, and 
     children: ["files", "changes"].map((mod) => ({ id: mod, type: "block", content: { mod } })) }] }] });
   const h = await panel({}, {}, true, 50, { ...drawing, layout });
   const later = async () => { await h.wait(60_000); await h.poll(); };
+  // Loaded, they look once; from then on not until somebody can see them.
+  const loaded = h.asked.length;
+  expect(loaded).toBe(1);
   await later();
-  expect(h.asked).toEqual([]);
+  await later();
+  expect(h.asked.length).toBe(loaded);
   at.hidden = false;
   h.view.render(h.cx);
   await settled();
   await h.wait(50);
-  expect([h.asked.length, h.paths()]).toEqual([1, ["a.txt"]]);
+  expect([h.asked.length, h.paths()]).toEqual([loaded + 1, ["a.txt"]]);
   at.hidden = true;
   await later();
   await later();
-  expect(h.asked.length).toBe(1);
+  expect(h.asked.length).toBe(loaded + 1);
   // An edit meanwhile is not looked at before somebody can see it, and then without waiting for its turn.
   at.hidden = false;
   h.view.render(h.cx);
   await settled();
   await h.wait(50);
-  expect(h.asked.length).toBe(2);
+  expect(h.asked.length).toBe(loaded + 2);
   // Files in its place: Changes rests.
   at.active = "files";
   h.files.render(h.cx);
