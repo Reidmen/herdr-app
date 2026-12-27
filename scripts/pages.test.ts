@@ -97,6 +97,15 @@ test.each(TABLE)("%s is drawn as the guide has it", (_name, draw, guide) => {
   expect(draw()).toEqual(guide);
 });
 
+test("picking a view with the mouse leaves the keyboard where it was", () => {
+  // Over a terminal the press went on to what lies under it, which took the keyboard.
+  for (const segment of all(seg()).filter((n) => n.tag === "button")) {
+    let stopped = 0;
+    segment.calls.find(([k]: [string]) => k === "on_mouse_down")?.[1][1]({}, { stop_propagation: () => stopped++ });
+    expect(stopped).toBe(1);
+  }
+});
+
 test("the pages and the close question open at the guide's places", () => {
   const meta = (mod: string) => JSON.parse(readFileSync(join(import.meta.dir, `../defaults/mods/${mod}/mod.json`), "utf8")).overlay;
   expect(meta("machine-add")).toEqual({ kind: "page", over: "work" });
