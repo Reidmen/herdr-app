@@ -4,8 +4,8 @@
 // what the layout's bar keeps in shared "machines.listed" (keeper.js).
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { focused, hc, machines, run, shared, theme, window, checking } from "herdr";
-import { STATES, hue } from "./reason.js";
+import { agents, focused, hc, machines, run, shared, spaces, theme, window, checking } from "herdr";
+import { STATES, hue, machineOf } from "./reason.js";
 import { circle, pill } from "./button.js";
 import { logIn } from "./login.js";
 import { tellApart } from "./machine.js";
@@ -93,7 +93,8 @@ export default class MachineNotice extends View {
 
   render() {
     const t = theme();
-    const all = notices(this.seen, shared("machines.listed") ?? [], machines(), Date.now());
+    const holds = (name) => spaces().some((s) => s.machine === name) || agents().some((a) => machineOf(a.address) === name);
+    const all = notices(this.seen, shared("machines.listed") ?? [], machines(), Date.now(), holds);
     // A notice put away returns when something else is wrong.
     for (const name of Object.keys(this.hidden)) {
       if (all.find((n) => n.name === name)?.state !== this.hidden[name]) delete this.hidden[name];

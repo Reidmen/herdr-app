@@ -1031,7 +1031,8 @@ The main ones:
   When an added machine can't be reached, `mods/machine-notice` floats a notice
   at the lower right of the default layout ("vps is offline / Since 09:12" with
   Retry, Reconnecting, or Key refused with Log in), then "vps is connected" for
-  a moment. A Retry in vain says "vps is still offline / Tried 09:14". Machines in the same trouble share one card ("3 machines are offline"), and its Retry
+  a moment. A machine of the person's herd has it when it needs a login, and else only while a
+  space or an agent of theirs is on it. A Retry in vain says "vps is still offline / Tried 09:14". Machines in the same trouble share one card ("3 machines are offline"), and its Retry
   dials them all. Until it is back New offers only a new space on this computer, Changes keeps its
   last list without Commit, a close question can end nothing there, and its agents' alerts wait
   out of sight. A layout of your own adds it as a floating block. It reads shared

@@ -73,14 +73,14 @@ const texts = (n: any): string[] => (typeof n === "string" ? [n] : n?.kids?.flat
 // The block itself, over what the layout's bar keeps in "machines.listed".
 function block() {
   const store: Record<string, any> = {}, asked: string[][] = [], ran: [string, unknown][] = [], pills: Record<string, () => void> = {};
-  const world = { slots: up as any[], answer: async () => ({ code: 0 }) as { code: number } };
+  const world = { slots: up as any[], spaces: [] as any[], agents: [] as any[], answer: async () => ({ code: 0 }) as { code: number } };
   const names = {
     View: class {}, div: () => el("div"), h_flex: () => el("h_flex"), v_flex: () => el("v_flex"), svg: (p: string) => el("svg", p),
     theme: () => ({}), checking: () => false, window: () => ({ visible: true }), machines: () => world.slots, shared: (k: string) => store[k],
     setShared: () => { throw new Error("the notice only reads"); }, run: (name: string, args: unknown) => ran.push([name, args]), hc: async (args: string[]) => { asked.push(args); return world.answer(); },
     pill: (_t: unknown, _id: string, _icon: string, label: string, press: () => void) => { pills[label] = press; return el("pill").child(label); },
     circle: (_t: unknown, id: string, _icon: string, label: string, press: () => void) => { pills[label] = press; return el("circle").id(id); }, focused: () => ({ pane: "p1" }),
-    spaces: () => [], panes: () => [], terminals: () => [],
+    spaces: () => world.spaces, agents: () => world.agents, panes: () => [], terminals: () => [],
   };
   const View = new Function(...Object.keys(names), `${["reason.js", "machine.js", "login.js", "notices.js", "main.js"].map((f) => strip(read(`machine-notice/${f}`)).replace(/^default /m, "")).join("\n")}\nreturn MachineNotice;`)(...Object.values(names));
   const view = new View();
@@ -212,4 +212,54 @@ test("Log in uses the space of the login before it: shown again while it runs, r
   logIn("laptop");
   // Not confirmed: more behind that prompt is asked about.
   expect(ran).toEqual([fresh, ["space.close", { id: "s3" }]]);
+});
+
+// A machine of the person's herd, which hc lists with the rest under its network.
+const member = (state: string) => [{ name: "den", state, since_ms: BROKE, network: "home" }];
+const told = (state: string, holds: boolean, slots: any[] = [{ name: null, layout: "ready" }]) => {
+  const seen = {};
+  N.notices(seen, member(state), slots, NOW, () => holds);
+  return N.notices(seen, member(state), slots, NOW + N.SETTLE, () => holds).map((n: any) => n.state);
+};
+
+test("a herd's machine that wants a login is told of, whether or not anything of the person's is there", () => {
+  expect([told("needs_login", false), told("needs_login", true)]).toEqual([["refused"], ["refused"]]);
+});
+
+test("a herd's machine that sleeps or is away with nothing of the person's says nothing, and one that holds something does", () => {
+  for (const state of ["asleep", "unreachable", "connecting"]) expect(told(state, false), state).toEqual([]);
+  expect(["asleep", "unreachable", "connecting"].map((state) => told(state, true))).toEqual([["offline"], ["offline"], ["reconnecting"]]);
+  // One added by hand is told of either way.
+  const seen = {};
+  N.notices(seen, machine("unreachable"), gone, NOW, () => false);
+  expect(N.notices(seen, machine("unreachable"), gone, NOW + N.SETTLE, () => false)).toHaveLength(1);
+});
+
+test("a herd's machine that was let in says so once; one that falls asleep instead just goes", () => {
+  const at = (seen: any, state: string, ms: number) => N.notices(seen, member(state), [{ name: "den", layout: state === "connected" ? "ready" : "unavailable" }], NOW + ms, () => false).map((n: any) => n.state);
+  const back = {};
+  at(back, "needs_login", 0);
+  expect([at(back, "needs_login", N.SETTLE), at(back, "connected", N.SETTLE + 1000), at(back, "connected", N.SETTLE + 1000 + N.BACK)]).toEqual([["refused"], ["connected"], []]);
+  const asleep = {};
+  at(asleep, "needs_login", 0);
+  expect([at(asleep, "needs_login", N.SETTLE), at(asleep, "asleep", N.SETTLE + 1000), at(asleep, "connected", N.SETTLE + 9000)]).toEqual([["refused"], [], []]);
+});
+
+test("a herd's machine has the drawn card, and Log in runs its own login on this computer", () => {
+  const b = block();
+  const draw = () => { b.view.render(); for (const seen of Object.values(b.view.seen) as any[]) seen.at -= N.SETTLE; return b.view.render(); };
+  b.store["machines.listed"] = member("needs_login");
+  b.world.slots = [{ name: null, layout: "ready" }];
+  expect(texts(draw())).toEqual(["Key refused", "den", "Log in"]);
+  b.pills["Log in"]();
+  expect(b.ran.at(-1)).toEqual(["space.new", { machine: "", name: "Log in to den", argv: ["hc", "machine", "login", "den"] }]);
+  // Asleep it is silent, until a space or an agent of the person's is there.
+  for (const [put, expected] of [[{}, []], [{ spaces: [{ id: "s", machine: "den", tabs: [] }] }, ["den is offline"]], [{ agents: [{ address: "den/t1" }] }, ["den is offline"]], [{ agents: [{ address: "studio/t1" }] }, []]] as [any, string[]][]) {
+    const c = block();
+    Object.assign(c.world, { slots: [{ name: null, layout: "ready" }], ...put });
+    c.store["machines.listed"] = member("asleep");
+    c.view.render();
+    for (const seen of Object.values(c.view.seen) as any[]) seen.at -= N.SETTLE;
+    expect(texts(c.view.render()).slice(0, 1), JSON.stringify(put)).toEqual(expected);
+  }
 });

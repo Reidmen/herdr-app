@@ -18,15 +18,20 @@ export function clock(ms, now) {
 }
 
 // seen: name -> { since (first seen away here), state, told }, kept between
-// looks. listed: `hc machine ls`. slots: machines(). Returns the notices.
-export function notices(seen, listed, slots, now) {
+// looks. listed: `hc machine ls`. slots: machines(). holds(name): whether the
+// person has a space or an agent there. Returns the notices.
+// A herd lists every machine of its members, and most sleep most of the time:
+// one of them is told of when it wants a login, which only the person can give,
+// or when something of the person's is out of reach with it.
+export function notices(seen, listed, slots, now, holds = () => false) {
   const links = linksOf({ machines: listed });
   const out = [];
   const names = new Set();
   for (const m of listed) {
-    if (m.temporary || m.network) continue;
-    names.add(m.name);
+    if (m.temporary) continue;
     const state = linkOf(m.name, slots, links);
+    if (m.network && state && state !== "refused" && !holds(m.name)) continue;
+    names.add(m.name);
     const before = seen[m.name];
     if (state) {
       const entry = seen[m.name] = { at: before?.state ? before.at : now, state, told: before?.told };
