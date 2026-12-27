@@ -126,6 +126,12 @@ export function menuPanel(t, id, keys, items, choose, close, { after = () => [],
       .child(menuRow(t, item, keys.on(item), press)).children(after(item))));
 }
 
-// Under the button that was pressed, by its mouse event: a menu there covers
-// neither the button nor what stands beside it.
-export const under = ({ bounds } = {}) => (bounds ? { x: bounds.x, y: bounds.y + bounds.height + 2 } : "pointer");
+// Under the button that was pressed, by its mouse event, and ending where it ends:
+// a menu there covers neither the button nor what stands beside it. past: how far
+// it goes on past the button's end. down: how far under it. start: it begins
+// where the button does.
+export const under = ({ bounds } = {}, { past = 0, down = 2, start = false } = {}) => {
+  if (!bounds) return "pointer";
+  const y = bounds.y + bounds.height + down;
+  return start ? { x: bounds.x, y } : { x: bounds.x + bounds.width + past, y, align: "right" };
+};

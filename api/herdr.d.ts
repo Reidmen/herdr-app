@@ -510,7 +510,7 @@ export interface OverlaySpec {
   height?: number;
   /** Window-relative pixels, such as a TextView selection's `position`. "corner": a window opens
    *  at the lower right, where notices do; they stay clear of it. */
-  at?: "pointer" | "corner" | { x: number; y: number };
+  at?: "pointer" | "corner" | { x: number; y: number; /** "right": x is where a popup ends, not where it starts. */ align?: "right" };
 }
 
 /** Shows a mod (or a layout) above everything. Returns its id. The mod gets `props().overlay` = that id. */

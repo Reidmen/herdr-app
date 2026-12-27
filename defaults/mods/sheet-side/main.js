@@ -11,6 +11,9 @@ import { shortcut } from "./shortcut.js";
 import { SpaceList } from "./spaces.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
 
+// More's menu goes on under New, to 7 before the sidebar's edge, as the guide has it.
+const MORE = { past: 37, down: 8 };
+
 export default class SheetSide extends View {
   init(_props, cx) {
     const options = props();
@@ -93,9 +96,9 @@ export default class SheetSide extends View {
 
   // A round button of the bar. A press on it never drags the window, and what it
   // opens lies under it.
-  round(t, id, glyph, label, action) {
+  round(t, id, glyph, label, action, place) {
     return circle(t, id, glyph, label, () => action(this.under ?? "pointer"))
-      .on_mouse_down("left", (e, cx) => { this.under = under(e); cx.stop_propagation(); });
+      .on_mouse_down("left", (e, cx) => { this.under = under(e, place); cx.stop_propagation(); });
   }
 
   // Flat's top row: a quiet Search, More and New. Search goes to an agent, a tab
@@ -111,7 +114,7 @@ export default class SheetSide extends View {
         .role("button").accessibility_label("Search").tooltip(hint ? `Search · ${hint}` : "Search")
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(() => run("mod.open", { name: "picker" }))
         .child(icon("search", 16)).child(div().min_w(0).truncate().child("Search")))
-      .child(this.round(t, "sheet-more", "ellipsis", "More", at => this.openMore(at)).relative()
+      .child(this.round(t, "sheet-more", "ellipsis", "More", at => this.openMore(at), MORE).relative()
         .when(waiting, el => el.child(div().absolute().top(5).right(5).size(5).rounded_full().bg(t.accent))))
       .child(this.round(t, "sheet-new", "plus", "New", () => run("mod.open", { name: "new-menu" })));
   }
@@ -257,7 +260,7 @@ export default class SheetSide extends View {
       .when(!narrow && this.unpaired && !shared("herd.discoveryDismissed"), el => el.child(this.herdDiscovery(t)))
       // Flat's rail has no footer: More is at its end.
       .when(narrow && isFlat, el => el.child(h_flex().h(44).flex_none().items_center().justify_center()
-        .child(this.round(t, "sheet-more", "ellipsis", "More", at => this.openMore(at)))))
+        .child(this.round(t, "sheet-more", "ellipsis", "More", at => this.openMore(at), { start: true }))))
       .when(narrow && (!isFlat || lights), el => el.child(h_flex().h(28).flex_none().items_center().justify_center()
         .child(div().id("sheet-agents-expand").text_color(t.dim).hover(s => s.text_color(t.foreground)).accessibility_label("Expand sidebar").tooltip("Expand sidebar")
           .on_click(toggleSidebar).child(icon("chevron-right", 16)))));

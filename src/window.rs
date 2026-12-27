@@ -458,6 +458,8 @@ struct Overlay {
     kind: OverlayKind,
     slot: String,
     at: Point<Pixels>,
+    /// `at` is where a popup ends, not where it starts (`at.align: "right"`).
+    ends_at: bool,
     /// As designed; drawn at the current zoom. Up to 1: a share of the window.
     size: Size<f32>,
     expires: Option<Instant>,
@@ -5096,6 +5098,7 @@ impl AppWindow {
             kind,
             slot,
             at,
+            ends_at: spec.get("at").and_then(|at| at.get("align")).and_then(Value::as_str) == Some("right"),
             size,
             toast: Toasted::Card((kind == OverlayKind::Toast && !leaves).then(|| Instant::now() + if failed { stays } else { CARD_STAYS })),
             waits: false,
@@ -6473,7 +6476,7 @@ impl AppWindow {
                                 let id = o.id.clone();
                                 move |this, _, w, cx| this.close_overlay(&id, w, cx)
                             }))
-                            .child(position_popup(at, body))
+                            .child(position_popup(at, o.ends_at && o.top.is_none(), body))
                             .map(|d| if o.dim { ui::dimmed(d, &o.id) } else { d.into_any_element() }),
                     );
                 }
@@ -6748,8 +6751,9 @@ fn nearest(cur: Bounds<Pixels>, dir: &str, candidates: impl IntoIterator<Item = 
         .map(|(_, _, _, id)| id)
 }
 
-fn position_popup(at: Point<Pixels>, body: Stateful<Div>) -> Anchored {
+fn position_popup(at: Point<Pixels>, ends: bool, body: Stateful<Div>) -> Anchored {
     anchored()
+        .anchor(if ends { gpui::Anchor::TopRight } else { gpui::Anchor::TopLeft })
         .position(point(at.x.max(px(8.0)), at.y.max(px(8.0))))
         .snap_to_window_with_margin(px(8.0))
         .child(body)
@@ -8089,6 +8093,7 @@ mod tests {
                 };
                 div().size_full().child(super::position_popup(
                     at,
+                    false,
                     div()
                         .id("popup")
                         .debug_selector(|| "popup".into())
@@ -8319,6 +8324,14 @@ mod tests {
             assert_eq!(cx.debug_bounds("overlay-menu").unwrap().size.width, px(wide + 2.0));
             view.update_in(cx, |this, window, cx| this.close_overlay("menu", window, cx));
         }
+        // An alert that asks nothing in words is its name and its state, as tall as the guide's.
+        open(cx, "alert:t9", json!({"kind":"toast", "notification":{"state":"needs", "name":"Flaky test"}}));
+        assert_eq!(cx.debug_bounds("overlay-alert:t9").unwrap().size.height, px(super::TOAST_LEAST));
+        view.update_in(cx, |this, window, cx| this.close_overlay("alert:t9", window, cx));
+        // Under a button, it ends where the button does.
+        open(cx, "menu", json!({"kind":"popup", "mod":"rows", "width":0, "at":{"x":400,"y":20,"align":"right"}, "props":{"wide":230}}));
+        assert_eq!(cx.debug_bounds("overlay-menu").unwrap().right(), px(400.0));
+        view.update_in(cx, |this, window, cx| this.close_overlay("menu", window, cx));
         view.update_in(cx, |this, window, cx| this.peek_terminal("t1", window, cx));
         view.update_in(cx, |this, window, cx| this.error_notice("Could not end zsh", "", window, cx));
         for _ in 0..3 { cx.run_until_parked(); cx.update(|window, _| window.refresh()); }
@@ -12913,11 +12926,13 @@ export default class Probe extends View { render() { return div().child("probe")
             fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
                 div().size_full().child(super::position_popup(
                     self.at,
+                    self.ends,
                     div().id("popup-body").debug_selector(|| "POPUP".into()).w(px(220.)).h(px(140.)).bg(gpui::rgb(0x00ff00)),
                 ))
             }
         }
         let window = cx.open_window(size(px(800.), px(600.)), |_, _| PopupView {
+            ends: false,
             at: point(px(770.), px(100.)),   // 220 wide: 770 + 220 = 990, well past the 800 px edge
         });
         cx.run_until_parked();
@@ -12937,5 +12952,10 @@ export default class Probe extends View { render() { return div().child("probe")
             "popup lost its left margin: left = {:?}",
             bounds.left(),
         );
+        // One that ends where it is asked to: under its button, right edges together.
+        window.update(cx, |view, _, cx| { (view.ends, view.at) = (true, point(px(711.), px(100.))); cx.notify(); }).unwrap();
+        cx.run_until_parked();
+        let bounds = gpui::VisualTestContext::from_window(window.into(), cx).debug_bounds("POPUP").unwrap();
+        assert_eq!((bounds.left(), bounds.right(), bounds.top()), (px(491.), px(711.), px(100.)));
     }
 }

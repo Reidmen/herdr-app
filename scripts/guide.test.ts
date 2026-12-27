@@ -143,9 +143,11 @@ const weightOf = (n: any) => n.calls.findLast(([k]: [string]) => /^font_(medium|
 const cx: any = { timer: { every() {}, after() {} }, focus_handle: () => ({ focus() {}, is_focused: () => false }), spawn() {}, notify() {} };
 const inkOf = (n: any) => Object.keys(t).find((k) => t[k] === last(n, "text_color"));
 
-const M3 = loadMod("defaults/mods/menu/menu-panel.js", "{ menuRow, menuPanel, menuLine, keycap }", { ...gpui, image: gpui.svg, settings: () => ({}) });
+const M3 = loadMod("defaults/mods/menu/menu-panel.js", "{ menuRow, menuPanel, menuLine, keycap, under }", { ...gpui, image: gpui.svg, settings: () => ({}) });
 const item = { label: "Rename pane", icon: "pencil", hint: "F2", action() {} };
-const list = (agent: any) => { const L = drawn("sheet-side/agents.js", "AgentList", agent); return new L(cx, false).flatList(t); };
+// An agent the person stopped: its turn is marked, so it reads Idle.
+const stopped = { terminals: () => [{ address: "t1", title: "Flaky test", state: "live", turn: 1, labels: { "herdr.stopped": "1" }, program: claude, report: { state: "idle" } }] };
+const list = (agent: any, more = {}) => { const L = drawn("sheet-side/agents.js", "AgentList", agent, more); return new L(cx, false).flatList(t); };
 const asking = { state: "blocked", kind: "permission", msg: "Edit tests/test_retry.py" };
 
 const SURFACES: [string, () => Record<string, unknown>, Record<string, unknown>][] = [
@@ -172,6 +174,15 @@ const SURFACES: [string, () => Record<string, unknown>, Record<string, unknown>]
   ["another tab", () => { const T = drawn("sheet-tabs/main.js", "Tabs", asking); const v = new T(); v.init({}, cx); return look(t, byId(v.render(cx), "tab-c2")); }, { ink: "dim", weight: "regular" }],
   ["pane name", () => { const P = drawn("sheet-pane/main.js", "Pane", asking); const n = saying(new P().render(), "Flaky test"); return { text: last(n, "text_size"), weight: weightOf(n), ink: inkOf(n) }; }, { text: 13, weight: "medium", ink: "foreground" }],
   ["More in a pane header", () => { const P = drawn("sheet-pane/main.js", "Pane", asking); return look(t, byId(new P().render(), "ph-more-p1")); }, { height: 28, corner: 14, icon: 20, ink: "muted", ground: "none" }],
+  ["pane state, after Send Esc", () => {
+    const at = NOW - 1000, P = drawn("sheet-pane/main.js", "Pane", { state: "idle" }, { ...stopped, shared: (k: string) => (k === "esc.sent" ? { t1: { at, turn: 0 } } : null) });
+    const n = nodes(new P().render()), word = n.find((k) => kids(k).includes("Stopped"));
+    return { word: Boolean(word), icon: n.some((k) => k.tag === "svg" && String(k.args[0]).endsWith("/circle.svg")), ink: inkOf(word), weight: weightOf(word) };
+  }, { word: true, icon: true, ink: "idle", weight: "regular" }],
+  ["pane state, idle", () => { const P = drawn("sheet-pane/main.js", "Pane", { state: "idle" }, stopped); const n = saying(new P().render(), "Idle"); return { text: last(n, "text_size"), ink: inkOf(n) }; }, { text: 13, ink: "idle" }],
+  ["row, idle", () => { const r = list({ state: "idle" }, { ...stopped, localStorage: { getItem: () => "true", setItem() {} } }), n = saying(r, "Flaky test"); return { ink: inkOf(n), weight: weightOf(n), age: Boolean(saying(r, "now")) }; }, { ink: "dim", weight: "regular", age: true }],
+  ["the place of a menu under its button", () => { const e = { bounds: { x: 1106, y: 86, width: 28, height: 28 } }; return { pane: M3.under(e), top: M3.under({ bounds: { x: 213, y: 6, width: 32, height: 32 } }, { past: 37, down: 8 }) }; },
+    { pane: { x: 1134, y: 116, align: "right" }, top: { x: 282, y: 46, align: "right" } }],
   ["peek", () => { const P = drawn("peek/main.js", "Peek", { state: "working" }); const p = new P().render(); return { ...look(t, p), words: nodes(p).flatMap(kids).filter((k) => typeof k === "string") }; },
     { left: 16, gap: 8, ground: "popover", words: ["Flaky test", "Working", "Show"] }],
 ];
@@ -197,4 +208,7 @@ test("flat's frame is the guide's: the bars 46, a pane header 40 with its line, 
   expect([set["sidebar-top"].size.px, set.tabs.size.px]).toEqual([46, 46]);
   // The pane's own line of 1 lies over its header.
   expect(set.main.content.pane.header.height + 1).toBe(40);
+  // No pane is dimmed: one that isn't in use has a greyer name. Card fades it as before.
+  expect(set.main.content.pane.veil).toBe(null);
+  expect(JSON.stringify(JSON.parse(read("defaults/layouts/main.json")))).toContain('"veil":0.15');
 });
