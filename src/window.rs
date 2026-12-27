@@ -6132,7 +6132,7 @@ impl AppWindow {
                         let surface = c("surface");
                         let opacity = settings::get().terminal_opacity;
                         let radius = settings::z(pane.as_ref().and_then(|frame| frame.radius).unwrap_or_default());
-                        div().size_full().flex().items_center().justify_center().bg(surface.opacity(opacity)).rounded(radius)
+                        div().size_full().flex().items_center().justify_center().pb(self.bar_over_work()).bg(surface.opacity(opacity)).rounded(radius)
                             .child(self.nothing_running(cx).when(opacity < 1.0, |d| d.bg(surface).rounded(radius)))
                             .into_any_element()
                     }
@@ -8652,6 +8652,25 @@ export default class Card extends View {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("empty-new-terminal").is_some(), "New terminal");
+        // In Flat it is in the window's middle, as the guide has it, though a bar is over it.
+        view.update_in(cx, |this, _, cx| {
+            this.chrome = serde_json::from_value(json!({ "id": "root", "type": "column", "children": [
+                { "id": "tabs", "type": "block", "size": { "px": 46 }, "content": { "mod": "machine-add" } },
+                { "id": "main", "type": "block", "content": { "tab": "active" } }
+            ] })).unwrap();
+            this.option_projection = None;
+            cx.notify();
+        });
+        let before = crate::settings::get();
+        for (line, down) in [(crate::layout::PaneLine::Flat, 0.0), (crate::layout::PaneLine::default(), 23.0)] {
+            crate::settings::set(crate::settings::Settings { pane_line: line, ..(*before).clone() });
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            let words = cx.debug_bounds("nothing-running").unwrap();
+            let middle = cx.update(|window, _| window.viewport_size().height / 2.0);
+            assert!((words.center().y - middle - gpui::px(down)).abs() <= gpui::px(1.0), "{line:?}: {words:?} in {middle:?}");
+        }
+        crate::settings::set((*before).clone());
         let connect = cx.debug_bounds("empty-connect").expect("Connect a machine");
         cx.simulate_click(connect.center(), gpui::Modifiers::default());
         cx.run_until_parked();

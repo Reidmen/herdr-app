@@ -278,7 +278,7 @@ impl Element for Fitting {
             let takes = row.layout_as_root(size(AvailableSpace::MaxContent, AvailableSpace::MaxContent), window, cx);
             if takes.width <= bounds.size.width || i == last {
                 self.shown = i;
-                row.prepaint_at(bounds.origin + point(px(0.0), (bounds.size.height - takes.height) / 2.0), window, cx);
+                row.prepaint_at(bounds.origin + point(px(0.0), ((bounds.size.height - takes.height) / 2.0).max(px(0.0))), window, cx);
                 return;
             }
         }
@@ -398,6 +398,27 @@ mod tests {
             }
         }
         settings::set((*before).clone());
+    }
+
+    /// The guide's key cap starts 7 to 8 under the line's top, and ends in it (`.fx2-type kbd`).
+    #[gpui::test]
+    fn a_key_cap_stands_where_the_guide_has_it(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, Render};
+        struct Pane;
+        impl Render for Pane {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(422.0)).child(render(&Line::Asking(Kind::Permission), false))
+            }
+        }
+        cx.update(gpui_base::init);
+        let before = settings::get();
+        settings::set(settings::Settings { pane_line: crate::layout::PaneLine::Flat, ..(*before).clone() });
+        let (_, cx) = cx.add_window_view(|_, _| Pane);
+        let (line, row) = (cx.debug_bounds("pane-line").unwrap(), cx.debug_bounds("pane-line-0").unwrap());
+        settings::set((*before).clone());
+        assert_eq!((line.size.height, row.size.height), (px(39.0), px(21.0)));
+        let top = row.origin.y - line.origin.y;
+        assert!((px(7.0)..=px(8.0)).contains(&top), "{top:?}");
     }
 
     #[gpui::test]

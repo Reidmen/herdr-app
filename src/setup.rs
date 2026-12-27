@@ -257,6 +257,13 @@ fn button(id: &'static str, icon: &'static str, label: &'static str, primary: bo
     if primary { pill.main() } else { pill }
 }
 
+/// The first run as the guide draws it, in px: the corner of a step's tile, the
+/// glyph alone in one, between the parts, and between two buttons.
+const TILE_CORNER: f32 = 18.0;
+const TILE_GLYPH: f32 = 30.0;
+const PART_GAP: f32 = 20.0;
+const BUTTON_GAP: f32 = 8.0;
+
 /// A picture of one step and its two words.
 fn step(id: &'static str, picture: Div, first: &'static str, then: &'static str) -> Div {
     div()
@@ -265,19 +272,18 @@ fn step(id: &'static str, picture: Div, first: &'static str, then: &'static str)
         .min_w_0()
         .flex()
         .flex_col()
-        .child(picture.h(px(84.0)).flex().items_center().justify_center().rounded(px(16.0)).bg(c("raised")))
-        .child(div().pt(px(12.0)).text_size(px(16.0)).font_weight(FontWeight::SEMIBOLD).child(first))
-        .child(div().text_size(px(14.0)).text_color(c("muted")).child(then))
+        .child(picture.h(px(84.0)).flex().items_center().justify_center().rounded(px(TILE_CORNER)).bg(c("raised")))
+        .child(div().mt(px(12.0)).text_size(px(16.0)).line_height(px(21.6)).font_weight(FontWeight::SEMIBOLD).child(first))
+        .child(div().mt(px(1.0)).text_size(px(14.0)).line_height(px(16.0)).text_color(c("muted")).child(then))
 }
 
 /// The three steps of a first run: install the core, open a terminal, watch agents.
 fn first_run_steps() -> Div {
     let glyph = |path: &'static str, size: f32, color: &'static str| svg().path(path).flex_none().size(px(size)).text_color(c(color));
-    // A mark with a small picture at its lower right corner.
-    let badged = |mark: AnyElement, badge: Svg| {
-        div().relative().size(px(28.0)).flex().items_center().justify_center()
-            .child(mark)
-            .child(badge.absolute().right(px(-4.0)).bottom(px(-4.0)))
+    // A mark with a small picture on a disc of the tile's ground, over its lower right corner.
+    let badged = |mark: AnyElement, size: f32, out: f32, badge: Svg| {
+        div().relative().size(px(size)).flex_none().child(mark)
+            .child(div().absolute().right(px(-out)).bottom(px(-out)).size(px(18.0)).rounded_full().bg(c("raised")).flex().items_center().justify_center().child(badge))
     };
     let agent = |path: &'static str| img(path).size(px(24.0)).flex_none().into_any_element();
     div()
@@ -286,19 +292,21 @@ fn first_run_steps() -> Div {
         .child(step(
             "step-install",
             div().child(badged(
-                glyph("mods/workspace-chrome/monitor.svg", 24.0, "foreground").into_any_element(),
+                glyph("mods/workspace-chrome/monitor.svg", TILE_GLYPH, "foreground").into_any_element(),
+                TILE_GLYPH,
+                3.0,
                 glyph("mods/workspace-chrome/download.svg", 16.0, "accent"),
             )),
             "Install",
             "herdr-core",
         ))
-        .child(step("step-open", div().child(glyph("icons/shell.svg", 24.0, "foreground")), "Open", "a terminal"))
+        .child(step("step-open", div().child(glyph("icons/shell.svg", TILE_GLYPH, "foreground")), "Open", "a terminal"))
         .child(step(
             "step-watch",
             div()
-                .gap(px(16.0))
-                .child(badged(agent("icons/claude.svg"), glyph("mods/workspace-chrome/shield-filled.svg", 16.0, "blocked")))
-                .child(badged(glyph("icons/codex.svg", 24.0, "foreground").into_any_element(), glyph("mods/workspace-chrome/circle-check-filled.svg", 16.0, "done"))),
+                .gap(px(19.0))
+                .child(badged(agent("icons/claude.svg"), 24.0, 7.0, glyph("mods/workspace-chrome/shield-filled.svg", 16.0, "blocked")))
+                .child(badged(glyph("icons/codex.svg", 24.0, "foreground").into_any_element(), 24.0, 7.0, glyph("mods/workspace-chrome/circle-check-filled.svg", 16.0, "done"))),
             "Watch",
             "your agents",
         ))
@@ -356,7 +364,7 @@ impl Render for Setup {
         let actions = match &self.need {
             Need::Install => div()
                 .flex()
-                .gap(px(10.0))
+                .gap(px(BUTTON_GAP))
                 .child(div().id("install-about").tooltip({
                     let about = SharedString::from(foot.clone());
                     move |_, cx| cx.new(|_| About(about.clone())).into()
@@ -365,23 +373,23 @@ impl Render for Setup {
                 .when(wsl, |d| d.child(button("use-windows", "arrow-right", "Continue without WSL", false).off(busy).on_click(cx.listener(|this, _, _, cx| this.use_windows(cx))))),
             Need::Connect(_) => div()
                 .flex()
-                .gap(px(10.0))
+                .gap(px(BUTTON_GAP))
                 .child(button("retry", "refresh-cw", "Retry", true).off(busy).on_click(cx.listener(|this, _, w, cx| this.start(w, cx))))
                 .when(wsl, |d| d.child(button("use-windows", "arrow-right", "Continue without WSL", false).off(busy).on_click(cx.listener(|this, _, _, cx| this.use_windows(cx))))),
             Need::Fix(Mismatch::Newer { .. }) => div()
                 .flex()
-                .gap(px(10.0))
+                .gap(px(BUTTON_GAP))
                 .child(button("quit", "x", "Quit", false).on_click(cx.listener(|_, _, _, cx| cx.quit())))
                 .when(wsl, |d| d.child(button("use-windows", "arrow-right", "Continue without WSL", false).on_click(cx.listener(|this, _, _, cx| this.use_windows(cx))))),
             Need::Fix(_) => div()
                 .flex()
-                .gap(px(10.0))
+                .gap(px(BUTTON_GAP))
                 .child(button("update", "download", "Update herdr-core", true).off(busy).on_click(cx.listener(|this, _, w, cx| this.update(w, cx))))
                 .when(wsl, |d| d.child(button("use-windows", "arrow-right", "Continue without WSL", false).off(busy).on_click(cx.listener(|this, _, _, cx| this.use_windows(cx))))),
         };
         let first_run = matches!(self.need, Need::Install);
         let header = if first_run {
-            div().text_size(px(26.0)).font_weight(FontWeight::BOLD).child(title)
+            div().debug_selector(|| "first-title".to_owned()).text_size(px(26.0)).line_height(px(31.2)).font_weight(FontWeight::BOLD).child(title)
         } else {
             div()
                 .flex()
@@ -405,20 +413,21 @@ impl Render for Setup {
                     .max_w_full()
                     .flex()
                     .flex_col()
-                    .gap(px(18.0))
+                    .gap(px(if first_run { PART_GAP } else { 18.0 }))
                     .child(header)
                     // The first run shows its steps; a problem says what it is.
                     .child(if first_run { first_run_steps() } else {
                         div().text_size(px(14.0)).line_height(px(21.0)).text_color(c("muted")).child(body)
                     })
-                    .child(actions.flex_wrap().pt(px(8.0)))
+                    .child(actions.flex_wrap().pt(px(if first_run { 9.8 } else { 8.0 })))
                     .when(!first_run, |d| d.child(div().text_size(px(12.0)).line_height(px(18.0)).text_color(c("dim")).child(foot)))
-                    .child(match &self.state {
-                        State::Ready => div(),
-                        State::Busy(what) => div().text_size(px(13.0)).text_color(c("accent")).child(*what),
+                    // Nothing to tell takes no room.
+                    .children(match &self.state {
+                        State::Ready => None,
+                        State::Busy(what) => Some(div().text_size(px(13.0)).text_color(c("accent")).child(*what)),
                         State::Failed(e) => {
                             let red = if settings::theme().contains_key("error") { "error" } else { "blocked" };
-                            div().text_size(px(13.0)).text_color(c(red)).child(e.clone())
+                            Some(div().text_size(px(13.0)).text_color(c(red)).child(e.clone()))
                         }
                     }),
             ))
@@ -451,6 +460,18 @@ mod view_tests {
         for part in ["first-sidebar", "step-install", "step-open", "step-watch", "install", "choose"] {
             assert!(cx.debug_bounds(part).is_some(), "{part}");
         }
+        // Where the guide has them in its window of 1098 x 627 (target-geometry.txt, F01 Install).
+        cx.simulate_resize(gpui::size(gpui::px(1098.0), gpui::px(627.0)));
+        cx.run_until_parked();
+        let at = |cx: &mut gpui::VisualTestContext, part: &'static str| { let b = cx.debug_bounds(part).unwrap(); [b.origin.x, b.origin.y, b.size.width, b.size.height].map(f32::from) };
+        for (part, guide) in [("first-title", [504.0, 189.2, 380.0, 31.2]), ("step-install", [504.0, 240.4, 117.3, 134.6]), ("step-open", [635.3, 240.4, 117.3, 134.6]), ("step-watch", [766.7, 240.4, 117.3, 134.6]), ("install", [504.0, 404.8, 0.0, 32.0])] {
+            let drawn = at(cx, part);
+            for (i, (drawn, guide)) in drawn.into_iter().zip(guide).enumerate() {
+                assert!(guide == 0.0 || (drawn - guide).abs() <= 1.0, "{part} {i}: {drawn}, the guide has {guide}");
+            }
+        }
+        assert_eq!(at(cx, "choose")[0] - at(cx, "install")[0] - at(cx, "install")[2], 8.0);
+        assert_eq!((super::TILE_CORNER, super::TILE_GLYPH), (18.0, 30.0));
         // A window too narrow for both keeps the steps.
         cx.simulate_resize(gpui::size(gpui::px(500.0), gpui::px(500.0)));
         cx.run_until_parked();
