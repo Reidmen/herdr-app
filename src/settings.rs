@@ -1119,10 +1119,8 @@ pub const BUNDLED_FONTS: &[&[u8]] = &[
     include_bytes!("../assets/fonts/Geist-Bold.ttf"),
     include_bytes!("../assets/fonts/JetBrainsMono-Variable.ttf"),
     include_bytes!("../assets/fonts/JetBrainsMono-Italic-Variable.ttf"),
-    // The weight of a key's cap and what a program prints bold, for the same reason as Geist's.
+    // The weight of a key's cap, for the same reason as Geist's.
     include_bytes!("../assets/fonts/JetBrainsMono-SemiBold.ttf"),
-    include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf"),
-    include_bytes!("../assets/fonts/JetBrainsMono-BoldItalic.ttf"),
     SYMBOLS_FONT_FILE,
 ];
 
@@ -1290,24 +1288,18 @@ mod tests {
         let family = Settings::default().ui_font_family;
         let system = gpui_wgpu::CosmicTextSystem::new_without_system_fonts(&family);
         system.add_fonts(BUNDLED_FONTS.iter().map(|f| std::borrow::Cow::Borrowed(*f)).collect()).unwrap();
-        let styled = |family: &str, weight: f32, style: gpui::FontStyle| {
-            let id = system.font_id(&gpui::Font { weight: gpui::FontWeight(weight), style, ..gpui::font(family.to_owned()) }).unwrap();
-            let (gpui::FontWeight(drawn), drawn_style) = system.font_weight_and_style(id).unwrap();
-            assert_eq!(drawn_style, style, "{family} {weight}");
+        let face = |family: &str, weight: f32| {
+            let id = system.font_id(&gpui::Font { weight: gpui::FontWeight(weight), ..gpui::font(family.to_owned()) }).unwrap();
+            let (gpui::FontWeight(drawn), style) = system.font_weight_and_style(id).unwrap();
+            assert_eq!(style, gpui::FontStyle::Normal, "{family} {weight}");
             drawn
         };
-        let face = |family: &str, weight: f32| styled(family, weight, gpui::FontStyle::Normal);
         // Names, states and pills in the UI font; a key's cap in the terminals'.
         for (family, weight) in [(family.as_str(), 400.0), (&family, 500.0), (&family, 600.0), (&family, 700.0), (DEFAULT_FONT, 400.0), (DEFAULT_FONT, 600.0)] {
             assert_eq!(face(family, weight), weight, "{family}");
         }
         // Terminal text (font_weight 500 unless the person says otherwise) keeps its face.
-        let person = Settings::default();
-        assert_eq!(face(DEFAULT_FONT, person.font_weight.into()), 400.0);
-        assert_eq!(styled(DEFAULT_FONT, person.font_weight.into(), gpui::FontStyle::Italic), 400.0);
-        // What a program prints bold is bold, slanted or not.
-        assert_eq!(face(DEFAULT_FONT, person.font_weight_bold.into()), 700.0);
-        assert_eq!(styled(DEFAULT_FONT, person.font_weight_bold.into(), gpui::FontStyle::Italic), 700.0);
+        assert_eq!(face(DEFAULT_FONT, Settings::default().font_weight.into()), 400.0);
     }
 
     #[test]
