@@ -623,7 +623,7 @@ test("Changes draws the diff in its title, a file and a chevron on every file, t
   }, "Changes");
   const panel = Object.assign(new Changes(), {
     context: { key: JSON.stringify({ on: null }), pollAt: Infinity }, files: ["a.py", "b.py"].map((path) => ({ path, status: "M", add: 1, del: 1 })),
-    diffs: new Map(), folds: new Map([["b.py", false]]), shift: 0, message: "", handle: {}, refreshIfDue() {}, commits: new Map(),
+    diffs: new Map(), folds: new Map([["b.py", false]]), shift: 0, message: "", handle: {}, refreshIfDue() {}, commits: new Map(), failed: new Map(),
   });
   panel.lay();
   const drawn = (n: any) => all(n).filter((e) => e.tag === "svg").map((e) => e.args[0]);

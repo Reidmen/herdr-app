@@ -7,7 +7,7 @@ import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, setting
 import { alpha, pill } from "./button.js";
 import { field, nothing } from "./controls.js";
 import { inBar, panelHead, tellWidth } from "./panel-head.js";
-import { STATES, elapsed, linkOf, stateMark } from "./reason.js";
+import { LOST, STATES, elapsed, linkOf, stateMark } from "./reason.js";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
@@ -108,6 +108,23 @@ function diffRows(lines) {
   });
 }
 
+// What was typed and not committed yet, by repository: it waits there while the
+// person looks at another folder, closes the panel or restarts Herdr.
+const DRAFTS = "drafts";
+function drafts() {
+  try {
+    const kept = JSON.parse(localStorage.getItem(DRAFTS) ?? "{}");
+    if (kept && typeof kept === "object" && !Array.isArray(kept)) return kept;
+  } catch {}
+  return {};
+}
+function keepDraft(repo, text) {
+  const { [repo]: before, ...others } = drafts();
+  if ((before ?? "") !== text) localStorage.setItem(DRAFTS, JSON.stringify(text ? { ...others, [repo]: text } : others));
+}
+// How long the panel says that a commit is made.
+const COMMITTED = 4000;
+
 const said = (error) => String(error?.message ?? error).trim();
 
 // How much of this panel's foot (the Commit button) notices leave in sight.
@@ -120,9 +137,12 @@ export default class Changes extends View {
   init(_props, cx) {
     this.files = []; this.diffs = new Map(); this.folds = new Map(); this.rows = []; this.longest = 0; this.shift = 0; this.gutterChars = 2;
     this.commits = new Map(); // folder -> when its commit began
+    this.failed = new Map(); // repository -> why its last commit failed
+    this.committed = null; // { repo, subject }, for a moment
+    this.repo = null; // the repository on screen, with its machine
     this.message = ""; this.handle = cx.focus_handle(); this.list = VirtualListScrollHandle?.new?.();
     this.input = InputState.new({ placeholder: "Message" });
-    this.input.on("change", (_e, cx) => { this.message = this.input.value(); cx.notify(); });
+    this.input.on("change", (_e, cx) => { this.message = this.input.value(); if (this.repo) keepDraft(this.repo, this.message); cx.notify(); });
     this.input.on("submit", (_e, cx) => this.commit(cx));
     this.input.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
     this.input.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
@@ -185,7 +205,7 @@ export default class Changes extends View {
       this.context?.watch?.pending?.cancel();
       this.context = { key: next, on, dirtyAt: 0 }; this.root = null; this.files = [];
       this.diffs = new Map(); this.folds = new Map(); this.at = null; this.shift = 0; this.lay();
-      this.message = ""; this.input.set_value(""); this.error = null; this.note = null; this.limited = false;
+      this.repo = null; this.show(""); this.error = null; this.limited = false;
       this.loading = false;
     }
     // A load left behind in another folder (a slow git, a read that never ends) must not hold this one.
@@ -249,6 +269,8 @@ export default class Changes extends View {
           files.push({ path, status: s, fresh, ...stat });
         }
         if (!this.current(context)) return;
+        const repo = JSON.stringify([on ?? null, root]);
+        if (repo !== this.repo) { this.repo = repo; this.show(drafts()[repo] ?? ""); }
         this.root = root; this.on = on; this.hasHead = hasHead; this.files = files; this.limited = entries.length > 1000; this.error = null;
         for (const path of this.diffs.keys()) if (!files.some((f) => f.path === path)) this.diffs.delete(path);
         this.lay();
@@ -262,6 +284,13 @@ export default class Changes extends View {
         cx.notify();
       }
     });
+  }
+
+  // The message box's text, as this folder has it.
+  show(text) {
+    if (text === this.message) return;
+    this.message = text;
+    this.input.set_value(text);
   }
 
   // Whether a file's lines show: what the person said, else the first ones do.
@@ -335,10 +364,11 @@ export default class Changes extends View {
     if (!this.root || this.loading || this.context?.key !== key() || this.busySince() || awayOf(this.on)) return;
     // A commit is named first.
     if (!this.message.trim()) { this.input.focus(); return; }
-    const root = this.root, on = this.on, context = this.context, message = this.message.trim();
+    const root = this.root, on = this.on, repo = this.repo, context = this.context, message = this.message.trim();
+    const subject = message.split("\n", 1)[0], folder = root.split("/").pop();
     // The person may have left and come back.
     const here = () => this.context?.key === context.key && key() === context.key;
-    this.commits.set(context.key, Date.now()); this.note = null;
+    this.commits.set(context.key, Date.now()); this.failed.delete(repo); this.committed = null;
     cx.spawn(async (cx) => {
       try {
         for (const args of [["add", "-A"], ["commit", "-m", message]]) {
@@ -346,11 +376,16 @@ export default class Changes extends View {
           if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
         }
         // What was written meanwhile is the next commit's.
-        if (here() && this.message.trim() === message) { this.message = ""; this.input.set_value(""); }
+        if ((drafts()[repo] ?? "").trim() === message) keepDraft(repo, "");
+        if (this.repo === repo && this.message.trim() === message) this.show("");
+        if (here()) {
+          const done = this.committed = { repo, subject };
+          cx.timer.after(COMMITTED, (cx) => { if (this.committed === done) { this.committed = null; cx.notify(); } });
+        } else notify({ title: `Committed in ${folder}`, body: subject, level: "success" });
       } catch (e) {
-        if (here()) this.note = `Commit failed: ${said(e)}`;
+        this.failed.set(repo, `Commit failed: ${said(e)}`);
         // Another folder is on screen by now: said where it is seen, with its folder.
-        else notify({ title: `Commit failed in ${root.split("/").pop()}`, body: said(e).split("\n", 1)[0], level: "error" });
+        if (!here()) notify({ title: `Commit failed in ${folder}`, body: said(e).split("\n", 1)[0], level: "error" });
       } finally {
         this.commits.delete(context.key);
         if (here()) this.refresh(cx, true);
@@ -392,7 +427,9 @@ export default class Changes extends View {
     const bare = props()?.bare === true;
     const why = this.error || (this.loading ? null : this.root ? "" : "No folder");
     const away = awayOf(location().on), busy = this.busySince(), ran = busy ? Date.now() - busy : 0;
-    const none = away ? { icon: STATES[away].icon, title: `${location().on} ${away === "refused" ? "needs a login" : "is offline"}`, text: "Changes show once it is back." }
+    const done = this.committed?.repo === this.repo ? this.committed : null, note = this.failed.get(this.repo);
+    const none = away ? { icon: STATES[away].icon, title: `${location().on} ${LOST[away]}`, text: "Changes show once it is back." }
+      : done ? { icon: STATES.done.icon, tint: t.done, title: "Committed", text: done.subject }
       : why && !["Not a git repository", "No folder"].includes(why) ? { icon: "folder", title: "Not read", text: why }
         : why ? { icon: "folder", title: why, text: "Changes show for a folder that git keeps." }
           : { icon: "mods/changes/changes.svg", title: "No changes", text: "Files edited since the last commit show here." };
@@ -420,13 +457,16 @@ export default class Changes extends View {
         .when(!this.files.length, el => el.child(why === null && !away ? div().p(24).text_center().text_size(14).text_color(t.muted).child("Loading changes…")
           : nothing(t, "changes-none", none))))
       .when(this.limited, el => el.child(div().flex_none().px(14).py(4).text_size(12.5).text_color(t.dim).child("Showing the first 1,000 changed files")))
-      .when(Boolean(this.note), (e) => e.child(div().flex_none().px(14).pb(8).text_size(12.5).text_color(t.error ?? t.blocked)
-        // A hook can say a lot: the files keep their room.
-        .id("changes-note").max_h(120).overflow_y_scroll().child(this.note)))
       // Always there, so its height is told when it empties too: Herdr's notices keep off it.
-      .child(v_flex().id("changes-foot").flex_none().on_size_change(tellFoot).when(this.files.length > 0, el => el.pt(10).px(14).pb(14).gap(12)
+      .child(v_flex().id("changes-foot").flex_none().on_size_change(tellFoot)
+        .when(Boolean(note), (e) => e.child(div().flex_none().px(14).pb(this.files.length ? 0 : 14).pt(8).text_size(12.5).text_color(t.error ?? t.blocked)
+          // A hook can say a lot: the files keep their room.
+          .id("changes-note").max_h(120).overflow_y_scroll().child(note)))
+        .when(this.files.length > 0, el => el.pt(10).px(14).pb(14).gap(12)
         .when(Boolean(away || this.error), (e) => e.child(h_flex().id("changes-kept").flex_none().gap(8).items_center().text_size(12.5).text_color(t.muted)
           .when(Boolean(away), (line) => line.child(stateMark(t, away))).child(div().min_w(0).truncate().child("last list kept"))))
+        // What is left was edited meanwhile: that the commit is made is said beside it.
+        .when(Boolean(done), (e) => e.child(h_flex().id("changes-committed").flex_none().child(stateMark(t, "done", { word: "Committed" }))))
         .child(div().id("commit-message").on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(field(t, this.input)))
         .child(pill(t, "commit", "git-branch", busy ? `Committing${ran > QUICK ? ` ${elapsed(ran)}` : ""}` : "Commit", (_e, cx) => this.commit(cx), { off: Boolean(busy || away) }).w_full())));
   }

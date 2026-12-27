@@ -63,7 +63,7 @@ async function panel(statuses: Record<string, Answer<{ files: string[] }>[]> = {
     },
     window: () => ({ active: at.active }),
     globalThis: vm,
-    Date: { now: () => now },
+    Date: { now: () => now }, localStorage: { getItem: () => null, setItem() {} },
     VirtualListScrollHandle: { new: () => ({ scroll_to_item() {} }) }, EditorState: {}, ...given,
   };
   wrap(git);
@@ -72,7 +72,7 @@ async function panel(statuses: Record<string, Answer<{ files: string[] }>[]> = {
   const ticks: ((cx: unknown) => void)[] = [];
   const cx = {
     focus_handle: () => ({ focus() {}, is_focused: () => true }),
-    timer: { every(_interval: number, tick: (cx: unknown) => void) { ticks.push(tick); } },
+    timer: { every(_interval: number, tick: (cx: unknown) => void) { ticks.push(tick); }, after(_ms: number, _then: unknown) {} } as any,
     sleep(ms: number) { return new Promise<void>(wake => sleepers.push({ at: now + ms, wake })); },
     notify() {},
     spawn(task: (cx: unknown) => Promise<unknown>) {
@@ -412,7 +412,10 @@ test("a commit says how long it takes, holds up no other folder, keeps what was 
   answers[1]({ code: 1, stdout: "", stderr: "lint failed\n3 problems" });
   await settled();
   expect(notices).toEqual([{ title: "Commit failed in repo-a", body: "lint failed", level: "error" }]);
-  expect(h.view.note).toBeNull();
+  expect(node(h, "changes-note")).toBeUndefined();
+  // Back there: what was written, and why it did not go through.
+  await h.show("/repo-a");
+  expect(words(node(h, "changes-note"))).toBe("Commit failed: lint failed\n3 problems");
 });
 
 test("only the first files open by themselves, the rest when asked", async () => {
@@ -429,4 +432,77 @@ test("a theme without the diff's grounds shows what came in green and what went 
   const h = await panel({}, { "/repo-a/a.txt": [{ text: "one\n" }] }, false, 50, { ...drawing, theme: () => ({ done: "#0000ff", ansi2: "#00aa00", ansi1: "#aa0000" }) });
   const added = all(h.view.render(h.cx)).find((n) => n.tag === "list").kids[2];
   expect([said(added, "bg"), said(added.kids[0], "bg")]).toEqual([["#00aa0029"], ["#00aa00"]]);
+});
+
+// The message box of a panel whose typing is told, as the app's is, and what the mod keeps.
+function writing(kept: Record<string, string> = {}) {
+  const box = { text: "", change: (_e: unknown, _cx: unknown) => {} };
+  return { box, given: { ...drawing, notify() {},
+    localStorage: { getItem: (k: string) => kept[k] ?? null, setItem: (k: string, v: string) => { kept[k] = v; } },
+    InputState: { new: () => ({ on(name: string, then: any) { if (name === "change") box.change = then; }, value: () => box.text, set_value(v: string) { box.text = v; } }) } },
+    type(h: any, text: string) { box.text = text; box.change(null, h.cx); } };
+}
+
+test("a message that is not committed waits in its repository: past another folder, a closed panel and a commit that failed", async () => {
+  const kept = {}, w = writing(kept);
+  let code = 1, plain: any;
+  const exec = (command: string, args: string[], options: any) => (["add", "commit"].includes(args[0]) ? Promise.resolve({ code: args[0] === "add" ? 0 : code, stdout: "", stderr: "lint failed" }) : plain(command, args, options));
+  const h = await panel({}, {}, false, 50, { ...w.given, exec }, (e: unknown) => { plain = e; });
+  w.type(h, "fix the retry");
+  await h.show("/repo-b");
+  expect([w.box.text, h.view.message]).toEqual(["", ""]);
+  w.type(h, "other work");
+  await h.show("/plain");
+  await h.show("/repo-a/src");
+  expect([w.box.text, h.view.message]).toEqual(["fix the retry", "fix the retry"]);
+  h.view.commit(h.cx);
+  await settled();
+  await h.show("/repo-b");
+  expect(w.box.text).toBe("other work");
+  // The panel closed and opened again, or Herdr itself.
+  const later = writing(kept);
+  const again = await panel({}, {}, false, 50, { ...later.given, exec }, (e: unknown) => { plain = e; });
+  expect(later.box.text).toBe("fix the retry");
+  code = 0;
+  again.view.commit(again.cx);
+  await settled();
+  expect([later.box.text, JSON.parse((kept as any).drafts)]).toEqual(["", { '[null,"/repo-b"]': "other work" }]);
+});
+
+test("a commit says that it is made for a moment, and where the person went meanwhile", async () => {
+  const w = writing(), notices: unknown[] = [], after: [number, (cx: unknown) => void][] = [], answers: ((r: unknown) => void)[] = [];
+  let plain: any;
+  const h = await panel({ "/repo-a": [{ files: ["a.txt"] }, { files: [] }, { files: ["a.txt"] }] }, {}, false, 50, { ...w.given, notify: (n: unknown) => notices.push(n),
+    exec: (command: string, args: string[], options: any) => (args[0] === "add" ? Promise.resolve({ code: 0, stdout: "", stderr: "" }) : args[0] === "commit" ? new Promise((done) => answers.push(done)) : plain(command, args, options)) }, (e: unknown) => { plain = e; });
+  h.cx.timer.after = (ms: number, then: any) => { after.push([ms, then]); };
+  const commit = async (text: string) => { w.type(h, text); h.view.commit(h.cx); await settled(); };
+  await commit("Fix the retry\n\nIt slept.");
+  answers[0]({ code: 0, stdout: "", stderr: "" });
+  await settled();
+  await h.wait(50);
+  expect(words(node(h, "changes-none"))).toBe("CommittedFix the retry");
+  expect(all(node(h, "changes-none")).find((n) => n.tag === "svg").args[0]).toBe("mods/workspace-chrome/circle-check-filled.svg");
+  expect(after[0][0]).toBe(4000);
+  after[0][1](h.cx);
+  expect(words(node(h, "changes-none"))).toStartWith("No changes");
+  // Something is left to commit: said over the message box.
+  await h.wait(60_000);
+  await h.poll();
+  expect(h.paths()).toEqual(["a.txt"]);
+  await commit("two");
+  answers[1]({ code: 0, stdout: "", stderr: "" });
+  await settled();
+  await h.wait(50);
+  expect(words(node(h, "changes-committed"))).toBe("Committed");
+  await commit("three");
+  await h.show("/repo-b");
+  answers[2]({ code: 0, stdout: "", stderr: "" });
+  await settled();
+  expect(notices).toEqual([{ title: "Committed in repo-a", body: "three", level: "success" }]);
+});
+
+test("why a commit failed is part of the foot that notices keep off", async () => {
+  const h = await panel({}, {}, false, 50, drawing);
+  h.view.failed.set(h.view.repo, "Commit failed: lint");
+  expect(words(node(h, "changes-foot"))).toStartWith("Commit failed: lint");
 });

@@ -54,9 +54,9 @@ export function field(t, input) {
 }
 
 // Nothing to show: the thing that is missing, one sentence, one way on.
-export function nothing(t, id, { icon, title, text, action = null }) {
+export function nothing(t, id, { icon, tint = t.dim, title, text, action = null }) {
   return v_flex().id(id).w_full().flex_none().p(24).gap(8).items_center()
-    .child(svg(drawing(icon)).size(32).flex_none().text_color(t.dim))
+    .child(svg(drawing(icon)).size(32).flex_none().text_color(tint))
     .child(div().text_center().text_size(18).line_height("24.3px").font_bold().text_color(t.foreground).child(title))
     .child(div().max_w(240).text_center().text_size(14).line_height("20.3px").text_color(t.muted).child(text))
     .when(Boolean(action), (el) => el.child(div().flex_none().pt(6).child(action)));

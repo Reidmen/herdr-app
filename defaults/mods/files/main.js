@@ -4,7 +4,7 @@ import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
 import { circle } from "./button.js";
 import { nothing } from "./controls.js";
 import { inBar, panelHead, tellWidth } from "./panel-head.js";
-import { STATES, linkOf } from "./reason.js";
+import { LOST, STATES, linkOf } from "./reason.js";
 import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, shared, machines, window, props } from "herdr";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
@@ -278,7 +278,7 @@ export default class Files extends View {
     const font = this.code ? settings() : null;
     const bare = props()?.bare === true;
     const away = linkOf(this.on, machines(), shared("machines.link")), listed = Boolean(this.entries.get("")?.length);
-    const none = away ? { icon: STATES[away].icon, title: `${this.on} ${away === "refused" ? "needs a login" : "is offline"}`, text: "Its files show once it is back." }
+    const none = away ? { icon: STATES[away].icon, title: `${this.on} ${LOST[away]}`, text: "Its files show once it is back." }
       : { icon: "folder", title: this.error ? "Not listed" : this.root ? "No files" : "No folder", text: this.error || "The focused terminal's folder shows here." };
     return v_flex().id("files").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(13)
       .when(bare, el => el.on_size_change(tellWidth))
