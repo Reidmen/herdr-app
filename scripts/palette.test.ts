@@ -272,3 +272,15 @@ test("the highlight stays on its command when a mod's own commands arrive above 
   view.go(view.chosen());
   expect(went).toEqual(["b", undefined as any]);
 });
+
+test("a command is called by what it does, never its noun after its verb", async () => {
+  const { NAMED, describe } = loadMod("shared/command-names.js", "{ NAMED, describe }");
+  const known = [...(await readFile(new URL("../src/commands.rs", import.meta.url), "utf8")).matchAll(/cmd\("([\w.]+)", &\[(.*?)\]/g)];
+  const hidden = await readFile(new URL("../defaults/frame/palette/main.js", import.meta.url), "utf8").then((s) => s.slice(s.indexOf("HIDDEN = new"), s.indexOf("]);")));
+  const named = new Set(NAMED.map(([name]: string[]) => name));
+  // What the list would show without a name of its own: none is left to be put together from its id.
+  const listed = known.filter(([, name, args]) => !hidden.includes(`"${name}"`) && !/req\("(?!name")/.test(args)).map(([, name]) => name);
+  expect(listed.length).toBeGreaterThan(30);
+  expect(listed.filter((name) => !named.has(name))).toEqual([]);
+  expect(["terminal.paste_image", "terminal.select_all", "terminal.scroll:top"].map((name) => describe(name).title)).toEqual(["Paste image", "Select all", "Scroll to the top"]);
+});

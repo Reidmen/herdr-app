@@ -142,7 +142,8 @@ export class SidebarMenu {
       ...(this.git ? [worktree("New worktree", "git-branch", "new"), worktree("Open worktree", "git-branch", "open")] : []),
       ...(this.git === "linked" ? [{ ...worktree("Remove worktree", "trash", "remove"), danger: true }] : []),
       { label: "Color", icon: "palette", action: () => { this.colors = !this.colors; this.colorAt = -1; } },
-      { ...command("Close", "trash", "space.close"), separated: true, danger: true },
+      // Red bins are for what deletes files; this ends programs, as a pane's Close.
+      { ...command("Close", "x", "space.close"), separated: true, danger: true },
     ];
   }
 

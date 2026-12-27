@@ -498,20 +498,21 @@ export class AgentList {
   }
 
   // The rail: each agent's mark with its state's glyph, nothing else. Flat's has
-  // cells of 40 with 8 between them, and no ground behind the open one.
-  railCell(t, { agent: a, seen, shell, name }, i, tall) {
+  // cells of 40 with 8 between them. The open one keeps its row's ground: nothing
+  // else there says where you are.
+  railCell(t, { agent: a, seen, shell, name }, i, tall, task) {
     const badge = seen.state && seen.state !== "seen" && seen.state !== "idle" ? seen.state : null;
     const go = () => run("pane.focus", { pane: a.pane });
     const menu = at => (shell ? this.shellMenu(a, at) : this.menu(a, at));
     const cell = this.keys.reach(t, h_flex().id(`agent-${a.address}`).rounded(tall ? 10 : 8), { id: a.address, press: go, menu }, tall ? 10 : 8)
       .relative().w(tall ? 40 : 36).h(tall ? 40 : 30).flex_none().items_center().justify_center()
-      .when(a.focused && !tall, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
-      .tooltip([a.space_name, name ?? a.tab_name, badge ? STATES[badge].word : null].filter(Boolean).join(" · "))
+      .when(a.focused, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
+      .tooltip([name ?? task ?? a.tab_name, badge ? STATES[badge].word : null, a.space_name].filter(Boolean).join(" · "))
       .on_click(go)
       .on_mouse_down("right", () => menu())
       .child(div().flex_none().when(tall && seen.state === "seen", el => el.opacity(0.55))
         .child(appIcon(a.program, tall ? 20 : 16, t) ?? div().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1))))
-      .when(Boolean(badge), el => el.child(div().absolute().right(tall ? 0 : 3).bottom(tall ? 2 : 0).p(tall ? 2 : 0).rounded_full().bg(t.chrome)
+      .when(Boolean(badge), el => el.child(div().absolute().right(tall ? 0 : 3).bottom(tall ? 2 : 0).p(tall ? 2 : 0).rounded_full().bg(a.focused ? t.selected : t.chrome)
         .child(stateMark(t, badge, { word: null }))));
     return h_flex().flex_none().justify_center().when(tall, el => el.mb(8)).child(cell);
   }
@@ -563,8 +564,6 @@ export class AgentList {
     const ordered = [...pinned, ...rest];
     setAgentOrder(ordered.map(({ agent }) => agent.address));
     const quiet = isFlat ? shells(listed, all) : [];
-    if (rail) return { ordered: [...ordered, ...quiet], isFlat };
-
     const titles = labelsFor(ordered.map(({ agent }) => agent));
     const shown = focused()?.agent;
     const choices = helperChoices();
@@ -576,6 +575,8 @@ export class AgentList {
       const folded = (choices[a.address] ?? layoutOptions().helpers === "folded") && !forced;
       return { a, kids, forced, folded };
     };
+    if (rail) return { ordered: [...ordered, ...quiet], titles, isFlat };
+
     return { ordered, pinned, rest: [...rest, ...quiet], titles, shown, unfold, listed, now, byPriority, isFlat };
   }
 
@@ -585,7 +586,7 @@ export class AgentList {
     const { ordered, pinned, rest, titles, shown, unfold, listed, now, byPriority, isFlat } = this.read(rail);
     const active = ordered.find(({ agent }) => agent.focused)?.agent.address;
     if (rail) {
-      const cells = ordered.map((item, i) => this.railCell(t, item, i, isFlat));
+      const cells = ordered.map((item, i) => this.railCell(t, item, i, isFlat, titles.get(item.agent.address)?.task));
       this.keys.end(active);
       return cells;
     }

@@ -119,9 +119,8 @@ const ICONS = {
   "terminal.right_click:program": "mouse", "terminal.right_click:menu": "mouse",
   "terminal.park": "corner-up-left",
   "terminal.send_key": "square",
-  "pane.close": "x", "tab.close": "x",
-  // Ending a space ends what runs in it, so it isn't the x that closes a menu.
-  "space.close": "trash",
+  // The bin is for what deletes files.
+  "pane.close": "x", "tab.close": "x", "space.close": "x",
   "tab.new": "app-window", "space.new": "folder",
   "worktree:new": "git-branch", "worktree:open": "git-branch", "worktree:remove": "trash",
   "app.help": "keyboard", "app.theme": "palette",

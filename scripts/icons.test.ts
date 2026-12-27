@@ -579,13 +579,13 @@ test("each context menu row starts with the icon of its action", () => {
     ["Close pane", icon("close")],
   ]);
   expect(draw({ tab: "tab", target: {} })).toEqual([["Rename", icon("rename")], ["New tab", icon("tab")], ["Close", icon("close")]]);
-  // Ending a space is not drawn like closing a menu.
+  // The bin is for what deletes files; closing a space ends programs, as a pane's Close.
   expect(draw({ tab: "space", target: {} }, "linked")).toEqual([
     ["Rename", icon("rename")],
     ["New worktree", icon("new-worktree")],
     ["Open worktree", icon("worktree")],
     ["Remove worktree", icon("end-close")],
-    ["Close", icon("end-close")],
+    ["Close", icon("close")],
   ]);
   expect(draw({ tab: "global" })).toEqual([
     ["New space", icon("space")],
@@ -600,7 +600,7 @@ test("each sidebar menu row starts with the icon of its action", () => {
   }, "SidebarMenu");
   const space = Object.assign(Object.create(SidebarMenu.prototype), { options: { space: "s1" }, git: "linked" });
   expect(space.spaceItems().map((i: any) => [i.label, i.icon])).toEqual([
-    ["Rename", "pencil"], ["New worktree", "git-branch"], ["Open worktree", "git-branch"], ["Remove worktree", "trash"], ["Color", "palette"], ["Close", "trash"],
+    ["Rename", "pencil"], ["New worktree", "git-branch"], ["Open worktree", "git-branch"], ["Remove worktree", "trash"], ["Color", "palette"], ["Close", "x"],
   ]);
 });
 

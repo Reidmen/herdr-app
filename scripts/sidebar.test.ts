@@ -170,6 +170,14 @@ test("the rail shows each mark with its state's glyph, in the list's order", () 
   expect(glyphs(4)).toEqual(["claude.svg"]);
 });
 
+test("the rail's open agent keeps the row's ground, and a tooltip leads with the agent's name", () => {
+  const { draw } = scene([{ key: "Booking sheet", state: "blocked", kind: "auth" }, { key: "Port parser", state: "working" }], { focused: "Port parser" });
+  const cells = draw(true).flatMap((c: any) => all(c)).filter((n: any) => n.nid?.startsWith("agent-"));
+  const said = (n: any, name: string) => n.calls.find(([k]: [string]) => k === name)?.[1][0];
+  expect(cells.map((c: any) => said(c, "tooltip"))).toEqual(["Booking sheet · Sign in · lumen", "Port parser · Working · lumen"]);
+  expect(cells.map((c: any) => said(c, "bg"))).toEqual([undefined, "sel"]);
+});
+
 test("card: errors are never under Needs you, and each row names what calls", () => {
   const { draw, names } = scene(EVERY, { style: "card", down: ["vps"] });
   const rows = draw();
