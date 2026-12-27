@@ -985,6 +985,8 @@ pub(crate) struct TooltipBounds {
 pub(crate) struct TooltipRequest {
     id: TooltipId,
     tooltip: AnyTooltip,
+    /// HERDR: The hitbox, in the same frame, of the element it explains.
+    owner: Option<HitboxId>,
 }
 
 /// The ids of the elements being drawn, root first, with the hash of every
@@ -4360,6 +4362,14 @@ impl Window {
                 log::error!("Unexpectedly absent TooltipRequest");
                 continue;
             };
+            // HERDR: the element's own box says nothing of what lies over it.
+            if let Some(owner) = tooltip_request.owner {
+                let over = self.next_frame.hit_test(self.mouse_position);
+                let covered = !over.ids.iter().take(over.hover_hitbox_count).any(|id| *id == owner);
+                if covered {
+                    continue;
+                }
+            }
             let mut element = tooltip_request.tooltip.view.clone().into_any_element();
             let mouse_position = tooltip_request.tooltip.mouse_position;
             let tooltip_size = element.layout_as_root(AvailableSpace::min_size(), self, cx);
@@ -4723,8 +4733,16 @@ impl Window {
         let id = TooltipId(post_inc(&mut self.next_tooltip_id.0));
         self.next_frame
             .tooltip_requests
-            .push(Some(TooltipRequest { id, tooltip }));
+            .push(Some(TooltipRequest { id, tooltip, owner: None }));
         id
+    }
+
+    /// HERDR: Tie a tooltip of the frame being drawn to its element, so that it isn't shown
+    /// while something in front of that element (a page, a dialog) blocks the mouse there.
+    pub(crate) fn set_tooltip_owner(&mut self, id: TooltipId, owner: HitboxId) {
+        if let Some(Some(request)) = self.next_frame.tooltip_requests.last_mut().filter(|request| request.as_ref().is_some_and(|request| request.id == id)) {
+            request.owner = Some(owner);
+        }
     }
 
     /// Invoke the given function with the given content mask after intersecting it

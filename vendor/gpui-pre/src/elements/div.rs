@@ -2472,6 +2472,7 @@ impl Interactivity {
             |element_state, window| {
                 let mut element_state =
                     element_state.map(|element_state| element_state.unwrap_or_default());
+                let mut tooltip_id = None;
                 let style = self.compute_style_internal(None, element_state.as_mut(), window, cx);
 
                 if let Some(element_state) = element_state.as_mut() {
@@ -2487,6 +2488,11 @@ impl Interactivity {
                     if let Some(active_tooltip) = element_state.active_tooltip.as_ref() {
                         if self.tooltip_builder.is_some() {
                             self.tooltip_id = set_tooltip_on_window(active_tooltip, window);
+                            // HERDR: one that the pointer may enter, or that a long press holds up,
+                            // stays without it.
+                            let held = self.tooltip_builder.as_ref().is_some_and(|tooltip| tooltip.hoverable)
+                                || element_state.long_press_tooltip_active.as_ref().is_some_and(|active| active.get());
+                            tooltip_id = self.tooltip_id.filter(|_| !held);
                         } else {
                             // If there is no longer a tooltip builder, remove the active tooltip.
                             if let Some(long_press_tooltip_active) =
@@ -2508,6 +2514,10 @@ impl Interactivity {
                             } else {
                                 None
                             };
+                            // HERDR: what covers this element covers its tooltip.
+                            if let (Some(tooltip), Some(hitbox)) = (tooltip_id, &hitbox) {
+                                window.set_tooltip_owner(tooltip, hitbox.id);
+                            }
 
                             let scroll_offset =
                                 self.clamp_scroll_position(bounds, &style, window, cx);
@@ -3971,9 +3981,8 @@ pub(crate) fn register_tooltip_mouse_handlers(
 /// `check_is_hovered_during_prepaint` is used which bases the check off of the absolute bounds of
 /// the element.
 ///
-/// TODO: There's a minor bug due to the use of absolute bounds while checking during prepaint - it
-/// does not know if the hitbox is occluded. In the case where a tooltip gets displayed and then
-/// gets occluded after display, it will stick around until the mouse exits the hover bounds.
+/// HERDR: Those bounds don't tell whether something lies over the element. `Window::prepaint_tooltip`
+/// does, by the hitbox of a tooltip's owner in the frame being drawn (`Window::set_tooltip_owner`).
 fn handle_tooltip_mouse_move(
     active_tooltip: &Rc<RefCell<Option<ActiveTooltip>>>,
     build_tooltip: &Rc<dyn Fn(&mut Window, &mut App) -> Option<(AnyView, bool)>>,
