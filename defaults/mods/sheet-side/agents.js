@@ -336,9 +336,9 @@ export class AgentList {
         .when(members.length > 0 && !forced, icon => icon
         .accessibility_label(folded ? "Show helpers" : "Hide helpers").tooltip(folded ? "Show helpers" : "Hide helpers").on_click(toggle))))
       .child(h_flex().flex_1().min_w(0).items_center().gap(5)
-        // Both names give way in proportion: neither is left as three dots beside the other.
-        .child(div().flex_initial().min_w(0).max_w(full && detail ? 112 : 200).truncate().text_color((state === "idle" || state === "seen" || away(state)) && !a.focused ? t.muted : t.foreground).child(title))
-        .when(full && Boolean(detail), el => el.child(div().flex_initial().min_w(0).truncate().text_color(t.dim).child(`· ${detail}`))))
+        // A short name is whole and a long one takes half, so neither is left as three dots beside the other.
+        .child(div().flex_none().max_w(full && detail ? "50%" : 200).truncate().text_color((state === "idle" || state === "seen" || away(state)) && !a.focused ? t.muted : t.foreground).child(title))
+        .when(full && Boolean(detail), el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`· ${detail}`))))
       .when(Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
       .when(members.length > 0, el => el.child(h_flex().id(`helper-fold-${a.address}`).gap(2).flex_none().items_center()
         .text_size(11.5).text_color(folded && STATES[helper] ? hue(t, STATES[helper].color) : t.dim)

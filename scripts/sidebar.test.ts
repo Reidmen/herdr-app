@@ -460,5 +460,7 @@ test("card: a long space name and a long agent name share the row", () => {
   const row = list.row({}, agent, { label: "Flaky test", detail: "Flaky test" }, { state: "permission" }, [], NOW, true, false, false);
   const names = all(row).filter((n: any) => call(n, "truncate"));
   expect(names.length).toBe(2);
-  for (const name of names) expect([call(name, "flex_initial") !== undefined, call(name, "min_w")[0], call(name, "flex_1")]).toEqual([true, 0, undefined]);
+  // A short one is never cut for the other; a long one stops at half of what both have.
+  expect([call(names[0], "flex_none") !== undefined, call(names[0], "max_w")[0]]).toEqual([true, "50%"]);
+  expect([call(names[1], "flex_1") !== undefined, call(names[1], "min_w")[0]]).toEqual([true, 0]);
 });
