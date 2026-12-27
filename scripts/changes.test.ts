@@ -506,3 +506,22 @@ test("why a commit failed is part of the foot that notices keep off", async () =
   h.view.failed.set(h.view.repo, "Commit failed: lint");
   expect(words(node(h, "changes-foot"))).toStartWith("Commit failed: lint");
 });
+
+test("a click in Changes leaves the keyboard with the terminal, and Esc there gives it back, also from the message", async () => {
+  const ran: unknown[][] = [];
+  let focused = 0;
+  const h = await panel({}, {}, false, 50, { ...drawing, run: (...a: unknown[]) => ran.push(a) });
+  h.view.handle = { focus: () => focused++, is_focused: () => false };
+  const root = h.view.render(h.cx), said = (name: string) => root.calls.filter(([k]: [string]) => k === name).map(([, a]: any) => a);
+  // The panel tracks a handle, which a press takes unless it stops at the panel.
+  let stopped = 0;
+  for (const [, press] of said("on_mouse_down")) press({}, { stop_propagation: () => stopped++ });
+  expect([said("track_focus").length, said("on_mouse_down").map(([button]: any) => button), stopped]).toEqual([1, ["left", "right"], 2]);
+  all(root).find((n) => n.tag === "list").calls.find(([k]: [string]) => k === "on_item_click")[1][0]("file:a.txt", h.cx);
+  expect([h.view.isOpen("a.txt"), focused]).toEqual([false, 0]);
+  for (const typing of [false, true]) {
+    h.view.typing = typing;
+    said("on_key_down")[0][0]({ key: "escape" }, { ...h.cx, stop_propagation() {} });
+  }
+  expect(ran).toEqual([["pane.focus", {}], ["pane.focus", {}]]);
+});
