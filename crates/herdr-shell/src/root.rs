@@ -781,7 +781,10 @@ impl ShellRoot {
                     },
                 )
                 .placement(Anchor::TopRight)
-                .focus_handle(self.toast_focus_handle.clone())
+                // HERDR: only where there is a toast to reach. A window holds a
+                // root for each mod, and an empty stack was a stop for Tab that
+                // showed nothing.
+                .focus_handle(self.toast_focus_handle.clone().tab_stop(!self.toasts.is_empty()))
                 .v_flex()
                 .absolute()
                 .top(spacing.lg)

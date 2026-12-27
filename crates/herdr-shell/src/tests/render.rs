@@ -7763,8 +7763,8 @@ export default class FormWithTabs extends View {
 
     let handles = runtime.entities().focus_handles();
     assert_eq!(handles.len(), 2);
-    // ShellRoot mounts one internal focus stop (toast_focus_handle); the full
-    // window Tab cycle must contain ONLY before, after, and that root stop — never Tabs.
+    // The full window Tab cycle must contain ONLY before and after: never Tabs, nor
+    // the root's own toast stack while there is no toast in it.
     context.update(|window, cx| window.focus(&handles[0], cx));
 
     context.simulate_keystrokes("tab");
@@ -7773,12 +7773,6 @@ export default class FormWithTabs extends View {
         Some(&handles[1]),
         "Tab must skip herdr-shell Tabs and land directly on after"
     );
-    context.simulate_keystrokes("tab");
-    let root_stop = context
-        .update(|window, cx| window.focused(cx))
-        .expect("ShellRoot stop on wrap");
-    assert_ne!(root_stop, handles[0]);
-    assert_ne!(root_stop, handles[1]);
     context.simulate_keystrokes("tab");
     assert_eq!(
         context.update(|window, cx| window.focused(cx)).as_ref(),
