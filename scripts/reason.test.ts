@@ -160,7 +160,7 @@ test("a request gets a glyph only for the verbs the map names", () => {
 });
 
 test("ages in one unit, running turns to the second", () => {
-  expect([0, 40 * 60000, HOUR, 49 * HOUR].map(R.age)).toEqual(["<1m", "40m", "1h", "2d"]);
+  expect([0, 40 * 60000, HOUR, 49 * HOUR].map(R.age)).toEqual(["now", "40m", "1h", "2d"]);
   expect([4000, 62000, 192000, HOUR + 2000, -5].map(R.elapsed)).toEqual(["0:04", "1:02", "3:12", "1:00:02", "0:00"]);
 });
 

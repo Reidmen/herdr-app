@@ -207,7 +207,7 @@ export function requestIcon(text) {
 // How long ago, in one unit.
 export function age(ms) {
   const minutes = Math.floor(ms / 60000);
-  if (minutes < 1) return "<1m";
+  if (minutes < 1) return "now";
   if (minutes < 60) return `${minutes}m`;
   const hours = Math.floor(minutes / 60);
   return hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)}d`;
