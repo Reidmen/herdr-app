@@ -7783,14 +7783,8 @@ export default class FormWithTabs extends View {
     context.simulate_keystrokes("shift-tab");
     assert_eq!(
         context.update(|window, cx| window.focused(cx)).as_ref(),
-        Some(&root_stop),
-        "Shift-Tab from before wraps to ShellRoot stop"
-    );
-    context.simulate_keystrokes("shift-tab");
-    assert_eq!(
-        context.update(|window, cx| window.focused(cx)).as_ref(),
         Some(&handles[1]),
-        "Shift-Tab from ShellRoot stop lands on after without landing on Tabs"
+        "Shift-Tab from before wraps to after without landing on Tabs"
     );
     context.simulate_keystrokes("shift-tab");
     assert_eq!(

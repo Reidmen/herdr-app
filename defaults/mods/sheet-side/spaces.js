@@ -526,6 +526,7 @@ export class SpaceList {
       const cell = collapsed ? railCell : (el) => el;
       const guidance = !collapsed && login ? [h_flex().px(8).pt(2).pb(6).flex_none().justify_end()
         .child(pill(t, `machine-login-${m}`, "key-round", "Log in", (_e, cx) => { cx.stop_propagation(); logIn(m); }, { small: true }))] : [];
+      if (notices) return troubled ? [head, ...guidance] : [];
       const items = [cell(head), ...guidance, ...(folded ? [] : mine.length ? mine.map(draw) : [loading(m) ? loadingRow(m) : cell(empty)])];
       const first = folded ? -1 : mine.findIndex(r => r.w.active);
       if (first >= 0) this.activeAt = before + 1 + guidance.length + first;
