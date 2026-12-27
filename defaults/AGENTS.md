@@ -1477,7 +1477,8 @@ Rules:
   `.transition(...)` for changes: `opacity` and `background` also move a
   `hover` or `active` look, and an `svg`'s `.scale(0.6)` and `.rotate(90)`
   move too. These animations run without your script
-  and stop when hidden. An SVG spin or an opacity loop on a plain SVG can
+  and stop when hidden. A spin is drawn 30 times a second in the active window of a
+  layout with `pane_line` "flat", else 10. An SVG spin or an opacity loop on a plain SVG can
   reuse the window's rendered scene. Other loops and active transitions can
   rebuild the native view every frame, so keep those animated views small.
   Timers are for data (a clock, a fetch), and only as often

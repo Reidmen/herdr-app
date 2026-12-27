@@ -1266,7 +1266,8 @@ declare module "gpui-kit" {
     loop<Self extends Element>(this: Self, property: import("gpui-shell").MotionProperty, policy: import("gpui-shell").LoopPolicy): Self;
     /**
      * Turns an `svg` once every `ms`, forever (a spinner: draw an arc).
-     * Runs natively at about 30 fps, only while drawn. `ms` at least 100.
+     * Runs natively and only while drawn: at about 30 fps in the active window
+     * of a layout with the flat `pane_line`, else at about 10. `ms` at least 100.
      */
     spin<Self extends Element>(this: Self, ms: number): Self;
     /** Draws an `svg` this many times its size, about its middle. Its box stays. */
