@@ -27,7 +27,8 @@ function pressable(t, id, label, action, ground, over, { off, passive }) {
       .active((s) => s.opacity(0.7))
       .on_click(action))
     .when(!off && Boolean(over), (el) => el.hover((s) => s.bg(over)))
-    .when(!off && !passive, (el) => el.focus_ring(t.ring));
+    // Also while it is off: one that goes off under the keyboard keeps it, and its place.
+    .when(!passive, (el) => el.focus_ring(t.ring));
 }
 
 // icon: a name in mods/workspace-chrome/, or a drawing's whole path.
@@ -36,7 +37,7 @@ function pressable(t, id, label, action, ground, over, { off, passive }) {
 // focused: Enter presses it, in a view that moves between its pills itself:
 // the same ring as the keyboard's. done: it did
 // what it says ("Copied"): the icon stays and a green tick follows the word.
-// passive: never takes the keyboard, for a toast over a terminal.
+// passive: never takes the keyboard, in a view that keeps it itself.
 export function pill(t, id, icon, label, action, { kind = "neutral", small = false, off = false, selected = false, focused = false, done = false, passive = false } = {}) {
   const danger = t.error ?? t.blocked;
   const [fill, ink] = off ? [CLEAR, t.disabled ?? t.dim]

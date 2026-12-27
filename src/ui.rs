@@ -6,11 +6,12 @@ use crate::layout::PaneLine;
 use crate::settings::{self, color as c, z};
 use gpui::prelude::*;
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, BoxShadow, ClickEvent, Div, ElementId, FocusHandle, FontWeight, Hsla, MouseButton, Pixels, SharedString, Svg, TimedTransformation, Transformation,
+    Animation, AnimationExt as _, AnyElement, App, BoxShadow, ClickEvent, Div, ElementId, FocusHandle, FontWeight, Hsla, MouseButton, Pixels, SharedString, Stateful, Svg, TimedTransformation, Transformation,
     Window, black, div, point, px, svg, transparent_black,
 };
 use gpui_base::Button;
 use gpui_base::motion::{Transition, transition};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -48,7 +49,6 @@ pub struct Pill {
     main: bool,
     small: bool,
     off: bool,
-    passive: bool,
     tint: Option<&'static str>,
     about: Option<SharedString>,
     focus: Option<FocusHandle>,
@@ -64,7 +64,6 @@ pub fn pill(id: &'static str, icon: &str, label: impl Into<SharedString>) -> Pil
         main: false,
         small: false,
         off: false,
-        passive: false,
         tint: None,
         about: None,
         focus: None,
@@ -106,12 +105,6 @@ impl Pill {
     /// What it is called where its label alone says too little.
     pub fn about(mut self, words: impl Into<SharedString>) -> Self {
         self.about = Some(words.into());
-        self
-    }
-
-    /// Never takes the keyboard: for one over or beside a terminal.
-    pub fn passive(mut self) -> Self {
-        self.passive = true;
         self
     }
 
@@ -174,7 +167,6 @@ impl RenderOnce for Pill {
         Button::new(id)
             .debug_selector(move || id.to_owned())
             .track_focus(&focus)
-            .focusable(!self.passive)
             .disabled(self.off)
             .accessibility_label(self.about.clone().unwrap_or_else(|| self.label.clone()))
             .flex_none()
@@ -256,6 +248,59 @@ const DIM: f32 = 0.45;
 /// How long it takes to dim, as what stands on it comes in.
 const DIM_IN: Duration = Duration::from_millis(240);
 
+gpui::actions!(notice, [NextControl, PreviousControl, LeaveNotice]);
+
+/// What floats over a terminal and isn't one: a notice, a count, a pane's note.
+/// Tab walks its controls and Escape gives the keyboard back (`LeaveNotice`, the
+/// window's to answer). A press on it leaves the keyboard where it was, and no key
+/// in it goes on to the program below.
+pub fn over_terminal<E: InteractiveElement>(el: E) -> E {
+    let held: Rc<RefCell<Option<FocusHandle>>> = Rc::default();
+    let before = held.clone();
+    el.key_context("Notice")
+        .capture_any_mouse_down(move |_, window, cx| *before.borrow_mut() = window.focused(cx))
+        // Last to hear of the press: what is inside took the keyboard already.
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            match held.borrow_mut().take() {
+                Some(focus) => focus.focus(window, cx),
+                None => window.blur(cx),
+            }
+            window.prevent_default();
+        })
+        .on_key_down(|_, _, cx| cx.stop_propagation())
+        .on_action(|_: &NextControl, window, cx| window.focus_next(cx))
+        .on_action(|_: &PreviousControl, window, cx| window.focus_prev(cx))
+}
+
+/// A control of another shape than a pill that Tab reaches, with the ring every
+/// one has: `out` px outside its edge (negative: inside), around a corner of `corner`.
+#[derive(IntoElement)]
+pub struct Reached {
+    id: &'static str,
+    el: Stateful<Div>,
+    out: f32,
+    corner: f32,
+}
+
+pub fn reached(id: &'static str, el: Stateful<Div>, out: f32, corner: f32) -> Reached {
+    Reached { id, el, out, corner }
+}
+
+impl Reached {
+    pub fn on_click(mut self, click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.el = self.el.on_click(click);
+        self
+    }
+}
+
+impl RenderOnce for Reached {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = window.use_keyed_state((ElementId::from(self.id), "focus"), cx, |_, cx| cx.focus_handle()).read(cx).clone();
+        let ring = herdr_shell::focus_ring(focus.clone(), c("ring"), z(self.out), z(self.corner), px(0.0));
+        self.el.debug_selector(move || self.id.to_owned()).role(gpui::Role::Button).track_focus(&focus.tab_index(0).tab_stop(true)).child(ring)
+    }
+}
+
 /// The dimmed ground of overlay `id`: it dims in once (at once under reduced motion).
 pub fn dimmed(ground: Div, id: &str) -> AnyElement {
     ground
@@ -322,7 +367,7 @@ mod tests {
             };
             div().flex().items_start().gap(px(20.0)).p(px(20.0))
                 .child(pill("big", "eye", "").off(self.off).on_click(click()))
-                .child(pill("little", "eye", "").small().passive().off(self.off).on_click(click()))
+                .child(pill("little", "eye", "").small().off(self.off).on_click(click()))
         }
     }
 
@@ -359,7 +404,7 @@ mod tests {
         cx.simulate_click(big.center(), Modifiers::default());
         cx.simulate_click(little.center(), Modifiers::default());
         assert_eq!(clicks.get(), 2);
-        // The big one holds the keyboard since its click; the passive one never took it.
+        // The one clicked last holds the keyboard.
         let keystroke = gpui::Keystroke::parse("enter").unwrap();
         cx.simulate_event(gpui::KeyDownEvent { keystroke: keystroke.clone(), is_held: false, prefer_character_input: false });
         cx.simulate_event(gpui::KeyUpEvent { keystroke });
@@ -377,6 +422,69 @@ mod tests {
         let on = pill("x", "eye", "Install").main();
         assert_eq!(on.colors(), (c("solid"), transparent_black(), c("solid_foreground")));
         assert_eq!(pill("x", "eye", "Install").colors().0, c("control"));
+    }
+
+    /// A terminal, which takes every key it hears, with a notice over it.
+    struct Below {
+        terminal: FocusHandle,
+        typed: Rc<Cell<usize>>,
+        did: Rc<RefCell<Vec<&'static str>>>,
+    }
+
+    impl Render for Below {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let (typed, terminal) = (self.typed.clone(), self.terminal.clone());
+            let did = |what| {
+                let did = self.did.clone();
+                move |_: &ClickEvent, _: &mut Window, _: &mut App| did.borrow_mut().push(what)
+            };
+            div().size_full().track_focus(&self.terminal)
+                .on_key_down(move |_, _, _| typed.set(typed.get() + 1))
+                .on_action(cx.listener(move |_, _: &LeaveNotice, window, cx| terminal.focus(window, cx)))
+                .child(over_terminal(div()).debug_selector(|| "notice".into()).flex().gap(px(20.0)).p(px(20.0))
+                    .child(pill("retry", "eye", "").on_click(did("retry")))
+                    .child(reached("hide", div().id("hide").size(px(20.0)), 2.0, 10.0).on_click(did("hide"))))
+        }
+    }
+
+    #[gpui::test]
+    fn what_floats_over_a_terminal_is_reached_by_tab_and_left_by_escape_and_leaks_no_key(cx: &mut TestAppContext) {
+        cx.update(gpui_base::init);
+        cx.update(|cx| crate::keys::install(Vec::new(), cx));
+        let (typed, did) = (Rc::new(Cell::new(0)), Rc::new(RefCell::new(Vec::new())));
+        let (keys, done) = (typed.clone(), did.clone());
+        let (view, cx) = cx.add_window_view(move |_, cx| Below { terminal: cx.focus_handle(), typed: keys, did: done });
+        let terminal = view.update(cx, |this, _| this.terminal.clone());
+        cx.update(|window, cx| terminal.focus(window, cx));
+        cx.run_until_parked();
+        let press = |cx: &mut VisualTestContext, key: &'static str| {
+            let keystroke = gpui::Keystroke::parse(key).unwrap();
+            cx.simulate_event(gpui::KeyDownEvent { keystroke: keystroke.clone(), is_held: false, prefer_character_input: false });
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+            cx.run_until_parked();
+        };
+        let in_terminal = |cx: &mut VisualTestContext| cx.update(|window, _| terminal.is_focused(window));
+        // A click does its work and leaves the keyboard in the terminal.
+        for id in ["retry", "hide", "notice"] {
+            let at = cx.debug_bounds(id).unwrap();
+            let at = if id == "notice" { at.origin + point(px(3.0), px(3.0)) } else { at.center() };
+            cx.simulate_click(at, Modifiers::default());
+            assert!(in_terminal(cx), "{id}");
+        }
+        assert_eq!(did.borrow_mut().split_off(0), ["retry", "hide"]);
+        // By keyboard: both in turn, back again, and what is typed there reaches no program.
+        cx.update(|window, cx| window.focus_next(cx));
+        press(cx, "enter");
+        press(cx, "tab");
+        press(cx, "enter");
+        press(cx, "shift-tab");
+        press(cx, "space");
+        press(cx, "x");
+        assert_eq!((did.borrow().clone(), typed.get()), (vec!["retry", "hide", "retry"], 0));
+        press(cx, "escape");
+        assert!(in_terminal(cx));
+        press(cx, "x");
+        assert_eq!(typed.get(), 1);
     }
 
     /// What the guide draws over a layout.

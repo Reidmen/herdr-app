@@ -96,7 +96,9 @@ test("a pill is 32 high, icon then word, with pressed, focus and off looks", () 
 
   // Off: an outline and grey words, not a faded pill.
   const off = pill(theme, "go", "eye", "Review", action, { off: true, small: true });
-  expect([arg(off, "h"), arg(off, "opacity"), arg(off, "disabled"), arg(off, "on_click"), arg(off, "focus_ring")]).toEqual([28, undefined, true, undefined, undefined]);
+  expect([arg(off, "h"), arg(off, "opacity"), arg(off, "disabled"), arg(off, "on_click")]).toEqual([28, undefined, true, undefined]);
+  // Retry goes off while it dials: the keyboard stays on it.
+  expect(arg(off, "focus_ring")).toBe(theme.ring);
   expect([arg(off, "bg"), arg(off, "border_color"), arg(off, "text_color")]).toEqual(["#00000000", theme.border, theme.disabled]);
   expect(arg(kids(off)[0], "size")).toBe(16);
 });
@@ -149,7 +151,7 @@ test("a tint keeps the alpha a theme color already has", () => {
   expect(glued).toEqual([]);
 });
 
-test("main is the blue fill, danger the error colour on its own ground, and a toast's pill never takes the keyboard", () => {
+test("main is the blue fill, danger the error colour on its own ground, and a passive pill never takes the keyboard", () => {
   const look = (kind: string) => { const b = pill(theme, "x", "x", "X", () => {}, { kind }); return [arg(b, "bg"), arg(b, "text_color")]; };
   expect(look("main")).toEqual([theme.solid, theme.solid_foreground]);
   expect(look("neutral")).toEqual([theme.control, theme.foreground]);

@@ -4,6 +4,7 @@
 //! when the terminal's state changes, its time is over or its mod is gone.
 
 use crate::settings::{color, z};
+use crate::ui;
 use gpui::prelude::*;
 use gpui::{AnyElement, App, ClickEvent, FontWeight, MouseButton, SharedString, Window, div, px, svg};
 use serde_json::Value;
@@ -131,9 +132,7 @@ pub const ROOM: f32 = ABOVE + HEIGHT + BELOW;
 pub fn render(note: &Note, lift: gpui::Pixels, on_press: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> AnyElement {
     let glyph = svg().path(note.icon.clone()).flex_none().size(z(GLYPH)).text_color(color(&note.color));
     let action = note.action.clone().map(|(icon, label)| {
-        div()
-            .id("pane-note-action")
-            .debug_selector(|| "pane-note-action".to_owned())
+        ui::reached("pane-note-action", div().id("pane-note-action")
             .relative()
             .flex()
             .flex_none()
@@ -149,7 +148,7 @@ pub fn render(note: &Note, lift: gpui::Pixels, on_press: impl Fn(&ClickEvent, &m
             .aria_label(label.clone())
             .child(div().absolute().left_0().top(z(9.0)).w(px(1.0)).h(z(14.0)).bg(color("float_border")))
             .child(svg().path(icon).flex_none().size(z(GLYPH)).text_color(color("foreground")))
-            .child(label)
+            .child(label), -3.0, HEIGHT / 2.0 - 4.0)
             .on_click(on_press)
     });
     let pill = div()
@@ -168,17 +167,15 @@ pub fn render(note: &Note, lift: gpui::Pixels, on_press: impl Fn(&ClickEvent, &m
         .text_color(color("muted"))
         .whitespace_nowrap()
         .occlude()
-        // A press here is not one in the terminal, which keeps the keyboard.
-        .on_mouse_down(MouseButton::Left, |_, window, cx| {
-            window.prevent_default();
-            cx.stop_propagation();
-        })
+        // A press here is not one in the terminal.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(if note.spin { crate::ui::spinning(glyph) } else { glyph.into_any_element() })
         .child(div().ml(z(8.0)).min_w_0().truncate().child(match note.since {
             Some(since) => elapsed(crate::model::now_ms().saturating_sub(since)).into(),
             None => note.text.clone(),
         }))
         .children(action);
+    let pill = ui::over_terminal(pill);
     div()
         .absolute()
         .left_0()
@@ -283,6 +280,13 @@ mod tests {
         assert_eq!(pressed.get(), 1);
         cx.simulate_click(note.origin + gpui::point(px(20.0), px(17.0)), Modifiers::default());
         assert_eq!(pressed.get(), 1, "the words are not the action");
+        // Tab reaches the action, and a press of the mouse didn't take the keyboard.
+        assert!(cx.update(|window, cx| window.focused(cx)).is_none());
+        cx.update(|window, cx| window.focus_next(cx));
+        let keystroke = gpui::Keystroke::parse("enter").unwrap();
+        cx.simulate_event(gpui::KeyDownEvent { keystroke: keystroke.clone(), is_held: false, prefer_character_input: false });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        assert_eq!(pressed.get(), 2);
         // A pane too narrow for it cuts the words, never the way on.
         pane.update(cx, |pane, cx| { pane.1 = px(160.0); cx.notify(); });
         cx.run_until_parked();

@@ -5084,7 +5084,7 @@ impl AppWindow {
             // A click is no reason to take the keyboard from the terminal.
             if !ev.is_keyboard() { this.refocus(window, cx); }
         }));
-        Some(div().occlude().child(pill).into_any_element())
+        Some(ui::over_terminal(div()).occlude().child(pill).into_any_element())
     }
 
     /// Closes an overlay; a kept window stays closed on the next start too.
@@ -6205,7 +6205,8 @@ impl AppWindow {
                     cx.stop_propagation();
                 })))
                 .when(o.kind != OverlayKind::Window, |d| d.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
-                .child(content);
+                .child(content)
+                .map(|d| if bundled { ui::over_terminal(d) } else { d });
             match o.kind {
                 OverlayKind::Window => windows.push(self.render_window(o, body, viewport, cx)),
                 OverlayKind::Dialog => overlays.push(
@@ -6250,16 +6251,16 @@ impl AppWindow {
         }
         let core = crate::update::core();
         let update_error = core.error.filter(|error| core.managed.is_none() && self.core_update_error_dismissed.as_ref() != Some(error)).map(|error| {
-            div().flex_none()
+            ui::over_terminal(div()).flex_none()
                 .max_w(settings::z(540.0)).p(settings::z(12.0)).rounded_lg().bg(c("popover"))
                 .border_1().border_color(c("border")).text_size(settings::z(13.0)).text_color(c("foreground"))
                 .occlude().flex().items_center().gap(settings::z(8.0))
-                .child(div().id("core-update-error").flex_1().min_w_0().cursor_pointer()
-                    .on_click(cx.listener(|this, _, w, cx| this.run("app.settings", json!({ "section": "updates" }), w, cx)))
-                    .child(format!("herdr-core update failed: {error} · Open Updates")))
-                .child(div().id("core-update-error-dismiss").size(settings::z(24.0)).flex_none()
+                .child(ui::reached("core-update-error", div().id("core-update-error").flex_1().min_w_0().cursor_pointer()
+                    .child(format!("herdr-core update failed: {error} · Open Updates")), 2.0, 4.0)
+                    .on_click(cx.listener(|this, _, w, cx| this.run("app.settings", json!({ "section": "updates" }), w, cx))))
+                .child(ui::reached("core-update-error-dismiss", div().id("core-update-error-dismiss").size(settings::z(24.0)).flex_none()
                     .flex().items_center().justify_center().rounded_full().cursor_pointer()
-                    .text_color(c("dim")).hover(|s| s.bg(c("raised")).text_color(c("foreground"))).child("×")
+                    .text_color(c("dim")).hover(|s| s.bg(c("raised")).text_color(c("foreground"))).child("×").aria_label("Hide this notice"), 2.0, 12.0)
                     .on_click(cx.listener(|this, _, w, cx| this.close_overlay("core-update-error", w, cx))))
         });
         let (update_error_slot, update_error) = update_error.map(|body| OverlaySlot::new(body, None)).unzip();
@@ -6408,11 +6409,13 @@ impl AppWindow {
         let label = self.update_ready.clone().or_else(|| success.then(|| format!("Updated to {}", env!("CARGO_PKG_VERSION"))))?;
         let dismissal = app_version.map(|v| format!("app:{v}")).unwrap_or_else(|| label.clone());
         if self.update_dismissed.as_ref() == Some(&dismissal) { return None; }
-        let pill = div()
+        let pill = ui::over_terminal(div())
             .debug_selector(|| "update-pill".to_owned())
             .flex_none()
             .h(settings::z(UPDATE_PILL_HEIGHT))
             .pl(settings::z(14.0))
+            // A toast mod of one's own may hold a field: only the bundled one gives a press back.
+            let bundled = o.kind == OverlayKind::Toast && self.copies.get(&o.slot).is_some_and(|copy| copy.inst.name == "toast");
             .pr(settings::z(6.0))
             .flex()
             .items_center()
@@ -6426,8 +6429,7 @@ impl AppWindow {
             .text_size(settings::z(13.0))
             .child(div().text_color(c("foreground")).child(label.clone()))
             .when(app_ready, |pill| pill.child(
-                div()
-                    .id("update-restart")
+                ui::reached("update-restart", div().id("update-restart")
                     .h(settings::z(24.0))
                     .px(settings::z(10.0))
                     .flex()
@@ -6438,18 +6440,17 @@ impl AppWindow {
                     .text_color(c("accent_foreground"))
                     .font_weight(FontWeight::SEMIBOLD)
                     .hover(|s| s.opacity(0.9))
-                    .child("Restart")
+                    .child("Restart"), 2.0, 12.0)
                     .on_click(cx.listener(|this, _, w, cx| this.run("app.update", json!({}), w, cx))),
             ))
-            .child(div().id("update-notes").px(settings::z(6.0)).cursor_pointer().text_color(c("accent"))
-                .child(if app_ready || success { "What changed" } else { "Open Updates" })
+            .child(ui::reached("update-notes", div().id("update-notes").px(settings::z(6.0)).cursor_pointer().text_color(c("accent"))
+                .child(if app_ready || success { "What changed" } else { "Open Updates" }), 2.0, 6.0)
                 .on_click(cx.listener(move |this, _, w, cx| {
                     if success { this.update_success = false; }
                     this.run("app.settings", json!({ "section": "updates" }), w, cx);
                 })))
             .child(
-                div()
-                    .id("update-dismiss")
+                ui::reached("update-dismiss", div().id("update-dismiss")
                     .size(settings::z(24.0))
                     .flex()
                     .items_center()
@@ -6706,6 +6707,7 @@ fn float_mod(id: &str, name: &str, props: &Value) -> (String, Instance) {
     (floats::slot(id), Instance { name: name.to_owned(), props })
 }
 
+                    .aria_label("Hide this notice"), 2.0, 12.0)
 /// A pane header's slot and copy, told which pane it sits on (a mod pane has no terminal).
 fn pane_header_mod(n: &Node, name: &str, props: &Value) -> (String, Instance) {
     let mut props = if props.is_object() { props.clone() } else { json!({}) };
@@ -7402,6 +7404,11 @@ mod tests {
     }
 
     #[gpui::test]
+            // Escape on what floats over the terminals.
+            .on_action(cx.listener(|this, _: &ui::LeaveNotice, window, cx| {
+                this.focused_block = None;
+                this.restore_focus(window, cx);
+            }))
     fn image_invalidation_drops_cached_atlas_tiles_without_loading_missing_assets(cx: &mut TestAppContext) {
         use gpui::{ImgResourceLoader, Resource};
         let temp = if cfg!(target_os = "linux") { crate::test_tmp() } else { std::env::temp_dir() };

@@ -314,6 +314,10 @@ pub fn install(bindings: Vec<KeyBinding>, cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(ESCAPE_HATCH, ShellAction::new("app.reset"), None),
         KeyBinding::new("escape", ShellAction::new("overlay.close"), Some("Overlay")),
+        // What Herdr floats over the terminals (`ui::over_terminal`).
+        KeyBinding::new("tab", crate::ui::NextControl, Some("Notice")),
+        KeyBinding::new("shift-tab", crate::ui::PreviousControl, Some("Notice")),
+        KeyBinding::new("escape", crate::ui::LeaveNotice, Some("Notice")),
     ]);
     // The menu bar shows the keys it finds when it's built.
     #[cfg(target_os = "macos")]

@@ -124,10 +124,10 @@ impl Upload {
             });
         let line = |text: String| div().h(z(LINE)).line_height(z(LINE)).min_w_0().truncate().child(text);
         // As on a machine's notice: what covers a terminal can be put away.
-        let hide = div().id("hide-attach").debug_selector(|| "hide-attach".to_owned()).absolute().right(z(-6.0)).top(z(-8.0)).size(z(20.0)).rounded_full()
+        let hide = crate::ui::reached("hide-attach", div().id("hide-attach").absolute().right(z(-6.0)).top(z(-8.0)).size(z(20.0)).rounded_full()
             .bg(color("popover")).border_1().border_color(color("border")).flex().items_center().justify_center().cursor_pointer()
             .active(|s| s.opacity(0.7)).child(icon("x").size(z(14.0)).text_color(color("muted")))
-            .role(gpui::Role::Button).aria_label("Hide this notice").on_click(on_hide);
+            .aria_label("Hide this notice"), 2.0, 10.0).on_click(on_hide);
         let card = div()
             .relative()
             .debug_selector(|| "upload".to_owned())
@@ -155,9 +155,9 @@ impl Upload {
                         div().flex().items_center().gap(z(6.0)).min_w_0().child(icon("monitor").size(z(16.0)).text_color(color("muted"))).child(line(text))
                     }
                 })))
-            // The terminal keeps the keyboard: Tab is its program's.
-            .when(failed, |d| d.child(ui::pill("retry-attach", "refresh-cw", "Retry").small().passive().on_click(on_retry)).child(hide));
-        div().w_full().flex_none().pt(z(MARGIN[0])).px(z(MARGIN[1])).pb(z(MARGIN[2])).child(card).into_any_element()
+            // The terminal keeps the keyboard until Tab comes here from a control.
+            .when(failed, |d| d.child(ui::pill("retry-attach", "refresh-cw", "Retry").small().on_click(on_retry)).child(hide));
+        div().w_full().flex_none().pt(z(MARGIN[0])).px(z(MARGIN[1])).pb(z(MARGIN[2])).child(ui::over_terminal(card)).into_any_element()
     }
 }
 
