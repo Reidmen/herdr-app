@@ -141,20 +141,16 @@ test("the keyboard stops only at rows that are drawn: a machine that is well has
   shelf({ spaces: true }, remote);
   expect(reached).toEqual(["space deploy"]);
   reached.length = 0;
-  shelf({}, remote, "unreachable");
+  shelf({}, remote, "connected", { keeps_running_after_logout: false });
   expect(reached).toEqual(["machine vps"]);
 });
 
-test("a connected machine has one mark, a lost one says so", () => {
+test("a machine that is away has no line of its own: its rows, the notice and Settings say it", () => {
   const remote = [{ name: "deploy", machine: "vps", reports: [null], active: true }];
-  expect(shelf({ spaces: true }, remote).map(r => r.nid)).toEqual(["shelf-spaces", "space-deploy"]);
-  const lost = shelf({ spaces: true }, remote, "unreachable");
-  const head = lost.find(r => r.nid === "machine-vps");
-  // The word its agents' rows use.
-  expect(texts(head)).toEqual(["vps", "Offline"]);
-  expect(icons(head)).toEqual(["monitor"]);
-  // No dot beside the glyph.
-  expect(all(head).some(n => call(n, "size")?.[0] === 6)).toBe(false);
+  for (const state of ["connected", "unreachable", "connecting", "needs_login"]) {
+    expect(shelf({ spaces: true }, remote, state).map(r => r.nid), state).toEqual(["shelf-spaces", "space-deploy"]);
+    expect(shelf({}, remote, state).map(r => r.nid), state).toEqual(["shelf-spaces"]);
+  }
 });
 
 test("a machine just added, which this list has not asked for yet, is not called asleep", () => {
@@ -162,18 +158,15 @@ test("a machine just added, which this list has not asked for yet, is not called
   expect(shelf({}, remote, "connected", { state: undefined }).map(r => r.nid)).toEqual(["shelf-spaces"]);
 });
 
-test("the closed Spaces shelf still shows the machines that need a hand, and only those", () => {
+test("only that a machine's agents stop with the connection is said under the shelf, in one line drawn as a shelf is", () => {
   const remote = [{ name: "deploy", machine: "vps", reports: [null], active: true }];
-  expect(shelf({}, remote).map(r => r.nid)).toEqual(["shelf-spaces"]);
-  expect(shelf({}, remote, "unreachable").map(r => r.nid)).toEqual(["shelf-spaces", "machine-vps"]);
-  const [, leaves] = shelf({}, remote, "connected", { keeps_running_after_logout: false });
-  expect(all(leaves).some(n => call(n, "accessibility_label")?.[0] === "Agents stop when you disconnect")).toBe(true);
-  // The floating notice leaves a herd's machines out, so its login guidance is only here.
-  const [, head, guidance] = shelf({}, remote, "needs_login", { network: "herd" });
-  expect(head.nid).toBe("machine-vps");
-  // One cause, one word, and the way on: no command to copy and run.
-  expect([texts(head), icons(head)]).toEqual([["vps", "Key refused"], ["monitor", "key-filled"]]);
-  expect(texts(guidance)).toEqual(["Log in"]);
+  const [, line, ...more] = shelf({}, remote, "connected", { keeps_running_after_logout: false });
+  expect(more).toEqual([]);
+  expect([texts(line), icons(line)]).toEqual([["vps", "agents stop on disconnect"], ["alert-triangle"]]);
+  expect(call(line, "accessibility_label")[0]).toBe("vps: Agents stop when you disconnect");
+  expect(["h", "px", "gap", "text_size"].map(k => call(line, k)[0])).toEqual([32, 12, 10, 13]);
+  // Away, its rows say so and this line has nothing to warn of.
+  expect(shelf({}, remote, "unreachable", { keeps_running_after_logout: false }).length).toBe(1);
 });
 
 function tabs(style: string, names: string[], changes: unknown = null, spaceList: any[] | null = null, { open = false, width = 0 } = {}) {
@@ -213,12 +206,6 @@ test("with no space open flat offers nothing that has nothing to act on", () => 
   expect(shelf({}, [])).toEqual([]);
   expect(shelf({ spaces: true }, [])).toEqual([]);
 });
-  // At the guide's own width (F18: 502 beside an open panel) New gives up its word for them.
-  const tight = tabs("flat", ["agents", "docs"], some, null, { open: true, width: 807 - 306 });
-  expect(texts(find(tight, "panel-changes"))).toEqual(["2 files", "+24", "-6"]);
-  expect([texts(find(tight, "tab-new")), texts(find(tight, "tab-t1"))]).toEqual([[], ["docs"]]);
-  // A tab or a letter never goes for them.
-  expect(texts(find(tabs("flat", ["agents", "docs"], some, null, { open: true, width: 400 }), "panel-changes"))).toEqual([]);
 
 test("Changes is a round button while its panel is closed, and how much changed while it is open", () => {
   const button = (open: boolean, changes: unknown) => find(tabs("flat", ["a"], changes, null, { open, width: 1000 }), "panel-changes");
@@ -226,6 +213,12 @@ test("Changes is a round button while its panel is closed, and how much changed 
   for (const quiet of [button(false, some), button(true, { files: 0, add: 0, del: 0 })])
     expect([texts(quiet), call(quiet, "accessibility_label")[0]]).toEqual([[], "Changes"]);
   expect(texts(button(true, some))).toEqual(["2 files", "+24", "-6"]);
+  // At the guide's own width (F18: 502 beside an open panel) New gives up its word for them.
+  const tight = tabs("flat", ["agents", "docs"], some, null, { open: true, width: 807 - 306 });
+  expect(texts(find(tight, "panel-changes"))).toEqual(["2 files", "+24", "-6"]);
+  expect([texts(find(tight, "tab-new")), texts(find(tight, "tab-t1"))]).toEqual([[], ["docs"]]);
+  // A tab or a letter never goes for them.
+  expect(texts(find(tabs("flat", ["agents", "docs"], some, null, { open: true, width: 400 }), "panel-changes"))).toEqual([]);
   expect(call(button(true, some), "accessibility_label")[0]).toBe("Changes: 2 files, 24 added, 6 removed");
   // A side with nothing is never drawn.
   expect(texts(button(true, { files: 1, add: 1, del: 0 }))).toEqual(["1 file", "+1"]);

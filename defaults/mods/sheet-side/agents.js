@@ -117,6 +117,18 @@ export function allot(room, rows, bodies) {
   return bodies.map((_h, i) => given.get(i));
 }
 
+// The most of `room` that shows whole rows: the height their first ones take
+// together, each edge on a whole pixel. All of them where they fit.
+export function whole(rows, room) {
+  let sum = 0, fits = 0;
+  for (const { h } of rows) {
+    sum += h;
+    if (Math.round(sum) > room) break;
+    fits = Math.round(sum);
+  }
+  return fits;
+}
+
 // The terminals with a pane and no agent in them. They have no state: a row
 // each in the Idle shelf, and their mark on the rail.
 function shells(listed, all) {
@@ -324,8 +336,9 @@ export class AgentList {
         .when(members.length > 0 && !forced, icon => icon
         .accessibility_label(folded ? "Show helpers" : "Hide helpers").tooltip(folded ? "Show helpers" : "Hide helpers").on_click(toggle))))
       .child(h_flex().flex_1().min_w(0).items_center().gap(5)
-        .child(div().min_w(0).max_w(full && detail ? 112 : 200).truncate().text_color((state === "idle" || state === "seen" || away(state)) && !a.focused ? t.muted : t.foreground).child(title))
-        .when(full && Boolean(detail), el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`· ${detail}`))))
+        // Both names give way in proportion: neither is left as three dots beside the other.
+        .child(div().flex_initial().min_w(0).max_w(full && detail ? 112 : 200).truncate().text_color((state === "idle" || state === "seen" || away(state)) && !a.focused ? t.muted : t.foreground).child(title))
+        .when(full && Boolean(detail), el => el.child(div().flex_initial().min_w(0).truncate().text_color(t.dim).child(`· ${detail}`))))
       .when(Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
       .when(members.length > 0, el => el.child(h_flex().id(`helper-fold-${a.address}`).gap(2).flex_none().items_center()
         .text_size(11.5).text_color(folded && STATES[helper] ? hue(t, STATES[helper].color) : t.dim)
@@ -373,26 +386,24 @@ export class AgentList {
   }
 
   // Flat's row: mark and state on the name's line, the place under it, and what
-  // is asked under that. Nothing else.
-  flatRow(t, { agent: a, seen, esc, shell }, name, project, now, reach) {
+  // is asked under that. Nothing else: what an Esc does is told over the pane
+  // and in its header.
+  flatRow(t, { agent: a, seen, shell }, name, project, now, reach) {
     // A refused key is unreachable too, but the person can fix it: it keeps its colour.
-    const faded = shell || seen.state === "seen" || (away(seen.state) && seen.state !== "refused");
-    const quiet = faded || seen.state === "idle";
+    const faded = shell || seen.state === "seen" || seen.state === "idle" || (away(seen.state) && seen.state !== "refused");
     const on = a.focused;
     const pic = appIcon(a.program, 20, t);
     const meta = on ? t.muted : t.dim;
     const request = seen.request;
     const verb = request ? requestIcon(request) : null;
     const since = seen.since ?? this.changed[a.address]?.at ?? now;
-    const said = this.escSaid(t, esc, 13);
     const move = this.turned(a.address, seen.state);
     let right;
-    if (said) right = said;
-    else if (faded && !away(seen.state)) right = line(div(), 18).flex_none().text_size(13).text_color(meta).child(age(now - since));
+    if (faded && !away(seen.state)) right = line(div(), 18).flex_none().text_size(13).text_color(meta).child(age(now - since));
     else if (seen.state === "working") {
       this.counting = true;
       right = stateMark(t, "working", { word: seen.since ? elapsed(now - seen.since) : STATES.working.word, move });
-    } else right = stateMark(t, seen.state, quiet ? { ink: meta, move } : { move });
+    } else right = stateMark(t, seen.state, faded ? { ink: meta, move } : { move });
     const go = () => run("pane.focus", { pane: a.pane });
     const menu = at => (shell ? this.shellMenu(a, at) : this.menu(a, at));
     return this.keys.reach(t, v_flex().id(`agent-${a.address}`).rounded(10), { id: a.address, press: go, menu, ...reach })
@@ -406,7 +417,7 @@ export class AgentList {
       .child(line(h_flex(), 20).gap(10).items_center()
         .child(h_flex().w(20).flex_none().justify_center().when(faded, el => el.opacity(0.55)).child(pic ?? div().size(20)))
         .child(div().flex_1().min_w(0).truncate().text_size(14)
-          .when(!quiet, el => el.font_medium()).text_color(faded ? t.dim : t.foreground).child(name))
+          .when(!faded, el => el.font_medium()).text_color(faded ? t.dim : t.foreground).child(name))
         .child(right))
       .child(line(h_flex(), request ? 18 : 17).pl(30).items_center().text_size(13).text_color(meta).min_w(0)
         .child(svg("mods/workspace-chrome/monitor.svg").size(16).flex_none().text_color(meta).mr(5))
@@ -681,7 +692,20 @@ export class AgentList {
 
     const tall = rows => rows.reduce((sum, row) => sum + row.h, 0);
     const headers = shelves.filter(s => s.header).length * SHELF_ROW;
-    const given = allot((this.height ?? Infinity) - headers - 8, tall(main.rows), shelves.map(s => tall(s.rows)));
+    // What the window gave, in the px that rows are counted in.
+    const height = this.height === undefined ? Infinity : this.height / (settings().zoom ?? 1);
+    const room = height - headers - 8;
+    // The list and each open shelf end on a whole row; what is left over goes to
+    // the next row that fits in it, the list's first, and is empty after that.
+    const given = allot(room, tall(main.rows), shelves.map(s => tall(s.rows)))
+      // An open shelf always shows its first row.
+      .map((h, i) => (h === null ? null : Math.max(whole(shelves[i].rows, h), whole(shelves[i].rows.slice(0, 1), Infinity))));
+    const cut = given.some(h => h !== null) || tall(main.rows) > room;
+    const taken = () => given.reduce((sum, h, i) => sum + (h ?? Math.round(tall(shelves[i].rows))), 0);
+    const first = cut ? whole(main.rows, room - taken()) : null;
+    if (cut) shelves.forEach((s, i) => {
+      if (given[i] !== null) given[i] = whole(s.rows, given[i] + room - taken() - first);
+    });
     // What is on screen comes into view when it changes or its part does.
     const parts = [{ id: "rows", ...main }, ...shelves];
     const seat = parts.map(p => (p.active >= 0 ? `${p.id} ${p.active} ${p.rows.length}` : "")).join() + given.join();
@@ -694,7 +718,7 @@ export class AgentList {
     }
     // Where the shelves' rows are, for `beside`.
     this.tops = {};
-    let y = (this.height ?? 0) - 8;
+    let y = (this.height === undefined ? 0 : height) - 8;
     [...shelves].reverse().forEach((s, i) => {
       y -= given[shelves.length - 1 - i] ?? tall(s.rows);
       this.tops[s.id] = y;
@@ -706,8 +730,9 @@ export class AgentList {
         this.height = height;
         cx.notify();
       })
-      .child(v_flex().id("sheet-agents").flex_1().min_h(0).px(8).overflow_y_scrollbar().mode("hover").track_scroll(this.scrolls.rows)
+      .child(v_flex().id("sheet-agents").when(first === null, el => el.flex_1()).when(first !== null, el => el.flex_none().h(first)).min_h(0).px(8).overflow_y_scrollbar().mode("hover").track_scroll(this.scrolls.rows)
         .children(main.rows.map(row => row.el)))
+      .when(first !== null, el => el.child(div().flex_1()))
       .children(shelves.flatMap(({ id, header, open, rows }, i) => [
         ...(header ? [h_flex().flex_none().px(8).child(header.flex_1())] : []),
         ...(rows.length ? [v_flex().id(`shelf-rows-${id}`).flex_none().px(8).h(given[i] ?? Math.round(tall(rows)))

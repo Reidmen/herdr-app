@@ -198,9 +198,13 @@ test("a row says what became of the Esc its menu sent", () => {
       const s = scene([{ key: "a", state: "working" }], { style, sent: { a: { at: Date.now() - sentAgo, turn: 1 } }, stored: { "shelf.working": "true" } });
       return texts(s.draw().find((r: any) => r.nid === "agent-a"));
     };
-    expect(row(100)).toContain("Esc sent");
-    expect(row(5000)).toContain("Still working");
-    expect(row(5000)).not.toContain("40:00");
+    // Flat's row keeps the turn's time, as the guide draws it: the capsule over the pane says the rest.
+    if (style === "flat") for (const ago of [100, 5000]) expect(row(ago)).toEqual(["a", "40:00", "This computer", "lumen"]);
+    else {
+      expect(row(100)).toContain("Esc sent");
+      expect(row(5000)).toContain("Still working");
+      expect(row(5000)).not.toContain("40:00");
+    }
   }
 });
 
@@ -271,13 +275,13 @@ test("a row never says Stopped in place of a state that calls, its helper's too,
     const s = scene(spec, { style, down, sent: { "vps/a": { at: Date.now() - 4000, turn: 1 } }, stored: { "shelf.working": "true", "shelf.idle": "true", "idle.open": "true" } });
     const row = () => texts(s.draw().find((r: any) => r.nid === "agent-vps/a"));
     s.become("vps/a", "working");
-    expect(row(), style).toContain("Still working");
+    expect(row().includes("Still working"), style).toBe(style === "card");
     s.down.push("vps");
     expect(row(), style).toContain("Offline");
     expect(row(), style).not.toContain("Still working");
     s.down.pop();
     s.become("vps/a", "idle");
-    expect(row(), style).toContain("Stopped");
+    expect(row().includes("Stopped"), style).toBe(style === "card");
     s.become("vps/a", "blocked");
     expect(row(), style).toContain("Permission");
     expect(row(), style).not.toContain("Stopped");
@@ -369,12 +373,16 @@ test("flat: a shell is a quiet row in Idle with its age, and the last mark on th
   expect(s.orders[0]).toEqual(["ask"]);
 });
 
-test("flat: a stopped agent goes to Idle at once and says Stopped there, under a closed shelf too", () => {
+test("flat: a stopped agent goes to Idle at once and rests there with its age, under a closed shelf too", () => {
   const s = scene([{ key: "a", state: "idle" }, { key: "b", state: "done" }], { sent: { a: { at: Date.now() - 100, turn: 0 } } });
   s.become("a", "done");
   const rows = s.draw();
   expect(s.names(rows)).toEqual(["agent-b", "agent-shelf-idle", "agent-a"]);
-  expect(texts(rows[2])).toContain("Stopped");
+  // Grey mark and name, and its age where the state was; its pane's header says Stopped.
+  expect(texts(rows[2])).toEqual(["a", expect.stringMatching(/^(now|\d+[mhd])$/), "This computer", "lumen"]);
+  const name = all(rows[2]).find((n: any) => n.kids.includes("a"));
+  expect([call(name, "text_color")[0], call(name, "font_medium")]).toEqual([undefined, undefined]);
+  expect(all(rows[2]).some((n: any) => call(n, "opacity")?.[0] === 0.55)).toBe(true);
 });
 
 test("rows and shelves answer to the keyboard: arrows move, the ring follows, shelves open and close", () => {
@@ -417,4 +425,40 @@ test("rows and shelves answer to the keyboard: arrows move, the ring follows, sh
 test("flat: a cut name is whole in its tooltip, with what is asked", () => {
   const { draw } = scene(EVERY, { down: ["vps"] });
   expect(call(draw()[0], "tooltip")[0]).toBe("ask · This computer · Edit test_retry.py");
+});
+
+test("flat: the list and every open shelf end on a whole row, at any height", () => {
+  const whole = loadMod("defaults/mods/sheet-side/agents.js", "whole", {});
+  const rows = [57.5, 57.5, 80.3, 57.5].map(h => ({ h }));
+  expect([0, 57, 58, 114, 115, 194, 195, 252, 253, 999].map(room => whole(rows, room))).toEqual([0, 0, 58, 58, 115, 115, 195, 195, 253, 253]);
+  // The guide's own window with every shelf open: one idle agent is not cut away.
+  const few = scene([...["d1", "d2", "d3", "d4"].map((key): Agent => ({ key, state: "done" })), ...["w1", "w2", "w3", "w4", "w5"].map((key): Agent => ({ key, state: "working" })), { key: "i1", state: "idle" }],
+    { height: 500, stored: { "shelf.working": "true", "shelf.idle": "true" } }).list.flatList({});
+  expect(call(part(few, "shelf-rows-idle"), "h")[0]).toBe(58);
+  const many = Array.from({ length: 40 }, (_, i): Agent => ({ key: `a${i}`, state: i < 14 ? "done" : i < 28 ? "working" : "idle" }));
+  for (const height of [480, 533, 600, 622, 901]) {
+    const { list } = scene(many, { height, stored: { "shelf.working": "true", "shelf.idle": "true" } });
+    const tree = list.flatList({});
+    let sum = 0;
+    for (const id of ["sheet-agents", "shelf-rows-working", "shelf-rows-idle"]) {
+      const h = call(part(tree, id), "h")[0];
+      sum += h;
+      expect(h, `${height} ${id}`).toBeGreaterThan(0);
+      expect(Number.isInteger(h / 57.5) || Number.isInteger((h - 0.5) / 57.5), `${height} ${id}: ${h}`).toBe(true);
+    }
+    // Two shelves' lines, and less than a row left over.
+    const room = height - 64 - 8;
+    expect(sum).toBeLessThanOrEqual(room);
+    expect(room - sum).toBeLessThan(58);
+  }
+});
+
+test("card: a long space name and a long agent name share the row", () => {
+  const { list, draw } = scene([{ key: "a", state: "blocked", kind: "permission" }], { style: "card" });
+  draw();
+  const agent = { address: "a", pane: "p-a", space_name: "a space with a long name", pinned: false, focused: false };
+  const row = list.row({}, agent, { label: "Flaky test", detail: "Flaky test" }, { state: "permission" }, [], NOW, true, false, false);
+  const names = all(row).filter((n: any) => call(n, "truncate"));
+  expect(names.length).toBe(2);
+  for (const name of names) expect([call(name, "flex_initial") !== undefined, call(name, "min_w")[0], call(name, "flex_1")]).toEqual([true, 0, undefined]);
 });

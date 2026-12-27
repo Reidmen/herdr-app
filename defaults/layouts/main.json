@@ -87,6 +87,7 @@
             "background": "hairline",
             "content": {
               "pane": {
+                "veil": null,
                 "header": {
                   "height": 39
                 }

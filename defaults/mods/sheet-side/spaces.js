@@ -43,7 +43,7 @@ const RAIL_CELL = 32;
 const SIDE_MIN = 48;
 // The heights of Flat's rows, as the agents' list has them (agents.js), and about
 // that of a machine that needs a hand.
-const ROW = 57.5, SHELF = 32, NOTICE = 40;
+const ROW = 57.5, SHELF = 32, NOTICE = 32;
 
 // Spaces by their most urgent state, a worktree with its checkout; the order the
 // person made holds among equals.
@@ -487,9 +487,12 @@ export class SpaceList {
         this.save("machines.folded", [...this.folded]);
         cx.notify();
       };
+      // Flat's rows, a notice and Settings say why a machine is away. That its agents
+      // stop with the connection is said nowhere else.
+      if (notices) return connected && m && machine?.keeps_running_after_logout === false ? [this.stops(t, m)] : [];
       const troubled = Boolean(m) && (!connected || Boolean(login) || machine?.keeps_running_after_logout === false);
       // Only what is drawn is a stop for the keyboard.
-      const stop = (el, item, corner) => (notices && !troubled ? el : this.keys.reach(t, el, item, corner));
+      const stop = (el, item, corner) => this.keys.reach(t, el, item, corner);
       const head = stop(h_flex().id(`machine-${m ?? "local"}`).rounded(6), { id: `machine ${m ?? ""}`, press: fold, open: collapsed ? undefined : !folded }, 6).h(26).flex_none().px(collapsed ? 0 : 8).gap(7).items_center().text_size(11).text_color(t.dim)
         .accessibility_label(machineName(m))
         .when(collapsed, el => el.mt(4).w(RAIL_CELL).justify_center().rounded(6).tooltip(login ? `${m} · ${STATES.refused.word}. Click to log in.` : m ? `${m} · ${connected ? "connected" : word}` : here()))
@@ -516,10 +519,10 @@ export class SpaceList {
           .when(connected, el => el.child(div().id(`machine-add-${m ?? "local"}`).flex_none().px(4).rounded(4).hover(s => s.bg(t.hover).text_color(t.foreground))
             .accessibility_label(`New space on ${machineName(m)}`).tooltip(`New space on ${machineName(m)}`)
             .on_click((_e, cx) => { cx.stop_propagation(); run("space.new", { machine: m ?? "" }); }).child(svg("mods/workspace-chrome/plus.svg").size(16))))
-          .when(!notices, el => el.child(div().size(6).rounded(3).flex_none().bg(connected ? t.ansi2 : t.dim))
-            .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(16).flex_none())));
+          .child(div().size(6).rounded(3).flex_none().bg(connected ? t.ansi2 : t.dim))
+            .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(16).flex_none()));
       const add = () => run("space.new", { machine: m ?? "" });
-      const vacant = !notices && !folded && !mine.length && !loading(m);
+      const vacant = !folded && !mine.length && !loading(m);
       const empty = (vacant ? this.keys.reach.bind(this.keys) : (_t, el) => el)(t, h_flex().id(`machine-new-${m ?? "local"}`).rounded(7), { id: `new ${m ?? ""}`, press: add }, 7).h(28).flex_none().px(collapsed ? 0 : 8).gap(7).items_center()
         .text_size(12).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
         .on_click(add)
@@ -532,13 +535,24 @@ export class SpaceList {
       const cell = collapsed ? railCell : (el) => el;
       const guidance = !collapsed && login ? [h_flex().px(8).pt(2).pb(6).flex_none().justify_end()
         .child(pill(t, `machine-login-${m}`, "key-round", "Log in", (_e, cx) => { cx.stop_propagation(); logIn(m); }, { small: true }))] : [];
-      if (notices) return troubled ? [head, ...guidance] : [];
       const items = [cell(head), ...guidance, ...(folded ? [] : mine.length ? mine.map(draw) : [loading(m) ? loadingRow(m) : cell(empty)])];
       const first = folded ? -1 : mine.findIndex(r => r.w.active);
       if (first >= 0) this.activeAt = before + 1 + guidance.length + first;
       before += items.length;
       return items;
     });
+  }
+
+  // Flat's one line about a machine that is well: its agents end with the
+  // connection. It is drawn as a shelf is, and leads to the fix.
+  stops(t, m) {
+    const said = "Agents stop when you disconnect";
+    const fix = () => openOverlay({ mod: "machine-add", kind: "dialog", width: 620, modal: true, props: { tab: "ssh" } });
+    return this.keys.reach(t, h_flex().id(`machine-logout-${m}`).rounded(10), { id: `machine ${m}`, press: fix }).h(NOTICE).flex_none().px(12).gap(10).items_center()
+      .text_size(13).text_color(t.dim).cursor_pointer().hover(s => s.bg(t.hover)).role("button")
+      .accessibility_label(`${m}: ${said}`).tooltip(`${m}: ${said}. Click for the fix.`).on_click(fix)
+      .child(svg("mods/workspace-chrome/alert-triangle.svg").size(16).flex_none().text_color(t.blocked))
+      .child(h_flex().flex_1().min_w(0).gap(4).child(div().min_w(0).truncate().child(m)).child(div().flex_none().child("agents stop on disconnect")));
   }
 
   // Only what's unusual, after the name: "herdr \u00b7 spike \u21912 \u21931". The repo or

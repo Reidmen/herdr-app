@@ -205,7 +205,9 @@ tabs, pane headers and the peek use one glyph and word per state; the
 `reason.js` file those mods carry (identical copies) is the only place that
 maps it. A theme's `ask` and `error` colors are optional: `blocked` stands
 in. Right-click an agent row for Pin, Mark read and, while it works, Send
-Esc; the row then says Esc sent, Still working or Stopped. Every shipped
+Esc. Card's row then says Esc sent, Still working or Stopped; Flat's keeps the
+turn's time until the agent stops, then rests with its age, and the pane's header
+says Stopped for a while, then Idle. Every shipped
 mod that shows a state reads it from `reason.js`, the other layouts' too.
 A changed state and a shelf's rows move into
 place once (`motion.js`: opacity, left and top, and a new glyph grows in); Herdr brings a notice and
@@ -247,14 +249,15 @@ its hairline until you resize it) from the panes. The sidebar's top row is Searc
 fold or hide the sidebar) and New; there is no
 footer. Spaces is a shelf under the agents, sorted by state (your own order
 holds among equals): each row has the state that
-matters most, the machine, the branch and one count, spaces without an
-agent fold under Empty spaces, and only a machine that needs a hand gets a
-header, which stays in sight while the shelf is closed. The tab row is a breadcrumb (project, then the tab or tabs, then
+matters most, the machine, the branch and one count, and spaces without an
+agent fold under Empty spaces. A machine that is away has no line there (its rows, a
+notice and Settings say it); one whose agents stop when you disconnect has, also while
+the shelf is closed. The list and each open shelf end on a whole row. The tab row is a breadcrumb (project, then the tab or tabs, then
 New) with Changes at the right; while its panel is open and files changed, that
 button reads "2 files +24 -6" (lines of new, untracked files not counted), and New gives up its word for that. In a narrow
 window whole tabs go behind a count, and the project keeps eight letters; where that leaves the
 shown tab no name, New goes, then the counts, then the project, never Changes. Git counts the changes only while that panel is open.
-Pane headers leave out folder and branch,
+Pane headers leave out folder and branch, no pane is dimmed (`veil` is Card's),
 and call an agent what its row does (`name.js`): the pane's name, else what
 its title says, else the tab's name, else the program. An unnamed tab, the
 alert and the close question use the pane's name too. The lists take the keyboard: `pane.go` left from the leftmost pane goes there, the

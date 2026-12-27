@@ -4,7 +4,7 @@ import { panes, spaces, props, run, theme, home, openOverlay, layout, layoutOpti
 import { agentName } from "./name.js";
 import { alpha, circle } from "./button.js";
 import { under } from "./menu-panel.js";
-import { tick, watch } from "./esc.js";
+import { SAYS, tick, watch } from "./esc.js";
 import { elapsed, reader, stateMark } from "./reason.js";
 import { Entrances, grown } from "./motion.js";
 
@@ -60,10 +60,12 @@ export default class Pane extends View {
   }
 
   // The pane's state: its glyph and word, or the ring with how long the turn has run.
-  statusMark(t, terminal, seen) {
+  // Flat says "Stopped" for a while after the person's Esc, then Idle.
+  statusMark(t, terminal, seen, stopped) {
     this.counting = seen.state === "working";
-    if (!seen.state || seen.state === "seen" || seen.state === "idle") return null;
-    const word = seen.state === "working" && seen.since ? elapsed(Date.now() - seen.since) : undefined;
+    if (!seen.state || seen.state === "seen") return null;
+    if (seen.state === "idle" && layoutOptions().style !== "flat") return null;
+    const word = seen.state === "working" && seen.since ? elapsed(Date.now() - seen.since) : stopped && seen.state === "idle" ? SAYS.stopped[1] : undefined;
     // A state that changed brings its new glyph in where it stands.
     const move = grown(`turned-${terminal}`, this.motion?.of("state", seen.state));
     return stateMark(t, seen.state, word ? { word, move } : { move });
@@ -81,7 +83,7 @@ export default class Pane extends View {
     const title = p.title && p.title !== p.terminal && !/^t\d+$/.test(p.title) ? p.title : null;
     const seen = reader(agents(), terminals(), machines(), shared("machines.link"), Date.now())(p.terminal);
     // The note over the pane says what an Esc is doing (esc.js); the header keeps the state.
-    watch(this, p.terminal, seen);
+    const stopped = watch(this, p.terminal, seen) === "stopped";
     // Flat names the folder and branch once, in the breadcrumb and the space's row.
     const flat = layoutOptions().style === "flat";
     // Flat never dims a mark in a header: one that isn't focused is only greyer.
@@ -90,7 +92,7 @@ export default class Pane extends View {
     const tab = flat && p.program?.agent ? spaces().flatMap(s => s.tabs).find(c => c.id === p.tab) : null;
     const name = flat && p.program?.agent ? agentName(p, p.name, tab?.name)
       : p.name || ((p.program?.agent || p.program?.shell) && p.program.name) || title || p.program?.name || "terminal";
-    const state = this.statusMark(t, p.terminal, seen);
+    const state = this.statusMark(t, p.terminal, seen, stopped);
     return h_flex()
       .id(`pane-head-${pane}`)
       .size_full()
