@@ -162,26 +162,17 @@ test("a turn the person ended with Esc is marked as looked at and stopped, once;
   expect(world.labels.length).toBe(1);
 });
 
-test("a machine whose adding was called off is taken out when hc adds it after all, also with the page closed", async () => {
-  const { store, world, cx, AWAY, keeper, settle } = app();
-  world.slots.push({ name: "vps", layout: "ready" });
-  world.listed = [{ name: "vps", state: "connected" }];
-  const start = Date.now();
-  store["machines.unwanted"] = { "me@box": start };
-  const k = keeper();
-  await settle();
-  // Not there yet: looked for again soon, though every machine is well.
-  expect([world.removed, store["machines.unwanted"]]).toEqual([[], { "me@box": start }]);
-  world.listed.push({ name: "box", target: "me@box", state: "connected" } as Machine);
-  k.look(cx, start + AWAY + 100);
-  await settle();
-  expect([world.removed, store["machines.unwanted"]]).toEqual([["box"], {}]);
-  // hc has its answer by then: a machine added later is the person's own.
-  store["machines.unwanted"] = { cloud: start };
-  k.look(cx, start + 60000);
-  await settle();
-  world.listed.push({ name: "cloud", state: "connected" });
-  k.look(cx, start + 80000);
-  await settle();
-  expect([world.removed, world.listed.map((m) => m.name)]).toEqual([["box"], ["vps", "cloud"]]);
+// What a machine is called says nothing of who added it: the page that asked hc
+// takes out what was called off, by hc's own answer (machine-add).
+test("the bar never takes a machine out, whatever an earlier run left behind", async () => {
+  for (const at of [Date.now(), Date.now() - 3 * 24 * 60 * 60 * 1000]) {
+    const { store, world, cx, WELL, keeper, settle } = app();
+    store["machines.unwanted"] = { studio: at };
+    const k = keeper();
+    await settle();
+    world.slots.push({ name: "studio", layout: "ready" });
+    world.listed.push({ name: "studio", target: "studio", state: "connected" } as Machine);
+    for (const after of [WELL + 10, 3 * WELL]) { k.look(cx, Date.now() + after); await settle(); }
+    expect([world.asked > 0, world.removed, world.listed.map((m) => m.name)]).toEqual([true, [], ["studio"]]);
+  }
 });

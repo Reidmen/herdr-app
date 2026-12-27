@@ -1011,8 +1011,8 @@ The main ones:
   Refused, Missing, Too old) with one sentence, the exact command to run with
   Copy command, and Retry. The page updates by itself once the machine is added
   from a terminal. While hc works it says for how long, with Cancel (or Escape): hc can't be
-  stopped, so a machine it adds within the next 35 s is taken out again (shared
-  `"machines.unwanted"`, target to when it began). When all passed it counts what runs there and offers its
+  stopped, so a machine it adds all the same is taken out again, by the name in hc's answer, also with the
+  page closed. A machine added in any other way stays. When all passed it counts what runs there and offers its
   spaces, else to open an agent that runs without one. Update remote cores older than 0.1.13 from Settings → Your herd so children started there end with their parent by default.
   When an added machine can't be reached, `mods/machine-notice` floats a notice
   at the lower right of the default layout ("vps is offline / Since 09:12" with

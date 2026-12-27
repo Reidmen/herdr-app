@@ -5,7 +5,6 @@
 // tabs), so it holds in every layout and right after a switch. They carry
 // copies of shared/keeper.js; no other mod writes
 // these keys or sets the badge.
-// A machine whose adding was called off (machine-add) and that hc added after all is taken out here.
 //   shared "machines.link":   machine -> hc's state, for reason.js's reader
 //   shared "machines.listed": [{ name, state, since_ms, temporary, network }]
 
@@ -17,8 +16,6 @@ import { badgeCount, linksOf, reader, report } from "./reason.js";
 export const AWAY = 2000, WELL = 10000;
 // How long after an Esc sent from Herdr (esc.js) the end of the turn is its doing.
 const STOPS = 30000;
-// How long `hc machine add` can still answer after it was called off: the app stops it at 30 s.
-const LATE = 35000;
 
 // Shared values are saved and redraw their readers: write only news.
 function publish(listed) {
@@ -44,32 +41,18 @@ export class Keeper {
     // What an earlier run left behind says nothing about now.
     if (!remote.length) return publish([]);
     const well = remote.every((m) => m.layout === "ready") && Object.values(shared("machines.link") ?? {}).every((s) => s === "connected");
-    const late = Object.keys(shared("machines.unwanted") ?? {}).length > 0;
-    if (this.asking || now - (this.asked ?? 0) < (well && !late ? WELL : AWAY)) return;
+    if (this.asking || now - (this.asked ?? 0) < (well ? WELL : AWAY)) return;
     this.asking = true;
     this.asked = now;
     cx.spawn(async () => {
       try {
         const r = await hc(["machine", "ls", "--json"]);
         if (r.code !== 0) return;
-        const listed = JSON.parse(r.stdout).machines ?? [];
-        await this.takeOut(listed, now);
-        publish(listed);
+        publish(JSON.parse(r.stdout).machines ?? []);
       } catch {} finally {
         this.asking = false;
       }
     });
-  }
-
-  async takeOut(listed, now) {
-    const unwanted = shared("machines.unwanted") ?? {};
-    const kept = {};
-    for (const [target, at] of Object.entries(unwanted)) {
-      const added = listed.find((m) => [m.target, m.name, m.host].includes(target));
-      if (added) await hc(["machine", "rm", added.name]).catch(() => null);
-      else if (now - at < LATE) kept[target] = at;
-    }
-    if (Object.keys(kept).length !== Object.keys(unwanted).length) setShared("machines.unwanted", kept);
   }
 
   // Called from the bar's render, which runs again whenever what it reads changes.

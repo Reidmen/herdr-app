@@ -138,26 +138,29 @@ test("while hc works only the first check is on its way: it answers once, at the
 
 // hc answers when the test says so.
 function slow(known: string[] = []) {
-  const answers: ((r: unknown) => void)[] = [], calls: string[][] = [], store: Record<string, any> = {}, timers: ((cx: any) => void)[] = [], tasks: Promise<unknown>[] = [];
+  const answers: ((r: unknown) => void)[] = [], calls: string[][] = [], store: Record<string, any> = {}, owners: unknown[] = [], timers: ((cx: any) => void)[] = [];
   const machines = known.map((name) => ({ name, target: name, state: "needs_login" }));
   const closed: unknown[] = [];
+  let held: Promise<unknown> = Promise.resolve();
+  const hold = () => { let go!: () => void; held = new Promise<void>((done) => { go = done; }); return go; };
   const MachineAdd = loadMod(path, "MachineAdd", {
     View: class {}, InputState: { new: () => ({ on() {}, focus() {}, set_value(v: string) { (this as any).v = v; }, value() { return (this as any).v; } }) },
     home: () => "/home/test", readTextFile: async () => null, shared: (k: string) => store[k], setShared: (k: string, v: unknown) => { store[k] = v; }, props: () => ({ tab: "ssh" }),
     exec: async () => ({ stdout: "" }), run() {}, ...drawing, closeOverlay: (id: unknown) => closed.push(id),
     hc: (args: string[]) => {
       calls.push(args);
-      if (args[1] === "add") return new Promise((done) => answers.push((r: any) => { if (r.code === 0) machines.push({ name: args[2], target: args[2], state: "connected" }); done(r); }));
-      if (args[1] === "rm") machines.splice(machines.findIndex((m) => m.name === args[2]), 1);
+      if (args[1] === "add") return new Promise((done) => answers.push((r: any) => { const name = args[2].split("@").pop()!; if (r.code === 0 && !machines.some((m) => m.name === name)) machines.push({ name, target: args[2], state: "connected" }); done(r.code === 0 ? { ...r, stdout: JSON.stringify({ name, target: args[2] }) } : r); }));
+      if (args[1] === "rm") return held.then(() => { machines.splice(machines.findIndex((m) => m.name === args[2]), 1); return { code: 0, stdout: "" }; });
       return Promise.resolve({ code: 0, stdout: JSON.stringify({ machines }) });
     },
   });
-  const cx: any = { notify() {}, stop_propagation() {}, focus_handle: () => ({ focus() {} }), spawn: (fn: any) => { tasks.push(fn(cx)); }, timer: { after() {}, every: (_ms: number, fn: any) => timers.push(fn) } };
-  const view = new MachineAdd();
-  view.init({}, cx);
-  const settle = async () => { while (tasks.length) await Promise.all(tasks.splice(0)); };
+  const cx: any = { notify() {}, stop_propagation() {}, focus_handle: () => ({ focus() {} }), spawn: (fn: any, options?: any) => { owners.push(options?.owner); fn(cx); }, timer: { after() {}, every: (_ms: number, fn: any) => timers.push(fn) } };
+  const open = () => { const page = new MachineAdd(); page.init({}, cx); return page; };
+  const view = open();
+  // All that can go on without an answer of hc's.
+  const settle = () => new Promise((done) => setTimeout(done, 1));
   const row = (id: string) => all(view.render()).find((n) => idOf(n) === id);
-  return { view, cx, answers, calls, store, machines, closed, settle, row, press: (id: string) => row(id).calls.find(([k]: [string]) => k === "on_click")[1][0](null, cx), names: () => machines.map((m) => m.name) };
+  return { view, open, hold, owners, cx, answers, calls, store, machines, closed, settle, row, press: (id: string) => row(id).calls.find(([k]: [string]) => k === "on_click")[1][0](null, cx), names: () => machines.map((m) => m.name) };
 }
 
 test("while hc works the page says for how long, and nothing of how far", async () => {
@@ -176,11 +179,10 @@ test("Cancel and Escape go back to the host, its name still there, and what hc a
     s.view.add("vps", s.cx);
     cancel(s);
     expect([s.view.step, s.view.typed, s.closed]).toEqual(["host", "vps", []]);
-    // Told to the layout's bar too, for when this page closes first.
-    expect(Object.keys(s.store["machines.unwanted"])).toEqual(["vps"]);
-    s.answers[0]({ code: 0, stdout: "{}" });
     await s.settle();
-    expect([s.names(), s.store["machines.unwanted"], s.view.step]).toEqual([[], {}, "host"]);
+    s.answers[0]({ code: 0 });
+    await s.settle();
+    expect([s.names(), s.view.step]).toEqual([[], "host"]);
     // Now Escape leaves.
     s.view.key({ key: "escape" }, s.cx);
     expect(s.closed).toHaveLength(1);
@@ -193,9 +195,70 @@ test("called off and wanted again, the host is asked for once and kept", async (
   s.view.add("vps", s.cx);
   s.press("ma-cancel");
   s.view.add("vps", s.cx);
-  s.answers[0]({ code: 0, stdout: "{}" });
   await s.settle();
-  expect([s.calls.filter((c) => c[1] === "add").length, s.names(), s.view.step, s.store["machines.unwanted"]]).toEqual([1, ["vps"], "connected", {}]);
+  s.answers[0]({ code: 0 });
+  await s.settle();
+  expect([s.calls.filter((c) => c[1] === "add").length, s.names(), s.view.step]).toEqual([1, ["vps"], "connected"]);
+});
+
+test("a machine is taken out by the name hc gave it, also after the page closed, and nothing is kept for later", async () => {
+  const s = slow();
+  await s.settle();
+  s.view.add("me@box", s.cx);
+  await s.settle();
+  // The task that waits for hc is no page's own, so closing the page doesn't end it.
+  expect(s.owners.filter((owner) => owner === null)).toHaveLength(1);
+  s.press("ma-cancel");
+  s.view.key({ key: "escape" }, s.cx);
+  s.answers[0]({ code: 0 });
+  await s.settle();
+  expect(s.calls.filter((c) => c[1] === "rm")).toEqual([["machine", "rm", "box"]]);
+  expect([s.names(), s.store]).toEqual([[], {}]);
+});
+
+test("a machine the person adds after calling one off is never taken out", async () => {
+  // Added in a terminal while hc was still at the one called off: hc refuses that one.
+  const s = slow();
+  await s.settle();
+  s.view.add("studio", s.cx);
+  await s.settle();
+  s.press("ma-cancel");
+  s.machines.push({ name: "studio", target: "studio", state: "connected" });
+  s.answers[0]({ code: 1, stdout: JSON.stringify({ error: { kind: "name_taken" } }) });
+  await s.settle();
+  expect([s.names(), s.calls.some((c) => c[1] === "rm")]).toEqual([["studio"], false]);
+  // Wanted again on a page opened anew: hc is asked once, and its answer is that page's.
+  const again = slow();
+  await again.settle();
+  again.view.add("studio", again.cx);
+  again.press("ma-cancel");
+  const page = again.open();
+  page.add("studio", again.cx);
+  await again.settle();
+  expect(again.answers).toHaveLength(1);
+  again.answers[0]({ code: 0 });
+  await again.settle();
+  expect([again.names(), page.step, again.calls.some((c) => c[1] === "rm")]).toEqual([["studio"], "connected", false]);
+});
+
+test("a host wanted again while it is being taken out is asked for anew after that", async () => {
+  const s = slow();
+  await s.settle();
+  s.view.add("vps", s.cx);
+  await s.settle();
+  s.press("ma-cancel");
+  const go = s.hold();
+  s.answers[0]({ code: 0 });
+  await s.settle();
+  s.view.add("vps", s.cx);
+  await s.settle();
+  expect(s.answers).toHaveLength(1);
+  go();
+  await s.settle();
+  expect([s.answers.length, s.names()]).toEqual([2, []]);
+  s.answers[1]({ code: 0 });
+  await s.settle();
+  expect([s.names(), s.view.step]).toEqual([["vps"], "connected"]);
 });
 
 test("Cancel never takes out a machine that was there before", async () => {
@@ -203,10 +266,10 @@ test("Cancel never takes out a machine that was there before", async () => {
   await s.settle();
   s.view.add("vps", s.cx);
   s.press("ma-cancel");
-  expect(s.store["machines.unwanted"]).toBeUndefined();
-  s.answers[0]({ code: 0, stdout: "{}" });
   await s.settle();
-  expect(s.calls.some((c) => c[1] === "rm")).toBe(false);
+  s.answers[0]({ code: 0 });
+  await s.settle();
+  expect([s.names(), s.calls.some((c) => c[1] === "rm")]).toEqual([["vps"], false]);
 });
 
 test("an answer that never came is a machine that did not answer", async () => {
