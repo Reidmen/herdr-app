@@ -103,6 +103,8 @@ export function linkOf(machine, slots, links) {
   if (layout !== "unavailable" && (!known || known === "connected")) return null;
   return known === "connecting" ? "reconnecting" : known === "needs_login" ? "refused" : "offline";
 }
+// The same three as a sentence, after the machine's name: "laptop is offline".
+export const LOST = { offline: "is offline", reconnecting: "is reconnecting", refused: "refused the key" };
 export const linksOf = listed => Object.fromEntries((listed.machines ?? []).map(m => [m.name, m.state]));
 export const machineOf = address => address.includes("/") ? address.split("/")[0] : null;
 

@@ -4,6 +4,7 @@ import { alpha } from "../button.js";
 import { mono } from "../ui.js";
 import { STATES, elapsed, hue, linkOf, machineOf } from "../reason.js";
 import { here } from "../here.js";
+import { logIn } from "../login.js";
 import { agents, hc, exec, run, updates, settings, shared, openOverlay, window } from "herdr";
 
 async function herdCommand(args) {
@@ -288,8 +289,7 @@ export const herdPage = {
         .child(h_flex().gap(8).flex_wrap()
           .child(this.button(t, `st-m-login-${m.name}`, "Log in", () => {
             this.closeWindow();
-            // On this computer (machine ""): the machine that refuses can't run it.
-            run("space.new", { machine: "", name: `Log in to ${m.name}`, argv: ["hc", "machine", "login", m.name] });
+            logIn(m.name);
           }, "primary", "key-round"))
           .child(this.copied.pill(t, `st-m-login-copy-${m.name}`, command, "Copy command", { small: true }))));
     }

@@ -56,14 +56,15 @@ export function cards(found) {
 }
 
 // The sentence of a card for several machines, and which they are.
-export function sums({ state, names }) {
-  const said = { offline: "are offline", connected: "are connected" }[state];
+export function sums({ state, names, tried }) {
+  const said = { offline: tried ? "are still offline" : "are offline", connected: "are connected" }[state];
   return [said ? `${names.length} machines ${said}` : words({ state })[0], names.join(", ")];
 }
 
-// The sentence and the line under it.
+// The sentence and the line under it. tried: when a Retry was in vain.
 export function words(notice) {
-  const { name, state, since } = notice;
+  const { name, state, since, tried } = notice;
+  if (state === "offline" && tried) return [`${name} is still offline`, `Tried ${tried}`];
   if (state === "offline") return [`${name} is offline`, since ? `Since ${since}` : null];
   if (state === "reconnecting") return ["Reconnecting", name];
   if (state === "refused") return ["Key refused", name];

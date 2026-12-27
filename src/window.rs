@@ -3757,13 +3757,20 @@ impl AppWindow {
     }
 
     fn command_error(&mut self, name: &str, error: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let spec = json!({"kind":"toast", "notification":{"title":failed_words(name),"body":self.why_away(error),"level":"error"}});
+        let (why, login) = self.why_away(error);
+        let spec = json!({"kind":"toast", "notification":{"title":failed_words(name),"body":why,"login":login,"level":"error"}});
         self.open_overlay(mods::new_overlay_id(), spec, window, cx);
     }
 
     /// A command's error in the words the rows use, when it is that the space's
-    /// machine can't be reached; the core's own name how it was dialed.
-    fn why_away(&self, error: &str) -> String {
+    /// machine can't be reached; the core's own name how it was dialed. With the
+    /// machine to log in to, where that is the way on.
+    fn why_away(&self, error: &str) -> (String, Option<String>) {
+        let refused = |machine: &str| (format!("{machine} refused the key."), Some(machine.to_owned()));
+        if let Some((machine, command)) = error.split_once(" needs login; run hc machine login ")
+            && machine == command {
+            return refused(machine);
+        }
         let machine = self.model.active_space().and_then(|s| s.machine.as_deref());
         match machine.and_then(|machine| self.away.get_key_value(machine)) {
             Some((machine, _)) if error.starts_with("cannot reach") => format!("{machine} is offline."),
@@ -10526,6 +10533,106 @@ export default class extends View {
             this.run("pane.zoom", json!({ "pane": "pb" }), window, cx);
             assert_eq!(this.model.focused_pane().as_deref(), Some("pb"));
             assert_eq!((this.veil(Some(0.5), "pa"), this.veil(Some(0.5), "pb")), (None, None), "a zoomed tab isn't veiled");
+        in_own_process("why_away");
+    }
+
+    #[gpui::test]
+    fn why_away(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("why_away") { return; }
+        let (view, cx) = open_window(cx, "unused", "", json!({ "id": "root", "type": "block", "content": { "tab": "active" } }));
+        view.update(cx, |this, _| {
+            this.model.add_space("s1", "one", "", crate::model::Tab::new("c1", "", "p1", "laptop/t1"));
+            this.model.space_mut("s1").unwrap().machine = Some("laptop".into());
+            this.model.active = Some("s1".into());
+            let dialed = "cannot reach /x/via-laptop: the connection closed";
+            this.note_away(&[json!({ "name": "laptop", "state": "unreachable" })]);
+            assert_eq!(this.why_away(dialed), ("laptop is offline.".into(), None));
+            // One cause, one wording, whichever way the core tells it, and the way on.
+            let refused = ("laptop refused the key.".to_owned(), Some("laptop".to_owned()));
+            assert_eq!(this.why_away("laptop needs login; run hc machine login laptop"), refused);
+            this.note_away(&[json!({ "name": "laptop", "state": "needs_login" })]);
+            assert_eq!(this.why_away(dialed), refused);
+            assert_eq!(this.why_away("no such tab"), ("no such tab".into(), None));
+        });
+    }
+
+    #[test]
+    fn a_notice_is_read_before_it_leaves() {
+        in_own_process("notices_read");
+    }
+
+    #[gpui::test]
+    fn notices_read(cx: &mut gpui::TestAppContext) {
+        use super::{ALERT, CARD_STAYS, Toasted};
+        use gpui::VisualTestContext;
+        use serde_json::json;
+        use std::time::{Duration, Instant};
+        if !running_alone("notices_read") { return; }
+        let (view, cx) = open_window(cx, "unused", "", json!({ "id": "root", "type": "block", "content": { "tab": "active" } }));
+        let tell = |cx: &mut VisualTestContext, id: &str, level: &str| view.update_in(cx, |this, window, cx| {
+            this.open_overlay(id.into(), json!({ "kind": "toast", "notification": { "title": id, "level": level } }), window, cx);
+        });
+        // `gone` later, as the clock would have it.
+        let later = |cx: &mut VisualTestContext, gone: Duration| {
+            view.update_in(cx, |this, window, cx| {
+                this.toasts_at -= gone;
+                for o in &mut this.overlays {
+                    if let Some(at) = &mut o.expires { *at -= gone; }
+                    if let Toasted::Card(Some(at)) = &mut o.toast { *at -= gone; }
+                }
+                this.toasts_open = this.toasts_open.map(|at| at - gone);
+                this.poll(window, cx);
+            });
+            cx.executor().advance_clock(super::arrive::FOLD);
+            cx.run_until_parked();
+            // The next look, once what folded is in the pill.
+            view.update_in(cx, |this, window, cx| this.poll(window, cx));
+        };
+        let left = |cx: &mut VisualTestContext| view.update(cx, |this, _| this.overlays.iter()
+            .map(|o| (o.id.clone(), o.toast != Toasted::Folded)).collect::<Vec<_>>());
+        let is = |list: &[(&str, bool)]| list.iter().map(|(id, card)| (id.to_string(), *card)).collect::<Vec<_>>();
+
+        // "Copied" right after a failure: the failure has the card again, then waits in the pill.
+        tell(cx, "Commit failed", "error");
+        tell(cx, "Copied", "info");
+        assert_eq!(left(cx), is(&[("Commit failed", false), ("Copied", true)]));
+        later(cx, Duration::from_secs(6));
+        assert_eq!(left(cx), is(&[("Commit failed", true)]));
+        later(cx, CARD_STAYS + Duration::from_secs(1));
+        later(cx, Duration::from_secs(600));
+        assert_eq!(left(cx), is(&[("Commit failed", false)]), "nobody saw it: it stays");
+        // Opened, it was seen: it goes with the list.
+        view.update(cx, |this, _| this.toasts_open = Some(Instant::now() + CARD_STAYS));
+        later(cx, Duration::from_secs(1));
+        assert_eq!(left(cx).len(), 1);
+        later(cx, CARD_STAYS);
+        assert!(left(cx).is_empty());
+
+        // Four at once are read one after another, each in its own time.
+        for id in ["a", "b", "c", "d"] { tell(cx, id, "info"); }
+        for (n, id) in ["d", "c", "b", "a"].into_iter().enumerate() {
+            let shown = left(cx).into_iter().filter(|(_, card)| *card).map(|(id, _)| id).collect::<Vec<_>>();
+            assert_eq!((shown, left(cx).len()), (vec![id.to_owned()], 4 - n));
+            later(cx, Duration::from_secs(4));
+            assert_eq!(left(cx).len(), 4 - n, "{id} has its five seconds");
+            later(cx, Duration::from_secs(2));
+        }
+        assert!(left(cx).is_empty());
+
+        // The keyboard on a failure's card: seen, so it leaves in its time.
+        tell(cx, "Could not end zsh", "error");
+        view.update_in(cx, |this, window, cx| this.overlays[0].focus.focus(window, cx));
+        later(cx, Duration::from_secs(1));
+        cx.update(|window, cx| window.blur(cx));
+        later(cx, CARD_STAYS + Duration::from_secs(1));
+        assert!(left(cx).is_empty());
+
+        // An alert that a notice pushed aside is counted, not shown again by itself.
+        tell(cx, &format!("{ALERT}t1"), "warning");
+        tell(cx, "Copied", "info");
+        later(cx, Duration::from_secs(6));
+        assert_eq!(left(cx), is(&[("alert:t1", false)]));
         }));
     }
 

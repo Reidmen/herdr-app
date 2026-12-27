@@ -72,14 +72,15 @@ const texts = (n: any): string[] => (typeof n === "string" ? [n] : n?.kids?.flat
 // The block itself, over what the layout's bar keeps in "machines.listed".
 function block() {
   const store: Record<string, any> = {}, asked: string[][] = [], ran: [string, unknown][] = [], pills: Record<string, () => void> = {};
-  const world = { slots: up as any[] };
+  const world = { slots: up as any[], answer: async () => ({ code: 0 }) as { code: number } };
   const names = {
     View: class {}, div: () => el("div"), h_flex: () => el("h_flex"), v_flex: () => el("v_flex"), svg: (p: string) => el("svg", p),
     theme: () => ({}), checking: () => false, window: () => ({ visible: true }), machines: () => world.slots, shared: (k: string) => store[k],
-    setShared: () => { throw new Error("the notice only reads"); }, run: (name: string, args: unknown) => ran.push([name, args]), hc: async (args: string[]) => { asked.push(args); return { code: 0 }; },
+    setShared: () => { throw new Error("the notice only reads"); }, run: (name: string, args: unknown) => ran.push([name, args]), hc: async (args: string[]) => { asked.push(args); return world.answer(); },
     pill: (_t: unknown, _id: string, _icon: string, label: string, press: () => void) => { pills[label] = press; return el("pill").child(label); },
+    circle: (_t: unknown, id: string, _icon: string, label: string, press: () => void) => { pills[label] = press; return el("circle").id(id); }, focused: () => ({ pane: "p1" }),
   };
-  const View = new Function(...Object.keys(names), `${["reason.js", "machine.js", "notices.js", "main.js"].map((f) => strip(read(`machine-notice/${f}`)).replace(/^default /m, "")).join("\n")}\nreturn MachineNotice;`)(...Object.values(names));
+  const View = new Function(...Object.keys(names), `${["reason.js", "machine.js", "login.js", "notices.js", "main.js"].map((f) => strip(read(`machine-notice/${f}`)).replace(/^default /m, "")).join("\n")}\nreturn MachineNotice;`)(...Object.values(names));
   const view = new View();
   view.init({}, { timer: { every() {} }, spawn() {}, notify() {} });
   return { view, store, world, asked, ran, pills };
@@ -156,4 +157,35 @@ test("a long name gives way before what is said of it, and keeps the part that t
   // Alone it has no such part: its end goes, what is said of it stays.
   const lone = "a-machine-with-a-name-of-its-own";
   expect(texts(shown([lone]).view.render()).slice(0, 2)).toEqual([lone, "\u00a0is offline"]);
+});
+
+test("a Retry in vain says so, with the time it tried", async () => {
+  for (const answer of [async () => ({ code: 255 }), async () => { throw Error("timed out"); }]) {
+    const { view, pills, store, world } = shown(["laptop"]);
+    let done!: () => void;
+    const dialed = new Promise<void>((resolve) => { done = resolve; });
+    const cx = { notify() {}, spawn: (fn: any) => fn(cx).then(done) };
+    const dial = view.retry.bind(view);
+    view.retry = (name: string, cx: unknown) => { world.answer = answer; dial(name, cx); };
+    (pills.Retry ?? (view.render(), pills.Retry) as any)({}, cx);
+    // While it dials the card is the one for that.
+    expect(texts(view.render())).toEqual(["Reconnecting", "laptop", "Retry"]);
+    await dialed;
+    expect(texts(view.render())).toEqual(["laptop is still offline", expect.stringMatching(/^Tried \d\d:\d\d$/), "Retry"]);
+    // Once it was back, the next time it goes is a new one.
+    store["machines.listed"] = machine("connected");
+    world.slots = up;
+    view.render();
+    expect(view.tried).toEqual({});
+  }
+  expect(N.words({ name: "laptop", state: "offline", since: "09:12" })).toEqual(["laptop is offline", "Since 09:12"]);
+});
+
+test("Escape in the notice gives the keyboard back to the terminal", () => {
+  const { view, ran } = shown(["laptop"]);
+  const press = view.render().calls.find(([k]: [string]) => k === "on_key_down")[1][0];
+  press({ key: "a" }, { stop_propagation() {} });
+  expect(ran).toEqual([]);
+  press({ key: "escape" }, { stop_propagation() {} });
+  expect(ran).toEqual([["pane.focus", { pane: "p1" }]]);
 });

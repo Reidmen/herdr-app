@@ -53,7 +53,7 @@ const app = {
 };
 const load = (path: string, result: string, given: Record<string, unknown> = {}) => loadMod(`defaults/${path}`, result, { ...gpui, ...app, surfaces: () => ({}), ...given });
 const cx = { focus_handle: () => ({ focus() {}, is_focused: () => false }), timer: { after() {}, every() {} }, spawn() {}, notify() {}, bind_keys() {}, stop_propagation() {} };
-const made = (Class: any) => { const view = new Class(); view.init({}, cx); return view; };
+const made = (Class: any) => { const view = new Class(); view.init?.({}, cx); return view; };
 
 const C = load("mods/picker/controls.js", "{ segmented, toggle, finder, field, nothing }");
 const Settings = load("frame/settings/main.js", "Settings");
@@ -68,7 +68,7 @@ const question = () => made(load("mods/confirm/main.js", "Confirm", {
   terminals: () => [{ address: "t1", state: "live", program: { ...claude, name: "Codex" }, report: { state: "working" }, labels: {} }],
   props: () => ({ title: "Close this pane?", command: { name: "pane.close" }, ends: [{ terminal: "t1", name: "Codex (Add retry jitter)", state: "working" }] }),
 })).render();
-const notice = (state: string) => new (load("mods/machine-notice/main.js", "MachineNotice"))().card.call({ retrying: {}, hidden: {}, action: load("mods/machine-notice/main.js", "MachineNotice").prototype.action }, t, { names: ["laptop"], state, since: "09:12" });
+const notice = (state: string) => new (load("mods/machine-notice/main.js", "MachineNotice"))().card.call({ retrying: {}, tried: {}, hidden: {}, action: load("mods/machine-notice/main.js", "MachineNotice").prototype.action }, t, { names: ["laptop"], state, since: "09:12" });
 const connect = () => made(load("mods/machine-add/main.js", "MachineAdd"));
 
 const TABLE: [string, () => unknown, unknown][] = [
@@ -169,7 +169,7 @@ test("a close question follows what became of its programs: ended ones say so, a
 
 test("Copied goes back to Copy", () => {
   const timers: [number, (cx: any) => void][] = [];
-  const { Copied, COPIED_MS } = load("mods/toast/copied.js", "{ Copied, COPIED_MS }");
+  const { Copied, COPIED_MS } = load("frame/settings/copied.js", "{ Copied, COPIED_MS }");
   const copied = new Copied({ after: (ms: number, then: any) => { timers.push([ms, then]); return { cancel() {} }; } });
   const label = () => words(copied.pill(t, "c", "hc machine login vps", "Copy command"));
   expect(label()).toBe("Copy command");
@@ -192,6 +192,43 @@ test("Retry is off while the machine is being dialled", () => {
 test("the alert says what is asked only when the row does", () => {
   expect(words(toast("Edit tests/test_retry.py"))).toContain("Edit tests/test_retry.py");
   expect(words(toast())).toBe("Flaky test|Permission|Review");
+});
+
+// A notice as notify() posts it, and what its buttons did.
+function notified(props: Record<string, unknown>) {
+  const did: unknown[] = [];
+  const drawn = made(load("mods/toast/main.js", "Toast", { props: () => ({ overlay: "n1", fitHeight: true, ...props }), run: (...a: unknown[]) => did.push(a), closeOverlay: (id: string) => did.push(id) })).render();
+  return { drawn, did };
+}
+
+test("an error notice leads with the error glyph and can be put away, others by their level", () => {
+  const { drawn, did } = notified({ level: "error", title: "Commit failed", body: "lint" });
+  expect([icon(drawn).args[0], last(icon(drawn), "text_color")]).toEqual(["mods/workspace-chrome/alert-circle-filled.svg", "error"]);
+  expect(words(drawn)).toBe("Commit failed|lint");
+  const hide = byId(drawn, "toast-hide");
+  // A real button: Tab stops there and shows its ring.
+  expect([hide.tag, has(hide, "focus_ring"), last(hide, "accessibility_label")]).toEqual(["button", true, "Hide this notice"]);
+  press(hide);
+  expect(did).toEqual(["n1"]);
+  const made_ = notified({ level: "success", title: "Committed in repo-a" }).drawn;
+  expect([icon(made_).args[0], byId(made_, "toast-hide")]).toEqual(["mods/workspace-chrome/circle-check-filled.svg", undefined]);
+  expect(icon(notified({ title: "Copied" }).drawn)).toBeUndefined();
+});
+
+test("a command a machine refused says what it did not do, why in the row's words, and offers Log in", () => {
+  const login = [["space.new", { machine: "", name: "Log in to laptop", argv: ["hc", "machine", "login", "laptop"] }], "n1"];
+  for (const props of [{ body: "laptop refused the key.", login: "laptop" }, { body: "laptop needs login; run hc machine login laptop" }]) {
+    const { drawn, did } = notified({ level: "error", title: "Could not close the pane", ...props });
+    expect(words(drawn)).toBe("Could not close the pane|laptop refused the key.|Log in");
+    expect([byId(drawn, "toast-login").tag, has(byId(drawn, "toast-login"), "focus_ring")]).toEqual(["button", true]);
+    press(byId(drawn, "toast-login"));
+    expect(did).toEqual(login);
+  }
+});
+
+test("Review is a button Tab stops at", () => {
+  const review = byId(toast(), "toast-review");
+  expect([review.tag, has(review, "focus_ring")]).toEqual(["button", true]);
 });
 
 test("no key is listed by its command's id, and one action has one row with all its keys", () => {

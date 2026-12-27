@@ -12,6 +12,7 @@ import { here, machineName } from "./here.js";
 import { ListKeys } from "./list-keys.js";
 import { machineLabel } from "./machine.js";
 import { FIT } from "./menu-panel.js";
+import { logIn } from "./login.js";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 // `ps`: panes(), read once by the caller (each read copies every pane).
@@ -470,12 +471,12 @@ export class SpaceList {
       const connected = !m || (!link && (ready || machine?.state === "connected"));
       const word = link ? STATES[link].word : (machine?.state ?? "asleep").replace(/_/g, " ");
       const rebuilt = this.rebuilt(machine) || !!repair;
-      const login = machine?.state === "needs_login" ? `hc machine login ${m}` : null;
+      const login = machine?.state === "needs_login";
       const folded = this.folded.has(m);
       const icon = svg("mods/workspace-chrome/monitor.svg").size(16).flex_none();
       const badge = div().absolute().right(-3).bottom(-2).size(6).rounded(3).border_1().border_color(t.chrome).bg(connected ? t.ansi2 : t.dim);
       const fold = cx => {
-        if (collapsed && login) { run("app.settings", { section: "machines" }); return; }
+        if (collapsed && login) { logIn(m); return; }
         folded ? this.folded.delete(m) : this.folded.add(m);
         this.save("machines.folded", [...this.folded]);
         cx.notify();
@@ -485,7 +486,7 @@ export class SpaceList {
       const stop = (el, item, corner) => (notices && !troubled ? el : this.keys.reach(t, el, item, corner));
       const head = stop(h_flex().id(`machine-${m ?? "local"}`).rounded(6), { id: `machine ${m ?? ""}`, press: fold, open: collapsed ? undefined : !folded }, 6).h(26).flex_none().px(collapsed ? 0 : 8).gap(7).items_center().text_size(11).text_color(t.dim)
         .accessibility_label(machineName(m))
-        .when(collapsed, el => el.mt(4).w(RAIL_CELL).justify_center().rounded(6).tooltip(login ? `${m} needs a login: run ${login}. Click for Copy.` : m ? `${m} · ${connected ? "connected" : word}` : here()))
+        .when(collapsed, el => el.mt(4).w(RAIL_CELL).justify_center().rounded(6).tooltip(login ? `${m} · ${STATES.refused.word}. Click to log in.` : m ? `${m} · ${connected ? "connected" : word}` : here()))
         .cursor_pointer().hover(s => s.bg(t.hover))
         .on_click((_e, cx) => fold(cx))
         .when(machine?.keeps_running_after_logout === false, el => el.child(div().id(`machine-logout-${m}`)
@@ -498,7 +499,7 @@ export class SpaceList {
           .when(Boolean(m), el => el.child(badge))))
         .when(!collapsed, el => el.child(machineLabel(m).flex_1())
           .when(Boolean(machine?.shadows_network), el => el.child(div().px(4).rounded(3).bg(t.raised).child("SSH")))
-          .when(!connected && !rebuilt && !login, el => el.child(div().flex_none().child(word)))
+          .when(!connected && !rebuilt, el => el.child(login ? stateMark(t, "refused") : div().flex_none().child(word)))
           .when(rebuilt, el => el.child(h_flex().flex_none().gap(3).items_center()
             .child(div().max_w(140).truncate().child(repair?.error || "rebuilt ·"))
             .child(div().id(`machine-connect-${m}`).text_color(repair?.error ? t.blocked : t.muted)
@@ -523,18 +524,8 @@ export class SpaceList {
         .when(!collapsed, el => el.child(svg("mods/workspace-chrome/plus.svg").size(16)).child("New space there"));
       if (!collapsed && rebuilt) { before += 1; return [head]; }
       const cell = collapsed ? railCell : (el) => el;
-      const guidance = !collapsed && login ? [v_flex().px(8).pb(6).gap(3).flex_none()
-        .child(div().text_size(11).text_color(t.blocked).child("needs a login: run"))
-        .child(h_flex().gap(5).items_center()
-          .child(div().flex_1().min_w(0).truncate().tooltip(login).text_size(11).text_color(t.muted).child(login))
-          .child(pill(t, `machine-login-copy-${m}`, "copy", this.copied === login ? "Copied" : "Copy command", (_e, cx) => {
-            cx.write_to_clipboard(login);
-            this.copied = login;
-            cx.notify();
-            // Said once, then it offers to copy again.
-            cx.timer.after(2000, cx => { if (this.copied === login) { this.copied = null; cx.notify(); } });
-          }, { small: true, done: this.copied === login })))] : [];
-      if (notices) return troubled ? [head, ...guidance] : [];
+      const guidance = !collapsed && login ? [h_flex().px(8).pt(2).pb(6).flex_none().justify_end()
+        .child(pill(t, `machine-login-${m}`, "key-round", "Log in", (_e, cx) => { cx.stop_propagation(); logIn(m); }, { small: true }))] : [];
       const items = [cell(head), ...guidance, ...(folded ? [] : mine.length ? mine.map(draw) : [loading(m) ? loadingRow(m) : cell(empty)])];
       const first = folded ? -1 : mine.findIndex(r => r.w.active);
       if (first >= 0) this.activeAt = before + 1 + guidance.length + first;

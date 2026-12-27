@@ -4,11 +4,12 @@
 // what the layout's bar keeps in shared "machines.listed" (keeper.js).
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { hc, machines, run, shared, theme, window, checking } from "herdr";
+import { focused, hc, machines, run, shared, theme, window, checking } from "herdr";
 import { STATES, hue } from "./reason.js";
-import { pill } from "./button.js";
+import { circle, pill } from "./button.js";
+import { logIn } from "./login.js";
 import { tellApart } from "./machine.js";
-import { cards, notices, sums, words } from "./notices.js";
+import { cards, clock, notices, sums, words } from "./notices.js";
 
 const icons = "mods/workspace-chrome/";
 // What Herdr leaves above and below a floating block (floats.rs).
@@ -20,22 +21,27 @@ export default class MachineNotice extends View {
   init(_props, cx) {
     this.seen = {};
     this.retrying = {}; // name -> true while a Retry is in flight
+    this.tried = {}; // name -> when the last Retry found it still away
     this.hidden = {}; // name -> the state whose notice was put away
     if (checking()) return;
     // A notice comes and goes with time too.
     cx.timer.every(1000, (cx) => { if (window()?.visible && Object.keys(this.seen).length) cx.notify(); });
   }
 
-  // Dial now, without waiting for the core's next try.
+  // Dial now, without waiting for the core's next try. The card says so while it
+  // dials, and when it was in vain.
   retry(name, cx) {
     if (this.retrying[name]) return;
     this.retrying[name] = true;
     cx.notify();
     cx.spawn(async (cx) => {
+      let reached = false;
       try {
-        await hc(["exec", "--on", name, "true"]);
+        reached = (await hc(["exec", "--on", name, "true"])).code === 0;
       } catch {} finally {
         delete this.retrying[name];
+        if (reached) delete this.tried[name];
+        else this.tried[name] = Date.now();
         cx.notify();
       }
     });
@@ -46,19 +52,18 @@ export default class MachineNotice extends View {
     const [name] = names;
     if (state === "connected") return null;
     if (state === "refused") {
-      return pill(t, `mn-login-${name}`, "key-round", "Log in", () => {
-        // On this computer (machine ""): the machine that refuses can't run it.
-        run("space.new", { machine: "", name: `Log in to ${name}`, argv: ["hc", "machine", "login", name] });
-      }, { kind: "main", passive: true });
+      return pill(t, `mn-login-${name}`, "key-round", "Log in", () => logIn(name), { kind: "main" });
     }
     // While the core dials there is nothing to press.
-    const busy = names.every((one) => this.retrying[one]) || state === "reconnecting";
-    return pill(t, `mn-retry-${name}`, "refresh-cw", "Retry", (_e, cx) => names.forEach((one) => this.retry(one, cx)), { off: busy, passive: true });
+    return pill(t, `mn-retry-${name}`, "refresh-cw", "Retry", (_e, cx) => names.forEach((one) => this.retry(one, cx)), { off: state === "reconnecting" });
   }
 
   // The machine with what broke on its corner, one sentence, one pill: the guide's card.
-  card(t, notice) {
-    const { names } = notice, name = names[0], many = names.length > 1;
+  card(t, found) {
+    const { names } = found, name = names[0], many = names.length > 1;
+    const notice = found.state !== "offline" ? found
+      : names.every((one) => this.retrying[one]) ? { ...found, state: "reconnecting" }
+        : names.every((one) => this.tried[one]) ? { ...found, tried: clock(Math.max(...names.map((one) => this.tried[one])), Date.now()) } : found;
     const [title, about] = many ? sums(notice) : words({ ...notice, name });
     // A name gives way before what is said of it, and keeps the part that tells it from another.
     const [start, end] = title.startsWith(name) && !many ? tellApart(name, (shared("machines.listed") ?? []).map((m) => m.name)) : ["", ""];
@@ -81,12 +86,9 @@ export default class MachineNotice extends View {
           .when(Boolean(about), (el) => el.child(div().truncate().text_size(14).line_height("20.3px").text_color(t.muted).child(about)))))
       .when(Boolean(action), (el) => el.child(action))
       // In the card's corner, clear of the drawn parts: a notice that covers a terminal can be put away.
-      .when(notice.state !== "connected", (el) => el.child(div().id(`mn-hide-${name}`).absolute().right(2).top(-10).size(20).rounded(10)
-        .flex().items_center().justify_center().cursor_pointer().role("button")
-        .accessibility_label("Hide this notice").tooltip("Hide this notice").active((s) => s.opacity(0.7))
-        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .on_click((_e, cx) => { for (const one of names) this.hidden[one] = notice.state; cx.notify(); })
-        .child(svg(`${icons}x.svg`).size(16).text_color(t.dim))));
+      .when(notice.state !== "connected", (el) => el.child(circle(t, `mn-hide-${name}`, "x", "Hide this notice",
+        (_e, cx) => { for (const one of names) this.hidden[one] = found.state; cx.notify(); }, { size: 20, glyph: 16 })
+        .absolute().right(2).top(-10)));
   }
 
   render() {
@@ -96,8 +98,17 @@ export default class MachineNotice extends View {
     for (const name of Object.keys(this.hidden)) {
       if (all.find((n) => n.name === name)?.state !== this.hidden[name]) delete this.hidden[name];
     }
+    for (const name of Object.keys(this.tried)) if (all.find((n) => n.name === name)?.state !== "offline") delete this.tried[name];
     const shown = all.filter((n) => !this.hidden[n.name]);
     if (!shown.length) return div();
-    return v_flex().id("machine-notice").w(378).py(12 - FRAME).gap(12).children(cards(shown).map((n) => this.card(t, n)));
+    // Tab reaches its buttons; Escape gives the keyboard back to the terminal.
+    return v_flex().id("machine-notice").w(378).py(12 - FRAME).gap(12)
+      .on_key_down((e, cx) => {
+        if (e.key !== "escape") return;
+        cx.stop_propagation();
+        const pane = focused()?.pane;
+        if (pane) run("pane.focus", { pane });
+      })
+      .children(cards(shown).map((n) => this.card(t, n)));
   }
 }
