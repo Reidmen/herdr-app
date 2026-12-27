@@ -303,8 +303,9 @@ export default class Spaces extends View {
   }
 
   menu(w) {
+    const info = this.git[where(w, panes())];
     // A popup is as tall as its items; height is only the most.
-    openOverlay({ mod: "menu", kind: "popup", width: 0, props: { tab: "space", target: { id: w.id } } });
+    openOverlay({ mod: "menu", kind: "popup", width: 0, props: { tab: "space", target: { id: w.id, git: info ? (info.linked ? "linked" : "main") : info } } });
   }
 
   orderingDue(now) {

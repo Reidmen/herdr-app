@@ -7,11 +7,13 @@ import { theme, spaces, panes, knownAgents, run, openOverlay, closeOverlay, prop
 import { machineName } from "./here.js";
 import { machineLabel } from "./machine.js";
 import { linkOf, stateMark } from "./reason.js";
-import { MenuKeys, keyOf, menuRow } from "./menu-panel.js";
+import { MenuKeys, ROW, keyOf, menuRow } from "./menu-panel.js";
 import { shortcut } from "./shortcut.js";
 
 // The last agents each machine reported, shown at once while knownAgents() checks again.
 const KNOWN = "new-menu.agents";
+// Rows kept for the agents of a machine nobody asked yet.
+const FIRST = 5;
 
 // A folder from its home on. Another machine's home isn't known, so there it is
 // the usual places of one.
@@ -26,6 +28,11 @@ export default class NewMenu extends View {
     const where = machine ?? "";
     this.agents = shared(KNOWN)?.[where] ?? [];
     this.keys = new MenuKeys(cx);
+    // Its rows stay where they are first drawn and do what they did then. This one
+    // goes to the other place there is when the machine was away from the start.
+    this.elsewhere = Boolean(this.away());
+    // The places stand under as many rows as there are now, or a few where that isn't known yet.
+    this.room = ROW * Math.max(this.agents.length ? 0 : FIRST, this.lists()[0].length);
     const ask = cx => cx.spawn(async cx => {
       this.failed = false;
       try {
@@ -63,13 +70,18 @@ export default class NewMenu extends View {
     const installed = this.installed();
     // With no agent here, the first two are named, so it is clear what is missing.
     const known = installed.length ? installed : this.agents.slice(0, 2);
-    return [[
+    // Terminal and the agents: one that went is off in its place, one that came is last.
+    const rows = [
       { key: "terminal", label: "Terminal", icon: "icons/shell.svg", off: away, action: () => run("tab.new", { space: space?.id }) },
       ...known.map(a => ({ key: `agent:${a.key}`, label: a.name, picture: a, off: away || !a.installed, note: a.installed ? "" : "not installed", action: () => start(a) })),
-    ], [
+    ];
+    const now = new Map(rows.map(row => [row.key, row]));
+    this.first = [...(this.first ?? []), ...rows.map(row => row.key).filter(key => !this.first?.includes(key))];
+    this.was = { ...this.was, ...Object.fromEntries(now) };
+    return [this.first.map(key => now.get(key) ?? { ...this.was[key], off: true, note: "not installed" }), [
       { key: "tab", label: "New tab", icon: "app-window", off: away, hint: shortcut("tab.new"), action: () => run("tab.new", { space: space?.id }) },
       // The one that has another place to go to: this computer.
-      { key: "space", label: "New space", icon: "folder", note: away ? `on ${machineName(null)}` : "", hint: shortcut("space.new"), action: () => run("space.new", away ? { machine: "" } : {}) },
+      { key: "space", label: "New space", icon: "folder", off: away && !this.elsewhere, note: this.elsewhere ? `on ${machineName(null)}` : "", hint: shortcut("space.new"), action: () => run("space.new", this.elsewhere ? { machine: "" } : {}) },
       { key: "worktree", label: "New worktree", icon: "git-branch", off: !space || away, action: () => worktree("new", { width: 380 }) },
       { key: "worktree-open", label: "Open worktree", icon: "git-branch", off: !space || away, action: () => worktree("open", { width: 560, height: 480 }) },
     ]];
@@ -111,14 +123,14 @@ export default class NewMenu extends View {
     const said = this.away() ? null : this.failed ? "Could not check installed agents" : this.agents.length === 0 ? "Checking installed agents…" : null;
     return v_flex().id("new-menu").track_focus(this.keys.handle).role("menu").accessibility_label("New").min_h(0).w_full().bg(t.popover).pt(16).pb(12)
       .on_key_down((e, cx) => {
-        const agent = !e.modifiers.control && !e.modifiers.platform && !e.modifiers.alt && /^[1-9]$/.test(e.key) ? this.installed()[Number(e.key) - 1] : null;
-        if (agent) { cx.stop_propagation(); this.choose({ key: `agent:${agent.key}` }); }
+        const agent = !e.modifiers.control && !e.modifiers.platform && !e.modifiers.alt && /^[1-9]$/.test(e.key) ? first.filter(row => row.key !== "terminal" && !row.note)[Number(e.key) - 1] : null;
+        if (agent) { cx.stop_propagation(); this.choose(agent); }
         else this.keys.press(e, all, press, () => closeOverlay(props().overlay), cx);
       })
       .child(div().flex_none().h(23).mt(4).mx(20).mb(6).text_size(18).line_height("23px").font_bold().text_color(t.foreground).child("New"))
       .child(this.where(t, spaces().find(s => s.active)))
       // Many agents scroll here; the places under them stay in sight.
-      .child(v_flex().id("new-agents").flex_initial().min_h(64).overflow_y_scrollbar().mode("hover").children(first.map(draw))
+      .child(v_flex().id("new-agents").flex_initial().h(this.room).min_h(64).overflow_y_scrollbar().mode("hover").children(first.map(draw))
         .when(Boolean(said), el => el.child(h_flex().flex_none().h(32).pl(48).items_center().text_size(12.5).text_color(t.dim).child(said))))
       .child(v_flex().flex_none().mt(6).pt(6).border_t(1).border_color(t.border).children(second.map(draw)));
   }

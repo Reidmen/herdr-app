@@ -44,11 +44,12 @@ const codex = { address: "t1", state: "live", status: "working", turn: 1, report
 function paneMenu() {
   const did: any[] = [];
   let terminals: any[] = [codex];
+  const ends = [{ terminal: "t1", name: "Codex", state: null, helper: false, runs: true }];
   const Menu = load(["defaults/mods/menu/reason.js", "defaults/mods/menu/main.js"], {
     ...gpui, theme, keys: () => [], window: () => ({}), spaces: () => [], exec: async () => ({ code: 1 }),
     props: () => ({ tab: "pane", overlay: "o", target: { pane: "p1", terminal: "t1" } }),
-    terminals: () => terminals, panes: () => [{ pane: "p1", tab: "c1", terminal: "t1" }], agents: () => [], machines: () => [], shared: () => null,
-    sendEsc: (t: string, done: () => void) => { did.push(["esc", t]); done(); }, closeOverlay: (o: string) => did.push(["shut", o]), openOverlay() {}, run: (n: string) => did.push([n]),
+    terminals: () => terminals, panes: () => [{ pane: "p1", tab: "c1", terminal: "t1" }], agents: () => [], machines: () => [], shared: () => null, wouldEnd: async () => ends,
+    sendEsc: (_cx: unknown, t: string, done: () => void) => { did.push(["esc", t]); done(); }, closeOverlay: (o: string) => did.push(["shut", o]), openOverlay() {}, run: (n: string) => did.push([n]),
   }, "Menu");
   const menu = new Menu();
   menu.init({}, cx);
@@ -116,7 +117,7 @@ function sidebarMenu(options: any) {
     ...gpui, theme, keys: () => [], window: () => ({}), props: () => ({ overlay: "o" }), shared: () => null, setShared() {}, machines: () => [],
     terminals: () => terminals, spaces: () => [{ id: "s1", tabs: [] }], panes: () => [], exec() {}, hc: async () => ({ code: 0 }),
     agents: () => [{ address: "t1", status: terminals[0].status }], closeOverlay() {}, openOverlay: (o: any) => did.push([o.mod, o.props.action]),
-    run: (n: string) => did.push([n]), sendEsc: (t: string, done: () => void) => { did.push(["esc", t]); done(); }, place: () => null, coreMachines: async () => [],
+    run: (n: string) => did.push([n]), sendEsc: (_cx: unknown, t: string, done: () => void) => { did.push(["esc", t]); done(); }, place: () => null, coreMachines: async () => [],
     look: () => () => ({ state: terminals[0].status }), PALETTE: [], DEFAULT_COLOR: "", markFill() {}, sidebarMode: () => "", toggleSidebar() {},
   };
   const Menu = load(["defaults/mods/sheet-side/menus.js"], names, "SidebarMenu");
@@ -135,8 +136,48 @@ test("an agent row's Send Esc sends nothing once the agent has finished", () => 
   expect(highlighted(menu.render(theme()))).toEqual([]);
 });
 
-test("the highlight stays on Close when git adds the worktree rows above it", () => {
+// Where each row is, what it says, and whether it can be pressed.
+const drawn = (tree: any) => all(tree).filter((n) => /^menu-item-/.test(n?.calls?.id?.[0] ?? "")).map((n) => `${words(n)[0]}${n.calls.on_click ? "" : " (off)"}`);
+
+test("no row moves or changes what it does while a menu is open", async () => {
+  // Pointed at Send Esc when the agent finishes: what is there then does nothing.
+  const pane = paneMenu();
+  const before = drawn(pane.menu.render(cx));
+  expect(before.slice(-2)).toEqual(["Send Esc", "Close pane"]);
+  pane.finish();
+  const after = drawn(pane.menu.render(cx));
+  expect(after).toEqual(before.map((row) => (row === "Send Esc" ? "Send Esc (off)" : row)));
+  press(pane.menu.render(cx), "up");
+  expect(highlighted(pane.menu.render(cx))).toEqual(["Close pane"]);
+  press(pane.menu.render(cx), "up");
+  // The arrows pass the one that is off.
+  expect(highlighted(pane.menu.render(cx))).toEqual(["Send right-clicks to pane"]);
+  expect(pane.did).toEqual([]);
+
+  const row = sidebarMenu({ menu: "agent", agent: "t1" });
+  expect(drawn(row.menu.render(theme()))).toEqual(["Pin", "Mark read", "Send Esc"]);
+  row.finish();
+  expect(drawn(row.menu.render(theme()))).toEqual(["Pin", "Mark read", "Send Esc (off)"]);
+});
+
+test("the worktree rows keep their place while git is asked, and where they are no use", () => {
+  const rows = (git: unknown) => { const { menu } = sidebarMenu({ menu: "space", space: "s1", git }); menu.git = git; return { menu, said: () => drawn(menu.render(theme())) }; };
+  const asked = rows(undefined);
+  expect(asked.said()).toEqual(["Rename", "New worktree (off)", "Open worktree (off)", "Remove worktree (off)", "Color", "Close"]);
+  asked.menu.git = "main";
+  expect(asked.said()).toEqual(["Rename", "New worktree", "Open worktree", "Remove worktree (off)", "Color", "Close"]);
+  const none = rows(undefined);
+  none.said();
+  none.menu.git = false;
+  expect(none.said()).toEqual(["Rename", "New worktree (off)", "Open worktree (off)", "Remove worktree (off)", "Color", "Close"]);
+  // Known when it opens, it draws only what there is.
+  expect(rows("main").said()).toEqual(["Rename", "New worktree", "Open worktree", "Color", "Close"]);
+  expect(rows(null).said()).toEqual(["Rename", "Color", "Close"]);
+});
+
+test("the highlight stays on Close while git answers", () => {
   const { menu, did } = sidebarMenu({ menu: "space", space: "s1" });
+  menu.git = undefined;
   press(menu.render(theme()), "up");
   expect(highlighted(menu.render(theme()))).toEqual(["Close"]);
   menu.git = "linked";

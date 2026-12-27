@@ -18,10 +18,11 @@ const turnOf = (terminal) => terminals().find((t) => t.address === terminal)?.tu
 // The core presses the key, also in a terminal no pane shows, and answers. Only
 // an Esc that went is told of; one that didn't is said in a notice.
 // The turn goes with the press: a surface first drawn later can tell that turn from the next.
-// `done` is called once the answer is in: a menu that closes earlier is gone with
-// all it still waited for, and nothing would say that the Esc went.
+// `done` is called once the answer is in. The wait is nobody's own (cx): a menu
+// that closes earlier would take it along, nothing would say that the Esc went,
+// and this terminal would count as asked for good.
 const asked = new Set();
-export function sendEsc(terminal, done, now) {
+export function sendEsc(cx, terminal, done, now) {
   if (asked.has(terminal)) return;
   asked.add(terminal);
   const turn = turnOf(terminal);
@@ -30,13 +31,13 @@ export function sendEsc(terminal, done, now) {
     notify({ title: "Esc was not sent", body: "The terminal did not answer.", level: "error" });
     over();
   };
-  hc(["keys", terminal, "esc"]).then((answer) => {
+  cx.spawn(() => hc(["keys", terminal, "esc"]).then((answer) => {
     if (answer.code !== 0) return failed();
     const at = now ?? Date.now();
     const recent = Object.entries(shared(KEY) ?? {}).filter(([, sent]) => at - sent.at < OFFERED);
     setShared(KEY, { ...Object.fromEntries(recent), [terminal]: { at, turn } });
     over();
-  }, failed);
+  }, failed), { owner: null });
 }
 
 // press: { at, turn, told?, over? } for one Esc. seen: { state, since, turn } now,
@@ -89,14 +90,14 @@ function offer(view, cx) {
   if ((word !== "sent" && word !== "still") || view.offered === said) return;
   view.offered = said;
   const still = word === "still";
-  cx.spawn(async () => {
+  cx.spawn(async (cx) => {
     const heard = await paneNote(press.terminal, {
       ...(still || !seen.since ? { text: SAYS[word][1] } : { since: seen.since }),
       icon: drawing("spinner"), color: "working", spin: true,
       action: { icon: drawing("square"), label: still ? "Send Esc again" : "Send Esc" },
       ms: OFFERED - (Date.now() - press.at),
     });
-    if (heard === "pressed") sendEsc(press.terminal);
+    if (heard === "pressed") sendEsc(cx, press.terminal);
   });
 }
 

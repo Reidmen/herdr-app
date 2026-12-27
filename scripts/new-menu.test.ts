@@ -62,3 +62,25 @@ test("a machine that comes back while the sheet is open gets its rows and is ask
   tick();
   expect(asked).toHaveLength(2);
 });
+
+test("rows stay and do what they did while New is open: agents that come late are last, one that went is off", async () => {
+  const { menu, ran, row, world } = open("ready");
+  await Promise.resolve();
+  const drawn = () => all(menu.render()).filter((n) => /^menu-item-/.test(idOf(n) ?? "")).map((n) => idOf(n).slice(10));
+  expect(drawn()).toEqual(["terminal", "agent:claude", "tab", "space", "worktree", "worktree-open"]);
+  const height = () => all(menu.render()).find((n) => idOf(n) === "new-agents").calls.find(([k]: [string]) => k === "h")[1][0];
+  const before = height();
+  menu.agents = [{ key: "amp", name: "Amp", run: ["amp"], installed: true }];
+  expect(drawn()).toEqual(["terminal", "agent:claude", "agent:amp", "tab", "space", "worktree", "worktree-open"]);
+  expect(row("agent:claude").calls.some(([k]: [string]) => k === "on_click")).toBe(false);
+  // The places under them don't move either.
+  expect(height()).toBe(before);
+  // Opened for this machine, New space never turns into one on another.
+  world.layout = "unavailable";
+  expect(words(row("space"))).toBe("New space");
+  menu.choose({ key: "space" });
+  expect(ran).toEqual([]);
+  world.layout = "ready";
+  menu.choose({ key: "space" });
+  expect(ran).toEqual([["space.new", {}]]);
+});

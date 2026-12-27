@@ -3,7 +3,7 @@ import { h_flex, ScrollHandle } from "gpui-base";
 import { agents, closeOverlay, exec, hc, machines, openOverlay, panes, props, run, setShared, shared, spaces, terminals } from "herdr";
 import { look } from "./agents.js";
 import { sendEsc } from "./esc.js";
-import { coreMachines, DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";
+import { DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";
 import { sidebarMode, toggleSidebar } from "./sidebar.js";
 import { machineName } from "./here.js";
 import { MenuKeys, keyOf, menuPanel } from "./menu-panel.js";
@@ -25,14 +25,13 @@ export class SidebarMenu {
     if (options.menu === "agent" || options.menu === "more") return;
     if (options.menu !== "space") {
       this.scroll = ScrollHandle.new();
-      cx.spawn(async cx => {
-        await coreMachines().then(list => { this.coreMachines = list; }).catch(() => null);
-        cx.notify();
-      });
       return;
     }
     const space = spaces().find(s => s.id === options.space);
     const cwd = space && place(space, panes());
+    // "main", "linked", null outside git; undefined until that is read. The list
+    // this was opened from mostly knows it.
+    this.git = cwd ? options.git : null;
     if (!cwd) return;
     cx.spawn(async cx => {
       try {
@@ -41,11 +40,12 @@ export class SidebarMenu {
           exec("git", ["rev-parse", "--path-format=absolute", "--show-toplevel"], { cwd, on }),
           exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, on }),
         ]);
-        if (top.code === 0 && common.code === 0) {
-          this.git = common.stdout.replace(/\n$/, "") === `${top.stdout.replace(/\n$/, "")}/.git` ? "main" : "linked";
-          cx.notify();
-        }
-      } catch {}
+        const inside = top.code === 0 && common.code === 0;
+        // Outside git after all: the rows that were drawn stay, off.
+        if (inside) this.git = common.stdout.replace(/\n$/, "") === `${top.stdout.replace(/\n$/, "")}/.git` ? "main" : "linked";
+        else if (this.git !== null) this.git = false;
+      } catch { this.git ??= false; }
+      cx.notify();
     });
   }
 
@@ -53,7 +53,7 @@ export class SidebarMenu {
     const close = () => closeOverlay(props().overlay);
     const active = spaces().find(s => s.active)?.machine ?? null;
     const next = machinesFromSpaces();
-    const names = new Set([...machines(), ...(this.coreMachines ?? [])].map(m => m.name).filter(Boolean));
+    const names = new Set([...machines(), ...(shared("machines.listed") ?? [])].map(m => m.name).filter(Boolean));
     for (const remote of [...names].sort()) {
       if (!next.has(remote)) next.set(remote, null);
     }
@@ -121,7 +121,7 @@ export class SidebarMenu {
       { key: "Mark read", label: this.unmarked ? "Not marked. Try again" : "Mark read", icon: "mail-open", danger: this.unmarked,
         action: cx => this.markRead(address, turn, cx) },
       // Only a working row that can be reached, and it sends that one key. The row then says what became of it.
-      ...(look()(address).state === "working" ? [{ label: "Send Esc", icon: "square", separated: true, action: () => { const { overlay } = props(); sendEsc(address, () => closeOverlay(overlay)); } }] : []),
+      ...(look()(address).state === "working" ? [{ label: "Send Esc", icon: "square", separated: true, action: cx => { const { overlay } = props(); sendEsc(cx, address, () => closeOverlay(overlay)); } }] : []),
     ];
   }
 
@@ -131,7 +131,7 @@ export class SidebarMenu {
       closeOverlay(props().overlay);
       run(name, { id });
     } });
-    const worktree = (label, icon, action) => ({ label, icon, action: () => {
+    const worktree = (label, icon, action, off) => ({ label, icon, off, action: () => {
       closeOverlay(props().overlay);
       openOverlay({ mod: "worktree", kind: "dialog",
         ...(action === "open" ? { width: 560, height: 480 } : { width: 380 }),
@@ -139,8 +139,9 @@ export class SidebarMenu {
     } });
     return [
       command("Rename", "pencil", "space.rename"),
-      ...(this.git ? [worktree("New worktree", "git-branch", "new"), worktree("Open worktree", "git-branch", "open")] : []),
-      ...(this.git === "linked" ? [{ ...worktree("Remove worktree", "trash", "remove"), danger: true }] : []),
+      // They keep their place while git is asked, and stay off where they are no use.
+      ...(this.git === null ? [] : [worktree("New worktree", "git-branch", "new", !this.git), worktree("Open worktree", "git-branch", "open", !this.git)]),
+      ...(this.git === null || this.git === "main" ? [] : [{ ...worktree("Remove worktree", "trash", "remove", this.git !== "linked"), danger: true }]),
       { label: "Color", icon: "palette", action: () => { this.colors = !this.colors; this.colorAt = -1; } },
       // Red bins are for what deletes files; this ends programs, as a pane's Close.
       { ...command("Close", "x", "space.close"), separated: true, danger: true },
@@ -161,7 +162,8 @@ export class SidebarMenu {
 
   // Runs the item that was drawn; one that is gone does nothing.
   choose(drawn, cx) {
-    this.items().find(item => keyOf(item) === keyOf(drawn))?.action(cx);
+    const item = this.items().find(item => keyOf(item) === keyOf(drawn));
+    if (item && !item.off) item.action(cx);
   }
 
   render(t) {

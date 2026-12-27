@@ -375,8 +375,14 @@ export class SpaceList {
     });
   }
 
+  // What git said of a space's folder: "main", "linked", null outside git; nothing until it answered.
+  checkout(w) {
+    const info = this.git[JSON.stringify([w.machine ?? null, place(w, panes())])];
+    return info ? (info.linked ? "linked" : "main") : info;
+  }
+
   menu(w, at) {
-    openOverlay({ mod: "sheet-side", kind: "popup", width: FIT, ...(at ? { at } : {}), props: { menu: "space", space: w.id } });
+    openOverlay({ mod: "sheet-side", kind: "popup", width: FIT, ...(at ? { at } : {}), props: { menu: "space", space: w.id, git: this.checkout(w) } });
   }
 
   orderingDue(now, ms) {

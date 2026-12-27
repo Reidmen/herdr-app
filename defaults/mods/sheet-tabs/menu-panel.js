@@ -5,6 +5,8 @@
 // name, else the label), hint (its key), note (a word at the end), danger,
 // off, checked, separated (a line over it), more (it opens a part under itself:
 // "right" or "down"), end (an element of its own at the end).
+// A row stays where it was first drawn and does what it did then, for as long as
+// the menu is open: a press can't land on what took its place.
 import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { settings } from "herdr";
@@ -15,8 +17,7 @@ export const FIT = 0;
 const LEAST = 228, MOST = 420;
 
 const drawing = (icon) => (icon.includes("/") ? icon : `mods/workspace-chrome/${icon}.svg`);
-// An item's own name, never its place: a list is built again while it is open,
-// and a place can hold another item a moment later.
+// An item's own name, never its place: a list is built again while it is open.
 export const keyOf = (item) => item.key ?? item.label;
 export const mono = () => settings().font_family ?? "JetBrains Mono";
 
@@ -53,20 +54,30 @@ export function menuRow(t, item, on, press, { side = 10, corner = 9 } = {}) {
 }
 
 // Where the keyboard is in a menu: on no row until a key moves it there. It
-// stays with its item; when that is gone, it is on none.
+// stays with its item; when that is off, it is on none.
 export class MenuKeys {
   constructor(cx) {
     this.at = null;
+    this.drawn = null; // the rows as they were first drawn
     this.handle = cx.focus_handle();
     this.handle.focus();
   }
 
+  // The rows to draw for `items`: those of the first time, in their order, with
+  // what is said of them now. One that no longer applies is off in its place;
+  // one that came since waits for the next time the menu opens.
+  hold(items) {
+    this.drawn ??= items.length ? items : null;
+    const now = new Map(items.map((item) => [keyOf(item), item]));
+    return (this.drawn ?? []).map((item) => now.get(keyOf(item)) ?? { ...item, off: true, hint: "" });
+  }
+
   item(items) {
-    return items.find((item) => keyOf(item) === this.at) ?? null;
+    return items.find((item) => keyOf(item) === this.at && !item.off) ?? null;
   }
 
   on(item) {
-    return keyOf(item) === this.at;
+    return keyOf(item) === this.at && !item.off;
   }
 
   move(items, step) {
@@ -101,6 +112,7 @@ export class MenuKeys {
 // menu's own keys and says true when it took one. tall: the most rows shown at once.
 export function menuPanel(t, id, keys, items, choose, close, { after = () => [], onKey = () => false, scroll = null, tall = 14 } = {}) {
   const press = (item, cx) => { keys.at = keyOf(item); choose(item, cx); cx.notify(); };
+  items = items.length ? keys.hold(items) : [];
   // What it was opened on went while it was open: that is said, and Escape closes it.
   if (!items.length) items = [{ label: "No longer there", icon: "circle", off: true }];
   return v_flex().id(id).track_focus(keys.handle).role("menu").min_w(LEAST).max_w(MOST).min_h(0).p(PAD).bg(t.popover)

@@ -155,7 +155,7 @@ const SURFACES: [string, () => Record<string, unknown>, Record<string, unknown>]
   ["menu row in New", () => look(t, M3.menuRow(t, item, false, () => {}, { side: 20, corner: 0 })), { height: 32, left: 20, right: 20, gap: 10 }],
   ["the ring of a menu row", () => { const r = kids(M3.menuRow(t, item, true, () => {})).at(-1); return { inset: last(r, "left"), corner: last(r, "rounded"), line: Object.keys(t).find((k) => t[k] === last(r, "border_color")) }; },
     { inset: 1, corner: 11, line: "ring" }],
-  ["menu panel", () => { const p = M3.menuPanel(t, "m", { handle: {}, on: () => false }, [item], () => {}, () => {}); return { pad: last(p, "p"), least: last(p, "min_w") + 2, ground: Object.keys(t).find((k) => t[k] === last(p, "bg")) }; },
+  ["menu panel", () => { const p = M3.menuPanel(t, "m", { handle: {}, on: () => false, hold: (items: any[]) => items }, [item], () => {}, () => {}); return { pad: last(p, "p"), least: last(p, "min_w") + 2, ground: Object.keys(t).find((k) => t[k] === last(p, "bg")) }; },
     { pad: 6, least: 230, ground: "popover" }],
   ["menu line", () => { const l = M3.menuLine(t); return { side: last(l, "mx"), above: last(l, "my"), height: last(l, "h") }; }, { side: 12, above: 5, height: 1 }],
   ["key cap", () => { const k = M3.keycap(t, "F2"); return { ...look(t, k), side: last(k, "px") }; }, { height: 19, side: 6, corner: 5, text: 11, weight: "semibold", ink: "muted", ground: "popover", line: "border" }],

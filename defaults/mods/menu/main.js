@@ -4,7 +4,7 @@
 // a command "worktree" opens the worktree dialog instead.
 
 import { View } from "gpui-kit";
-import { run, props, closeOverlay, openOverlay, theme, terminals, spaces, panes, exec, agents, machines, shared } from "herdr";
+import { run, props, closeOverlay, openOverlay, theme, terminals, spaces, panes, exec, agents, machines, shared, wouldEnd } from "herdr";
 import { sendEsc } from "./esc.js";
 import { reader } from "./reason.js";
 import { MenuKeys, menuPanel } from "./menu-panel.js";
@@ -24,25 +24,27 @@ async function checkout(folder, on) {
   return common.stdout.trim() === `${top.stdout.trim()}/.git` ? "main" : "linked";
 }
 
-// The agents a close would interrupt, counted as the close question counts them:
-// working or asking, and the helpers that end with what closes.
-function interrupted(all, addresses) {
-  const doomed = [...addresses];
-  for (let i = 0; i < doomed.length; i++) {
-    for (const t of all) if (t.die_with_parent && t.parent === doomed[i] && !doomed.includes(t.address)) doomed.push(t.address);
-  }
-  return all.filter((t) => doomed.includes(t.address)
-    && [t.status, ...Object.values(t.records ?? {}).map((r) => r.state)].some((s) => s === "working" || s === "blocked"));
+// "Close pane, ends Codex": a row that ends something says so. ends: what the
+// close question would name (wouldEnd), or null.
+export function closing(label, ends, all = terminals()) {
+  const running = (ends ?? []).filter((end) => end.runs);
+  if (!running.length) return label;
+  const agent = (end) => !end.job && Boolean(all.find((t) => t.address === end.terminal)?.program?.agent);
+  if (running.length > 1) return `${label}, ends ${running.length} ${running.every(agent) ? "agents" : "programs"}`;
+  // An agent without what it is on, a program without what it was given.
+  const [end] = running;
+  return `${label}, ends ${agent(end) ? end.name.replace(/ \(.*\)$/s, "") : end.name.split(" ")[0]}`;
 }
 
-// "Close pane, ends Codex": a row that ends a running agent says so.
-function closing(label, addresses) {
-  const hit = interrupted(terminals(), addresses);
-  if (!hit.length) return label;
-  return `${label}, ends ${hit.length > 1 ? `${hit.length} agents` : hit[0].program?.name ?? "the agent"}`;
+// git: undefined while that is being read, null outside git. The rows about
+// worktrees keep their place meanwhile, and stay off where there is no use for them.
+export function worktreeRows(git, row) {
+  if (git === null) return [];
+  return [["New worktree", "new", Boolean(git)], ["Open worktree", "open", Boolean(git)], ...(git === "main" ? [] : [["Remove worktree", "remove", git === "linked"]])]
+    .map(([label, action, on]) => row(label, action, !on));
 }
 
-function items(p, git) {
+function items(p, git, ends) {
   p = p ?? {};
   const tg = p.target ?? {};
   switch (p.tab) {
@@ -75,20 +77,19 @@ function items(p, git) {
         ...(parent ? [[`Send back to ${parent.name || parent.address}`, "terminal.park", { terminal: term.address }]] : []),
         // The literal key, only while the agent works and can be reached.
         ...(term && reader(agents(), all, machines(), shared("machines.link"), Date.now())(term.address).state === "working" ? [["Send Esc", "terminal.send_key", { keys: "escape", terminal: term.address }]] : []),
-        ...(inTab ? [[closing("Close pane", [tg.terminal]), "pane.close", { pane: tg.pane }]] : []),
+        ...(inTab ? [[closing("Close pane", ends), "pane.close", { pane: tg.pane }]] : []),
       ];
     }
     case "tab":
       return [
         ["Rename", "tab.rename", { id: tg.id }],
         ["New tab", "tab.new", { space: tg.space }],
-        [closing("Close", panes().filter((p) => p.tab === tg.id).map((p) => p.terminal)), "tab.close", { id: tg.id }],
+        [closing("Close", ends), "tab.close", { id: tg.id }],
       ];
     case "space":
       return [
         ["Rename", "space.rename", { id: tg.id }],
-        ...(git ? [["New worktree", "worktree", { space: tg.id, action: "new" }], ["Open worktree", "worktree", { space: tg.id, action: "open" }]] : []),
-        ...(git === "linked" ? [["Remove worktree", "worktree", { space: tg.id, action: "remove" }]] : []),
+        ...worktreeRows(git, (label, action, off) => [label, "worktree", { space: tg.id, action }, off]),
         ["Close", "space.close", { id: tg.id }],
       ];
     default:
@@ -103,8 +104,7 @@ function items(p, git) {
   }
 }
 
-// A row's own name: what it runs, never its place. The list is built again as
-// agents start and finish, so a place can hold another item a moment later.
+// A row's own name: what it runs, never its place.
 function nameOf([, command, args]) {
   return [command, args?.direction ?? args?.to ?? args?.action ?? args?.name].filter(Boolean).join(":");
 }
@@ -142,7 +142,7 @@ function separated(command, before) {
 // with { direction: "right" }.
 export function rows(list) {
   return list.map((it, i) => ({
-    key: nameOf(it), label: it[0], icon: menuIcon(it[1], it[2]), danger: ends(it),
+    key: nameOf(it), label: it[0], icon: menuIcon(it[1], it[2]), danger: ends(it), off: Boolean(it[3]),
     separated: i > 0 && separated(it[1], list[i - 1][1]),
     hint: it[1] === "terminal.send_key" ? "" : shortcut(`${it[1]}:${it[2] && Object.values(it[2])[0]}`, it[1]),
   }));
@@ -150,32 +150,41 @@ export function rows(list) {
 
 export default class Menu extends View {
   init(_props, cx) {
-    this.git = null;
     this.keys = new MenuKeys(cx);
-    const p = props();
-    const space = p?.tab === "space" && spaces().find((s) => s.id === p.target?.id);
+    const p = props(), { target } = p ?? {};
+    const space = p?.tab === "space" && spaces().find((s) => s.id === target?.id);
     const folder = space && place(space);
+    // What the list this was opened from knows is there at once.
+    this.git = folder ? target.git : null;
     if (folder)
       cx.spawn(async (cx) => {
-        this.git = await checkout(folder, space.machine).catch(() => null);
+        const now = await checkout(folder, space.machine).catch(() => null);
+        // Outside git after all: the rows that were drawn stay, off.
+        this.git = now ?? (this.git === null ? null : false);
         cx.notify();
       });
+    const closes = p?.tab === "pane" ? { pane: target?.pane } : p?.tab === "tab" ? { tab: target?.id } : null;
+    if (Object.values(closes ?? {})[0]) {
+      const name = async (cx) => { this.ends = await wouldEnd(closes).catch(() => null); cx.notify(); };
+      cx.spawn(name);
+      cx.timer.every(1000, (cx) => cx.spawn(name));
+    }
   }
 
   // Runs the item that was drawn. One that is gone does nothing: what took its
   // place is not what was chosen.
   choose(drawn, cx) {
-    const it = items(props(), this.git).find((now) => nameOf(now) === drawn.key);
-    if (!it) return;
+    const it = items(props(), this.git, this.ends).find((now) => nameOf(now) === drawn.key);
+    if (!it || it[3]) return;
     const { overlay } = props() ?? {};
-    if (it[1] === "terminal.send_key") return sendEsc(it[2].terminal, () => closeOverlay(overlay));
+    if (it[1] === "terminal.send_key") return sendEsc(cx, it[2].terminal, () => closeOverlay(overlay));
     closeOverlay(overlay);
     if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 380 }), props: it[2] });
     else run(it[1], it[2]);
   }
 
   render() {
-    return menuPanel(theme(), "menu", this.keys, rows(items(props(), this.git)), (item, cx) => this.choose(item, cx),
+    return menuPanel(theme(), "menu", this.keys, rows(items(props(), this.git, this.ends)), (item, cx) => this.choose(item, cx),
       () => closeOverlay(props().overlay));
   }
 }

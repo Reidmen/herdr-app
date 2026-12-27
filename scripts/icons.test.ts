@@ -566,7 +566,7 @@ test("each context menu row starts with the icon of its action", () => {
   const Menu = load("defaults/mods/menu/main.js", herd, "Menu");
   const draw = (props: unknown, git: string | null = null) => {
     target = props;
-    const menu = Object.assign(new Menu(), { keys: { on: () => false }, git });
+    const menu = Object.assign(new Menu(), { keys: { on: () => false, hold: (items: any[]) => items }, git });
     return rows(menu.render({}), /^menu-item-/).map((row) => [kids(row)[1].calls.find(([k]: [string]) => k === "child")[1][0], kids(lead(row))[0].args[0]]);
   };
   expect(draw({ tab: "pane", target: { pane: "p1", terminal: "t2" } })).toEqual([

@@ -219,8 +219,9 @@ in its repository, also over a restart. The control in the panel's head goes to 
 head on its own line (`panel-head.js`). The welcome (`app.welcome`, in All keys and the palette; nothing opens it by itself)
 sets which panels are available in shared `"workspace.panels"`. `sheet-pane` draws pane headers. There is no
 status row; each pane header ends in a More button that opens the pane menu
-(`terminal_menu`: rename, split, zoom, close, each with its key), where a row that would end a
-working or asking agent says so ("Close pane, ends Codex"). While an agent
+(`terminal_menu`: rename, split, zoom, close, each with its key), where a row that would end
+something says so ("Close pane, ends Codex", "ends python3"). A menu's rows stay where they
+were drawn for as long as it is open: one that no longer applies is off in its place. While an agent
 works and its machine can be reached, the menu also has Send Esc: it sends
 that one key (`hc keys`; a notice says so when it did not go), and a note over the bottom of the pane (`paneNote()`) shows the
 turn's time, then Still working, each with Send Esc to press again. It never sends on its own, says nothing about a later turn,
