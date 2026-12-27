@@ -691,6 +691,19 @@ test("a machine row says who it is and what it runs, and opens its own page", ()
   } finally { record = false; listedAgents = []; }
 });
 
+test("removing a machine says that its programs can end, where they end with the last login", () => {
+  const view = new Settings();
+  Object.assign(view, { machineBusy: {}, machineResults: {}, stack: [{ machine: "vps", name: "vps" }], machineEdit: { machine: "vps", action: "rm" }, copied: new Copied() });
+  const asked: unknown[] = [];
+  view.confirmStrip = (_t: unknown, _id: string, message: string) => { asked.push(message); return view.notice(stateColours, message); };
+  for (const keeps_running_after_logout of [undefined, true, false]) {
+    view.machineList = [{ name: "vps", target: "deploy@vps", state: "connected", version: "0.1.22", keeps_running_after_logout }];
+    view.machineDetail(stateColours, "vps", "0.1.22");
+  }
+  const stays = "Remove vps? Its terminals keep running there.";
+  expect(asked).toEqual([stays, stays, "Remove vps? That server ends your programs when your last login closes, so what runs there can end."]);
+});
+
 test("a machine's page offers the fix for a refused key, and remove only where it is safe", () => {
   const view = new Settings();
   view.machineBusy = {};

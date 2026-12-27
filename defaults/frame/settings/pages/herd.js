@@ -133,6 +133,8 @@ export const herdPage = {
     cx.spawn(async (cx) => {
       try {
         const args = ["machine", action, machine];
+        // Where the last login's end ends the programs, removing one can end them.
+        const stays = this.machineList?.find((m) => m.name === machine)?.keeps_running_after_logout !== false;
         if (action === "rename") args.push(name.trim());
         // An update copies herdr-core over the network: minutes on a slow line.
         const r = action === "update" ? await exec("hc", args, { timeout: 600000 }) : await hc(args);
@@ -141,7 +143,7 @@ export const herdPage = {
         if (r.code !== 0) throw new Error(payload?.error?.message || (r.stderr || r.stdout || "It didn't work.").trim());
         const message = action === "update"
           ? `Updated ${machine}${payload?.version ? ` to hc ${payload.version}` : ""}; its terminals kept running.`
-          : action === "rename" ? `Renamed ${machine} to ${name.trim()}.` : `Removed ${machine}; its terminals keep running there.`;
+          : action === "rename" ? `Renamed ${machine} to ${name.trim()}.` : `Removed ${machine}${stays ? "; its terminals keep running there" : ""}.`;
         if (action === "update") this.machineResults[machine] = { message, ok: true };
         else this.machineNotice = message;
         const top = this.stack?.at(-1);
@@ -326,7 +328,9 @@ export const herdPage = {
     if (edit && !busy) {
       const cancelEdit = (_e, cx) => { this.machineEdit = null; this.handle.focus(); cx.notify(); };
       if (edit.action === "rm") page.child(this.confirmStrip(t, `st-m-rm-${m.name}-strip`,
-        `Remove ${m.name}? Its terminals keep running there.`, cancelEdit,
+        m.keeps_running_after_logout === false
+          ? `Remove ${m.name}? That server ends your programs when your last login closes, so what runs there can end${this.agentCount(m.name) ? `: ${this.agentCount(m.name)}` : ""}.`
+          : `Remove ${m.name}? Its terminals keep running there.`, cancelEdit,
         (_e, cx) => this.machineAction(m.name, "rm", cx)));
       else page.child(v_flex().gap(6)
         .child(div().text_size(12.5).text_color(t.dim).child("New name (addresses using the old name stop working)"))
