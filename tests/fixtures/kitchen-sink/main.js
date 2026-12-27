@@ -502,7 +502,7 @@ export default class KitchenSink extends View {
       await nextSystemNotificationClick();
       await paneNote("t1", { since: 1, icon: "icon.svg", spin: true, action: { icon: "icon.svg", label: "Again" } });
       await paneNote("t1", null);
-      for (const end of (await wouldEnd({ pane: "p1" })) ?? []) this.events.push(end.name, end.runs, end.job);
+      for (const end of (await wouldEnd({ pane: "p1" })) ?? []) this.events.push(`${end.terminal} ${end.name} ${end.runs} ${end.job}`);
       await localStorage.flush();
       this.events.push("async-done");
       acx.notify(this.childEntity);
