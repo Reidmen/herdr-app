@@ -563,6 +563,8 @@ pub enum Request {
     /// A note over the bottom of a terminal's pane (None: take it down), how
     /// long it may stay, and where a press on its action goes (pane_note.rs).
     PaneNote { terminal: String, note: Option<(crate::pane_note::Note, Duration)>, pressed: async_channel::Sender<()> },
+    /// What closing a pane, tab or space, or ending a terminal, would end.
+    WouldEnd { target: Value, reply: async_channel::Sender<Value> },
     /// From `herdr-app do` / `herdr-app status` (control.rs); answer on `reply`.
     Control { cmd: Value, reply: std::sync::mpsc::Sender<Value> },
 }
@@ -571,6 +573,7 @@ static REQUESTS: OnceLock<async_channel::Sender<Request>> = OnceLock::new();
 
 thread_local! {
     static FINAL_KILLS: RefCell<Option<(std::sync::Arc<crate::hc::Core>, std::time::Instant)>> = const { RefCell::new(None) };
+    static TIDYING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The event loop stops before queued commands run at quit. Send final terminal
@@ -586,6 +589,17 @@ pub fn final_cleanup(core: std::sync::Arc<crate::hc::Core>, deadline: std::time:
     });
     let _reset = Reset;
     body();
+}
+
+/// Runs a mod's `close()`. A terminal it ends there is its own, so nobody is asked.
+pub fn tidying<T>(body: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) { TIDYING.set(false); }
+    }
+    TIDYING.set(true);
+    let _reset = Reset;
+    body()
 }
 
 /// Navigation order set by the mod that lists agents, with stale entries removed and new agents appended.
@@ -1540,7 +1554,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         })
         .function("run", |a| {
             let name = a.string(0)?.to_owned();
-            let args = a.get(1).map(from_host).unwrap_or(Value::Null);
+            let mut args = a.get(1).map(from_host).unwrap_or(Value::Null);
             if let Some(command) = crate::commands::find(&name) {
                 crate::commands::validate_args(command, &args).map_err(HostError::new)?;
             }
@@ -1550,6 +1564,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                     tracing::warn!("final terminal.kill: {error:#}");
                 }
             } else {
+                if name == "terminal.kill" && TIDYING.get() { args["confirmed"] = json!(true); }
                 request(Request::Run { name, args });
             }
             Ok(HostValue::Null)
@@ -1676,6 +1691,15 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                 };
                 result.map(|v| to_host(&json!(v))).map_err(HostError::new)
             })
+        })
+        .async_function("wouldEnd", |a| {
+            let target = from_host(a.value(0)?);
+            if !["space", "tab", "pane", "terminal"].iter().any(|k| target[k].is_string()) {
+                return Err(HostError::new("wouldEnd needs { space }, { tab }, { pane } or { terminal }"));
+            }
+            let (reply, answer) = async_channel::bounded(1);
+            request(Request::WouldEnd { target, reply });
+            Ok(async move { Ok(to_host(&answer.recv().await.unwrap_or(Value::Null))) })
         })
         .async_function("paneNote", |a| {
             let terminal = a.string(0)?.to_owned();

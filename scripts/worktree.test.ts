@@ -246,16 +246,20 @@ async function withLinkedCheckout(runTest: (main: string, linked: string) => Pro
   }
 }
 
-function removeDialog(folder: string, { branch, exec = execute, terminals = () => [], sleep = async () => {} }: {
-  branch?: string; exec?: typeof execute; terminals?: () => { address: string; state: string; [more: string]: unknown }[]; sleep?: () => Promise<void>;
+type End = { terminal: string; name: string; state: string | null; helper: boolean; runs: boolean; job?: boolean };
+function removeDialog(folder: string, { branch, exec = execute, terminals = () => [], ends = () => null, sleep = async () => {} }: {
+  branch?: string; ends?: () => End[] | null; exec?: typeof execute; terminals?: () => { address: string; state: string; [more: string]: unknown }[]; sleep?: () => Promise<void>;
 } = {}) {
-  const closedSpaces: { id: string; checkoutPresent: boolean }[] = [];
+  const closedSpaces: { id: string; checkoutPresent: boolean }[] = [], confirmed: unknown[] = [];
   const closedOverlays: string[] = [];
   const { worktree, snapshot } = harness(null, null, {
     home: () => folder,
     props: () => ({ space: "target", action: "remove", overlay: "dialog", branch }),
     InputState: { new: () => ({ on() {}, focus() {} }) },
-    run: (command: string, args: { id: string }) => {
+    // What Herdr's close question would list.
+    wouldEnd: async (target: unknown) => { expect(target).toEqual({ space: "target" }); return ends(); },
+    run: (command: string, args: { id: string; confirmed: unknown }) => {
+      if (command === "space.close") confirmed.push(args.confirmed);
       if (command === "space.close") closedSpaces.push({ id: args.id, checkoutPresent: existsSync(folder) });
     },
     closeOverlay: (id: string) => closedOverlays.push(id),
@@ -272,7 +276,7 @@ function removeDialog(folder: string, { branch, exec = execute, terminals = () =
   };
   worktree.init({}, cx);
   return {
-    worktree, closedSpaces, closedOverlays, ready: pending,
+    worktree, closedSpaces, confirmed, closedOverlays, ready: pending,
     // Remove, reached from Cancel, where the keyboard starts.
     enter: async () => { worktree.pick = "go"; worktree.key({ key: "enter" }, cx); await pending; },
     press: (key: string) => worktree.key({ key }, { ...cx, stop_propagation() {} }),
@@ -354,35 +358,46 @@ test("remove reports a late Git refusal after closing the space", async () => {
   });
 });
 
-test("remove names the agents it ends, and asks again about one it did not name", async () => {
+test("remove names every program it ends, and asks again about one it did not name", async () => {
   await withLinkedCheckout(async (_main, linked) => {
-    let helper = "idle", live = "live";
+    let live = "live";
+    const ends: End[] = [
+      { terminal: "t1", name: "Codex (Add retry jitter)", state: "working", helper: false, runs: true },
+      { terminal: "t2", name: "Claude Code (review)", state: null, helper: true, runs: true },
+      { terminal: "t3", name: "python3 -m http.server", state: null, helper: false, runs: true },
+      { terminal: "t3", name: "sleep 1000", state: null, helper: false, runs: true, job: true },
+      { terminal: "t4", name: "zsh", state: null, helper: false, runs: false },
+    ];
     const dialog = removeDialog(linked, {
-      terminals: () => [
-        { address: "t1", state: live, status: "working", program: { name: "Codex" }, title: "Add retry jitter" },
-        // Ends with t1, and has no pane of its own.
-        { address: "t2", state: live, status: helper, parent: "t1", die_with_parent: true, program: { name: "Claude Code" }, name: "review" },
-        { address: "t3", state: "live", status: "working", program: { name: "Amp" } },
-      ],
+      ends: () => ends.map((end) => ({ ...end })),
+      terminals: () => [{ address: "t1", state: live }],
       sleep: async () => { live = "finished"; },
       exec: (command, args, options) => {
-        // Git was asked about the checkout; meanwhile the helper starts to ask.
-        if (args.includes("list") && args.includes("worktree")) helper = "blocked";
+        // Git was asked about the checkout; meanwhile the helper starts to ask, and a job starts.
+        if (args.includes("list") && args.includes("worktree") && ends.length === 5) {
+          ends[1].state = "question";
+          ends.push({ terminal: "t4", name: "make", state: null, helper: false, runs: true, job: true });
+        }
         return execute(command, args, options);
       },
     });
     await dialog.ready;
     const shown = () => textOf(dialog.worktree.render({}).node);
-    expect(shown()).toContain("Codex (Add retry jitter) is still working: it ends.");
-    expect(shown()).not.toContain("Claude Code");
-    expect(shown()).not.toContain("Amp");
+    for (const said of ["Codex (Add retry jitter) is still working: it ends.", "Claude Code (review), a helper, is still open: it ends.", "python3 -m http.server is still open: it ends.", "sleep 1000 is still open: it ends."])
+      expect(shown()).toContain(said);
+    // A shell at its prompt loses nothing.
+    expect(shown()).not.toContain("zsh");
     await dialog.enter();
     expect(dialog.closedSpaces).toEqual([]);
     expect(existsSync(linked)).toBe(true);
-    expect(shown()).toContain("Claude Code (review) waits for your answer: it ends.");
-    expect(dialog.worktree.error).toContain("Remove again");
+    expect(dialog.worktree.error).toBe("Claude Code (review) waits for your answer. make is still open. Remove again ends them and removes the worktree.");
+    expect(shown()).toContain("make is still open: it ends.");
     await dialog.enter();
-    expect(dialog.closedSpaces).toHaveLength(1);
+    // Herdr hears what was named, never a bare yes: what starts now is asked about.
+    expect(dialog.confirmed).toEqual([[
+      { terminal: "t1", state: "working", runs: true }, { terminal: "t2", state: "question", runs: true }, { terminal: "t3", state: null, runs: true },
+      { terminal: "t3", state: null, runs: true, job: "sleep 1000" }, { terminal: "t4", state: null, runs: false }, { terminal: "t4", state: null, runs: true, job: "make" },
+    ]]);
     expect(existsSync(linked)).toBe(false);
   });
 });

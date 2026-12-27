@@ -1,7 +1,7 @@
 // Go to a tab, space or agent. The rows are the sidebar's: the program's mark,
 // its name, its state as a glyph and a word, then the machine and project.
 // Those that call you come first, then the most recent. Type to filter, pick a
-// chip (click, or Tab to it and Enter), ↑/↓ and Enter to go, ctrl+d to close a tab, Esc to leave.
+// chip (click, or Tab to it and Enter), ↑/↓ and Enter to go, Esc to leave.
 // Last rows: new work (a tab here, a space on this computer or on each
 // connected machine).
 
@@ -231,12 +231,7 @@ export default class Picker extends View {
         if (k === "escape") return this.close();
         if (k === "down") select((this.at + 1) % step);
         else if (k === "up") select((this.at + step - 1) % step);
-        else if (k === "d" && e.modifiers.control) {
-          if (sel?.kind === "term") {
-            this.close();
-            run("tab.close", { id: sel.ctx.id });
-          }
-        } else return;
+        else return;
         cx.stop_propagation();
         cx.notify();
       })

@@ -10,9 +10,9 @@ import { C, ASSETS, unit, root, button, label, sfx, own, lookAgents } from "./ki
 import { calls } from "./reason.js";
 
 const TIPS = [
-  "It looks like you're herding agents.\n\nDid you know? Ctrl+Esc opens the Start menu.",
+  "It looks like you're herding agents.\n\nDid you know? The Start button has\nyour agents, spaces and settings.",
   "Click a tab's taskbar button while it's\nshown to minimize it (Herdr settles it).\nClick again to bring it back.",
-  "Ctrl+Shift+Esc opens Close Program:\nevery terminal Herdr runs, and End Task.",
+  "Start > Find > Agents... opens Close Program:\nevery terminal Herdr runs, and End Task.",
   "Right-click a folder on the desktop to\nrename or close that space.",
   "Waiting on an agent? Mines is on\nthe desktop. I won't tell anyone.",
   "Double-click a window's title bar to\nmaximize it. Double-click again to restore.",

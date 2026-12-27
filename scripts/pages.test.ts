@@ -297,3 +297,25 @@ test("everything a Settings page can be clicked on is reached with Tab, and show
     expect(missed.map((n) => last(n, "id")), section).toEqual([]);
   }
 });
+
+test("the close question names jobs behind a prompt, never cuts what a helper is, and End Task's says what it does", () => {
+  const terminals = [{ address: "t1", state: "live", program: { name: "zsh", shell: true }, labels: {} }, { address: "t2", state: "live", program: claude, report: { state: "working" }, labels: {} }];
+  const job = (name: string) => ({ terminal: "t1", name, state: null, helper: false, runs: true, job: true });
+  const ask = (command: string, ends: unknown[]) => made(load("mods/confirm/main.js", "Confirm", {
+    terminals: () => terminals, props: () => ({ title: "Close?", detail: "lumen-api \u2014 1 tab, 3 programs", command: { name: command }, ends }),
+  }));
+  // Two jobs of one shell are two rows, each of its own, and neither has ended.
+  const both = ask("tab.close", [job("sleep 1000"), job("vi notes.md")]);
+  const rows = ["end-t1-0", "end-t1-1"].map((id) => byId(both.render(), id));
+  expect(rows.map((row) => words(row))).toEqual(["sleep 1000", "vi notes.md"]);
+  expect(words(byId(ask("pane.close", [job("sleep 1000")]).render(), "body"))).toContain("sleep 1000 is running.\nClosing ends it.");
+  const helper = { terminal: "t2", name: "Claude Code (a very long name of what it is on)", state: "working", helper: true, runs: true };
+  const row = byId(ask("space.close", [helper, job("make")]).render(), "end-t2");
+  const [name, what] = [text(row, helper.name), text(row, ", a helper")];
+  expect([has(name, "truncate"), has(what, "truncate"), has(what, "flex_none")]).toEqual([true, false, true]);
+  // A shell of another machine: nobody can say that nothing is behind it.
+  expect(words(byId(ask("pane.close", [{ ...job("zsh"), job: undefined, unread: true }]).render(), "body"))).toContain("zsh may still run something behind its prompt.");
+  const end = ask("terminal.kill", [helper]);
+  expect([words(byId(end.render(), "end")), words(byId(end.render(), "body"))]).toEqual(["End it", expect.stringContaining("This ends it.")]);
+  expect(end.at).toBe("keep");
+});

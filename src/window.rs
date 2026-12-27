@@ -662,6 +662,11 @@ pub struct AppWindow {
     notes: crate::pane_note::Notes,
     /// Closed terminals stay excluded until kill completes and a listing drops them.
     closing_terminals: HashMap<String, bool>,
+    /// Reads what a shell started (`shell_jobs.rs`); a test says what it finds.
+    jobs_of: fn(u64) -> Option<Vec<crate::shell_jobs::Job>>,
+    /// Closes whose shells are being read, and what was found, for the one that runs now.
+    closes_waiting: Vec<(&'static str, Value)>,
+    jobs_read: Option<((&'static str, Value), Jobs)>,
     pending_terminals: std::collections::BTreeMap<String, PendingTerminalChange>,
     /// Each machine owns a document; the empty key is this core.
     documents: std::collections::BTreeMap<String, crate::mirror_sync::Slot>,
@@ -793,6 +798,9 @@ impl AppWindow {
             draining: false,
             changing_terminals: HashSet::new(),
             closing_terminals: HashMap::new(),
+            jobs_of: crate::shell_jobs::read,
+            closes_waiting: Vec::new(),
+            jobs_read: None,
             pending_terminals: Default::default(),
             documents: {
                 let mut local = crate::mirror_sync::Slot::default();
@@ -1744,7 +1752,7 @@ impl AppWindow {
         if let Some(copy) = self.copies.remove(slot)
             && let (Some(runtime), Some(root)) = (&self.runtime, copy.root)
         {
-            runtime.close(&root, std::time::Instant::now() + Duration::from_millis(250), window, cx).detach();
+            mods::tidying(|| runtime.close(&root, std::time::Instant::now() + Duration::from_millis(250), window, cx)).detach();
         }
     }
 
@@ -3576,12 +3584,6 @@ impl AppWindow {
         }
     }
 
-    /// An explicit terminal.kill follows sub-agents until it reaches one placed in the window.
-    fn kill_tree(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let doomed = kill_targets(vec![address.to_owned()], &self.model, &self.live, |_| true);
-        self.kill(doomed, window, cx);
-    }
-
     fn close_terminals(&mut self, addresses: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         let doomed = self.close_targets(addresses);
         self.kill(doomed, window, cx);
@@ -3593,41 +3595,130 @@ impl AppWindow {
         kill_targets(addresses, &self.model, &self.live, legacy)
     }
 
-    /// Every program that closing these terminals ends, when a working or asking
-    /// agent is among them (else None: nothing to ask about). Agents come first,
-    /// those waiting for an answer before those working.
-    fn agents_ended(&self, addresses: Vec<String>) -> Option<Vec<Value>> {
-        let mut ended: Vec<_> = ended_with(self.close_targets(addresses), &self.live).into_iter()
-            .filter_map(|address| {
-                let record = self.live.get(&address)?;
-                let helper = record["parent"].as_str().is_some_and(|p| !p.is_empty());
-                Some(json!({ "terminal": address, "name": ending_name(&address, record, self.model.pane_name(&address).as_deref()), "state": end_state(record), "helper": helper }))
-            })
-            .collect();
-        ended.sort_by_key(|end| match end["state"].as_str() { Some("working") => 1, _ if interrupted(end) => 0, _ => 2 });
-        ended.first().is_some_and(interrupted).then_some(ended)
+    /// The shells of this computer among what ends with these, and their processes:
+    /// what they left running behind their prompt is read before a close.
+    fn shells_ended(&self, doomed: &[String]) -> Vec<(String, u64)> {
+        // Under WSL the core's processes aren't this system's.
+        if crate::wsl::active().is_some() { return Vec::new(); }
+        ended_with(doomed.to_vec(), &self.live).into_iter().filter(|address| !address.contains('/')).filter_map(|address| {
+            let record = self.live.get(&address)?;
+            let started = record["argv"].as_array().is_some_and(|argv| {
+                let argv: Vec<String> = argv.iter().filter_map(Value::as_str).map(str::to_owned).collect();
+                !argv.is_empty() && crate::programs::of(None, &argv)["shell"] == true
+            });
+            let pid = record["pid"].as_u64().filter(|_| started || at_prompt(record))?;
+            Some((address, pid))
+        }).collect()
     }
 
-    /// Every program that closing a space ends, unless each of its terminals is a
-    /// shell at its prompt (None: nothing to ask about). What can't be told, or is
-    /// on a machine that is away, counts as something that runs. Asking agents
-    /// come first, then working ones, then whatever else is not such a shell.
-    fn space_ended(&self, addresses: Vec<String>) -> Option<Vec<Value>> {
-        let mut ended: Vec<_> = ended_with(self.close_targets(addresses), &self.live).into_iter()
-            .map(|address| {
-                let given = self.model.pane_name(&address);
-                let away = address.split_once('/').is_some_and(|(machine, _)| self.away.contains_key(machine));
-                let Some(record) = self.live.get(&address) else {
-                    return json!({ "terminal": address, "name": given.unwrap_or_else(|| address.clone()), "state": null, "helper": false, "runs": true });
-                };
-                let idle = !away && at_prompt(record);
-                let name = running_command(record).filter(|_| !idle).unwrap_or_else(|| ending_name(&address, record, given.as_deref()));
+    /// Every program that ending these terminals ends, unless each of them is a
+    /// shell at its prompt with nothing behind it (None: nothing to ask about). What
+    /// can't be told, or is on a machine that is away, counts as something that runs.
+    /// Asking agents come first, then working ones, then whatever else is not such a
+    /// shell. `jobs`: what `shells_ended` were found to run; one that isn't there
+    /// couldn't be read. None: nobody looked, only the foreground counts.
+    fn ended_by(&self, doomed: Vec<String>, jobs: Option<&Jobs>) -> Option<Vec<Value>> {
+        let mut ended = Vec::new();
+        for address in ended_with(doomed, &self.live) {
+            let given = self.model.pane_name(&address);
+            let away = address.split_once('/').is_some_and(|(machine, _)| self.away.contains_key(machine));
+            let Some(record) = self.live.get(&address) else {
+                ended.push(json!({ "terminal": address, "name": given.unwrap_or_else(|| address.clone()), "state": null, "helper": false, "runs": true }));
+                continue;
+            };
+            let prompt = !away && at_prompt(record);
+            let read = jobs.map_or(Some([].as_slice()), |jobs| jobs.get(&address).and_then(Option::as_deref));
+            // Behind a program only what isn't part of it; a prompt has nothing in front.
+            let behind: Vec<String> = read.unwrap_or_default().iter().filter(|job| prompt || job.behind)
+                .filter_map(|job| typed_command(&job.argv.iter().map(String::as_str).collect::<Vec<_>>())).collect();
+            let idle = prompt && read.is_some();
+            // The jobs stand for a shell that does nothing else.
+            if !idle || behind.is_empty() {
+                // What reports a state is an agent, whatever it runs in.
+                let name = running_command(record).filter(|_| !prompt && end_state(record).is_none()).unwrap_or_else(|| ending_name(&address, record, given.as_deref()));
                 let helper = record["parent"].as_str().is_some_and(|p| !p.is_empty());
-                json!({ "terminal": address, "name": name, "state": end_state(record), "helper": helper, "runs": !idle })
-            })
-            .collect();
+                let mut end = json!({ "terminal": address, "name": name, "state": end_state(record), "helper": helper, "runs": !idle });
+                if prompt && !idle { end["unread"] = json!(true); }
+                ended.push(end);
+            }
+            ended.extend(behind.into_iter().map(|name| json!({ "terminal": address, "name": name, "state": null, "helper": false, "runs": true, "job": true })));
+        }
         ended.sort_by_key(|end| match end["state"].as_str() { Some("working") => 1, _ if interrupted(end) => 0, _ if end["runs"] == true => 2, _ => 3 });
         ended.iter().any(|end| end["runs"] == true).then_some(ended)
+    }
+
+    /// The one place that decides whether what a person does may end `doomed`, for
+    /// a pane, a tab, a space (a worktree's too) and End Task: true when it was asked
+    /// about, or its shells are being read first (off this thread; the command then
+    /// comes back here by itself). `words`: the question's title and its detail.
+    fn asks_first(&mut self, command: &'static str, args: Value, confirmed: Option<&Value>, doomed: Vec<String>, words: impl FnOnce(&Self, &[Value]) -> (String, String), window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if confirmed.and_then(Value::as_bool) == Some(true) { return false; }
+        let close = (command, args);
+        let jobs = match self.jobs_read.take() {
+            Some((of, jobs)) if of == close => jobs,
+            _ => {
+                let shells = self.shells_ended(&doomed);
+                if !shells.is_empty() {
+                    self.read_jobs(close, confirmed.cloned(), shells, window, cx);
+                    return true;
+                }
+                Jobs::new()
+            }
+        };
+        let Some(ends) = self.ended_by(doomed, Some(&jobs)) else { return false };
+        if Self::agreed(confirmed, Some(&ends)) { return false; }
+        let (title, detail) = words(self, &ends);
+        self.confirm_close(&title, &detail, ends, close.0, close.1, window, cx);
+        true
+    }
+
+    /// Reads what these shells run, then runs the command again with the answer.
+    fn read_jobs(&mut self, close: (&'static str, Value), confirmed: Option<Value>, shells: Vec<(String, u64)>, window: &mut Window, cx: &mut Context<Self>) {
+        // Pressed twice: the first one is on its way.
+        if self.closes_waiting.contains(&close) { return; }
+        self.closes_waiting.push(close.clone());
+        let read = self.jobs_of;
+        let reading = cx.background_executor().spawn(async move {
+            shells.into_iter().map(|(address, pid)| (address, read(pid))).collect::<Jobs>()
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let jobs = reading.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.closes_waiting.retain(|waiting| *waiting != close);
+                let (command, mut args) = close.clone();
+                let id = |k| Self::arg(&args, k);
+                // What it was for went meanwhile.
+                let there = match command {
+                    "pane.close" => id("pane").is_some_and(|p| this.model.tab_of(p).is_some()),
+                    "tab.close" => id("id").is_some_and(|t| this.model.tab(t).is_some()),
+                    "space.close" => id("id").is_some_and(|s| this.model.space(s).is_some()),
+                    _ => id("terminal").is_some_and(|t| this.live.contains_key(t)),
+                };
+                if !there { return; }
+                if let Some(confirmed) = confirmed { args["confirmed"] = confirmed; }
+                this.jobs_read = Some((close, jobs));
+                this.run(command, args, window, cx);
+                this.jobs_read = None;
+            });
+        }).detach();
+    }
+
+    /// What closing this would end, for a mod that names it before it asks or
+    /// closes (`wouldEnd`): the close question's own list, or null.
+    fn would_end(&self, target: &Value, reply: async_channel::Sender<Value>, cx: &mut Context<Self>) {
+        let id = |k| Self::arg(target, k);
+        let addresses = if let Some(terminal) = id("terminal") { kill_targets(vec![terminal.to_owned()], &self.model, &self.live, |_| true) }
+            else if let Some(pane) = id("pane") { self.close_targets(self.model.address_of(pane).into_iter().collect()) }
+            else if let Some(tab) = id("tab").and_then(|t| self.model.tab(t)) { self.close_targets(model::addresses(&tab.root)) }
+            else if let Some(space) = id("space").and_then(|s| self.model.space(s)) { self.close_targets(space.tabs.iter().flat_map(|t| model::addresses(&t.root)).collect()) }
+            else { Vec::new() };
+        let (shells, read) = (self.shells_ended(&addresses), self.jobs_of);
+        cx.spawn(async move |this, cx| {
+            let jobs = cx.background_executor().spawn(async move {
+                shells.into_iter().map(|(address, pid)| (address, read(pid))).collect::<Jobs>()
+            }).await;
+            let _ = this.update(cx, |this, _| reply.try_send(json!(this.ended_by(addresses, Some(&jobs)))));
+        }).detach();
     }
 
     /// Whether the person already agreed to end these. `confirmed: true` agrees to
@@ -3637,7 +3728,8 @@ impl AppWindow {
     fn agreed(confirmed: Option<&Value>, ends: Option<&[Value]>) -> bool {
         match confirmed {
             Some(Value::Array(named)) => ends.unwrap_or_default().iter().all(|end| {
-                let then = named.iter().find(|then| then["terminal"] == end["terminal"]);
+                // A job is known by its command: a terminal can have several.
+                let then = named.iter().find(|then| then["terminal"] == end["terminal"] && then["job"] == if end["job"] == true { end["name"].clone() } else { Value::Null });
                 (!interrupted(end) || then.is_some_and(interrupted)) && (end["runs"] != true || then.is_some_and(|then| then["runs"] == true))
             }),
             confirmed => confirmed.and_then(Value::as_bool) == Some(true),
@@ -3650,6 +3742,7 @@ impl AppWindow {
         args["confirmed"] = ends.iter().map(|end| {
             let mut named = json!({ "terminal": end["terminal"], "state": end["state"] });
             if let Some(runs) = end.get("runs") { named["runs"] = runs.clone(); }
+            if end["job"] == true { named["job"] = end["name"].clone(); }
             named
         }).collect();
         // One at a time: asking again replaces the open question.
@@ -3842,7 +3935,7 @@ impl AppWindow {
         if let Some(arg) = crate::commands::missing(command, &args) {
             return json!({ "error": format!("{name} needs {arg}") });
         }
-        if person {
+        if person && self.jobs_read.is_none() {
             crate::telemetry::command(command.name);
         }
         if name == "space.new" {
@@ -3976,16 +4069,17 @@ impl AppWindow {
             "space.close" => {
                 let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no space to close") };
                 let Some(p) = self.model.space(&id) else { return self.fail(format!("no space {id:?}")) };
-                let ends = self.space_ended(p.tabs.iter().flat_map(|c| model::addresses(&c.root)).collect());
-                let agreed = Self::agreed(a.get("confirmed"), ends.as_deref());
-                if !agreed && !person {
-                    return self.fail("space.close ends its terminals: pass confirmed: true");
-                }
-                // A dev server, an editor or a resting agent is not ended unasked. Shells at their prompt just close.
-                if !agreed && let Some(ends) = ends {
-                    let panes: usize = p.tabs.iter().map(|c| c.root.panes().len()).sum();
-                    let detail = format!("{} \u{2014} {}, {}", self.model.space_name(p, &home()), counted(p.tabs.len(), "tab"), counted(panes, "terminal"));
-                    self.confirm_close("Close space?", &detail, ends, "space.close", json!({ "id": id }), window, cx);
+                let (tabs, addresses) = (p.tabs.len(), p.tabs.iter().flat_map(|c| model::addresses(&c.root)).collect());
+                let doomed = self.close_targets(addresses);
+                if !person {
+                    let ends = self.ended_by(doomed, None);
+                    if !Self::agreed(a.get("confirmed"), ends.as_deref()) {
+                        return self.fail("space.close ends its terminals: pass confirmed: true");
+                    }
+                } else if self.asks_first("space.close", json!({ "id": id }), a.get("confirmed"), doomed, |this, ends| {
+                    let name = this.model.space(&id).map(|p| this.model.space_name(p, &home())).unwrap_or_default();
+                    ("Close space?".into(), format!("{name} \u{2014} {}, {}", counted(tabs, "tab"), counted(ends.len(), "program")))
+                }, window, cx) {
                     return;
                 }
                 let addrs = self.model.remove_space(&id);
@@ -4035,14 +4129,12 @@ impl AppWindow {
                     args["confirmed"] = a.get("confirmed").cloned().unwrap_or(Value::Null);
                     return self.dispatch("space.close", &args, person, window, cx);
                 }
-                if person && let Some(tab) = self.model.tab(&id)
-                    && let Some(ends) = self.agents_ended(model::addresses(&tab.root))
-                    && !Self::agreed(a.get("confirmed"), Some(&ends))
-                {
+                if person && let Some(tab) = self.model.tab(&id) {
                     let title = match tab.name.as_str() { "" => "Close this tab?".to_owned(), name => format!("Close tab \"{name}\"?") };
-                    let detail = close_detail(&ends);
-                    self.confirm_close(&title, &detail, ends, "tab.close", json!({ "id": id }), window, cx);
-                    return;
+                    let doomed = self.close_targets(model::addresses(&tab.root));
+                    if self.asks_first("tab.close", json!({ "id": id }), a.get("confirmed"), doomed, |_, ends| (title, close_detail(ends)), window, cx) {
+                        return;
+                    }
                 }
                 let (addrs, _) = self.model.remove_tab(&id);
                 self.close_terminals(addrs, window, cx);
@@ -4121,16 +4213,15 @@ impl AppWindow {
                     return self.dispatch("tab.close", &json!({ "id": id, "confirmed": a.get("confirmed") }), person, window, cx);
                 }
                 let addr = self.model.address_of(&pane);
-                if person && let Some(ends) = self.agents_ended(addr.iter().cloned().collect())
-                    && !Self::agreed(a.get("confirmed"), Some(&ends))
-                {
+                if person {
                     let title = match c.root.find(&pane).and_then(|n| n.title.as_deref()) {
                         Some(name) => format!("Close {name}?"),
                         None => "Close this pane?".to_owned(),
                     };
-                    let detail = close_detail(&ends);
-                    self.confirm_close(&title, &detail, ends, "pane.close", json!({ "pane": pane }), window, cx);
-                    return;
+                    let doomed = self.close_targets(addr.iter().cloned().collect());
+                    if self.asks_first("pane.close", json!({ "pane": pane }), a.get("confirmed"), doomed, |_, ends| (title, close_detail(ends)), window, cx) {
+                        return;
+                    }
                 }
                 self.model.remove_pane(&pane);
                 self.close_terminals(addr.into_iter().collect(), window, cx);
@@ -4248,7 +4339,11 @@ impl AppWindow {
                 if !self.live.contains_key(t) {
                     return self.fail(format!("no running terminal {t:?}"));
                 }
-                self.kill_tree(t, window, cx);
+                let doomed = kill_targets(vec![t.to_owned()], &self.model, &self.live, |_| true);
+                if person && self.asks_first("terminal.kill", json!({ "terminal": t }), a.get("confirmed"), doomed.clone(), |_, ends| ("End this program?".into(), close_detail(ends)), window, cx) {
+                    return;
+                }
+                self.kill(doomed, window, cx);
             }
             "terminal.peek" => {
                 let t = Self::arg(a, "terminal").unwrap_or_default();
@@ -5213,6 +5308,7 @@ impl AppWindow {
     fn handle(&mut self, req: Request, window: &mut Window, cx: &mut Context<Self>) {
         match req {
             Request::Run { name, args } => self.run(&name, args, window, cx),
+            Request::WouldEnd { target, reply } => self.would_end(&target, reply, cx),
             Request::OpenOverlay { id, spec } => self.open_overlay(id, spec, window, cx),
             Request::CloseOverlay { id } => self.close_overlay(&id, window, cx),
             Request::SetWindowTitle(title) => window.set_window_title(title.as_deref().unwrap_or("Herdr")),
@@ -6937,7 +7033,10 @@ fn at_prompt(record: &Value) -> bool {
 /// names it by that, and an agent by its name.
 fn running_command(record: &Value) -> Option<String> {
     if record["program"]["agent"] == true { return None; }
-    let argv: Vec<&str> = record["foreground"]["argv"].as_array()?.iter().filter_map(Value::as_str).collect();
+    typed_command(&record["foreground"]["argv"].as_array()?.iter().filter_map(Value::as_str).collect::<Vec<_>>())
+}
+
+fn typed_command(argv: &[&str]) -> Option<String> {
     let base = |word: &str| word.rsplit(['/', '\\']).next().unwrap_or(word).to_owned();
     // `node /usr/bin/npm run dev`: the script is what was typed.
     let interpreted = argv.first().is_some_and(|first| ["node", "python", "ruby", "perl", "bun", "deno"].iter().any(|i| base(first).starts_with(i)))
@@ -6946,6 +7045,10 @@ fn running_command(record: &Value) -> Option<String> {
     let words: Vec<String> = std::iter::once(base(typed.first()?)).chain(typed[1..].iter().map(|w| w.to_string())).collect();
     Some(model::plain(&words.join(" "), 60)).filter(|command| !command.is_empty())
 }
+
+/// What the shells a close would end run behind their prompt, by address; None:
+/// it can't be read.
+type Jobs = HashMap<String, Option<Vec<crate::shell_jobs::Job>>>;
 
 /// How the close question and the kill notice call a terminal: its program,
 /// and its pane's name, else the name it was started with, else (an agent) the
@@ -9685,6 +9788,8 @@ export default class extends View {
         });
         cx.update(|window, cx| view.update(cx, |this, cx| {
             this.core = core;
+            // Nothing behind any prompt.
+            this.jobs_of = |_| Some(Vec::new());
             this.documents.entry(String::new()).or_default().available = true;
             this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "", "pa", "t1"));
             this.model.split("pa", crate::layout::Axis::Row, "pb", "t2");
@@ -9701,6 +9806,28 @@ export default class extends View {
             this.sync(window, cx);
         }));
         (view, cx, killed)
+    }
+
+    /// What a person does: the shells it would end are read before it goes on.
+    fn press(view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext, name: &str, args: serde_json::Value) -> Option<serde_json::Value> {
+        cx.update(|window, cx| view.update(cx, |this, cx| this.run(name, args, window, cx)));
+        cx.run_until_parked();
+        asked(view, cx)
+    }
+
+    fn asked(view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext) -> Option<serde_json::Value> {
+        cx.update(|_, cx| view.read_with(cx, |this, _| question(this)))
+    }
+
+    /// Answers the question that is open, and says what is asked then.
+    fn answer(view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext, end: bool) -> Option<serde_json::Value> {
+        cx.update(|window, cx| view.update(cx, |this, cx| if end { end_and_close(this, window, cx) } else { this.close_overlay("close-confirm", window, cx) }));
+        cx.run_until_parked();
+        asked(view, cx)
+    }
+
+    fn names(asked: &serde_json::Value) -> Vec<&str> {
+        asked["ends"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap()).collect()
     }
 
     /// The open close question's props.
@@ -9724,29 +9851,106 @@ export default class extends View {
     fn close_idle_shell(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
         if !running_alone("close_idle_shell") { return; }
-        // An agent between turns, one that stopped on an error and a plain
-        // program aren't interrupted by a close either.
+        // One pane, one tab and a space follow one rule: only shells go unasked.
         let (view, cx, killed) = close_fixture(cx, &[("t2", claude("idle")), ("t3", claude("error"))]);
-        cx.update(|_, cx| view.update(cx, |this, _| assert_eq!(this.model.tab("a").unwrap().root.panes().len(), 2)));
-        cx.update(|window, cx| view.update(cx, |this, cx| {
-            this.run("pane.close", json!({ "pane": "pa" }), window, cx);
-            assert!(question(this).is_none());
-            assert!(this.model.pane_of("t1").is_none(), "an idle shell closes at once");
-            this.run("tab.close", json!({ "id": "b" }), window, cx);
-            assert!(question(this).is_none());
-            assert!(this.model.tab("b").is_none());
-            // The space's last terminal takes the space with it: a resting agent is asked about then.
-            this.run("tab.close", json!({ "id": "a" }), window, cx);
-            assert_eq!(question(this).expect("an idle agent")["command"]["name"], "space.close");
-            end_and_close(this, window, cx);
-            assert!(question(this).is_none());
-            assert!(this.model.spaces.is_empty());
-        }));
-        cx.run_until_parked();
+        let has = |cx: &mut gpui::VisualTestContext, pane: &str| cx.update(|_, cx| view.read_with(cx, |this, _| this.model.tab_of(pane).is_some()));
+        assert!(press(&view, cx, "pane.close", json!({ "pane": "pa" })).is_none());
+        assert!(!has(cx, "pa"), "an idle shell closes at once");
+        let failed = press(&view, cx, "tab.close", json!({ "id": "b" })).expect("an agent that failed is named");
+        assert_eq!((&failed["ends"][0]["state"], names(&failed)), (&json!("error"), vec!["Claude Code"]));
+        assert!(has(cx, "pc"));
+        assert!(answer(&view, cx, true).is_none());
+        assert!(!has(cx, "pc"));
+        // The space's last terminal takes the space with it.
+        let idle = press(&view, cx, "tab.close", json!({ "id": "a" })).expect("an idle agent is named");
+        assert_eq!(idle["command"]["name"], "space.close");
+        assert!(answer(&view, cx, true).is_none());
+        assert!(cx.update(|_, cx| view.read_with(cx, |this, _| this.model.spaces.is_empty())));
         wait_for(cx, || killed.lock().unwrap().len() == 3);
         let mut killed = killed.lock().unwrap().clone();
         killed.sort();
         assert_eq!(killed, ["t1", "t2", "t3"]);
+    }
+
+    #[test]
+    fn every_way_to_close_asks_about_the_same_programs() {
+        in_own_process("close_by_one_rule");
+    }
+
+    #[gpui::test]
+    fn close_by_one_rule(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("close_by_one_rule") { return; }
+        fn jobs(pid: u64, lines: &[&str], behind: bool) -> Vec<crate::shell_jobs::Job> {
+            lines.iter().filter(|_| pid == 70).map(|line| crate::shell_jobs::Job { argv: line.split(' ').map(str::to_owned).collect(), behind }).collect()
+        }
+        let (view, cx, killed) = close_fixture(cx, &[]);
+        let mut shell = cx.update(|_, cx| view.read_with(cx, |this, _| this.live["t3"].clone()));
+        // Only what this one started: the other two are plain shells all along.
+        (shell["pid"], shell["foreground"]["pid"]) = (json!(70), json!(70));
+        let running = |argv: serde_json::Value| { let mut r = shell.clone(); r["foreground"] = json!({ "pid": 9, "name": "x", "argv": argv }); r };
+        let mut resting = running(json!(["claude"]));
+        resting.as_object_mut().unwrap().extend(claude("idle").as_object().unwrap().clone());
+        let nothing: fn(u64) -> Option<Vec<crate::shell_jobs::Job>> = |_| Some(Vec::new());
+        let behind: fn(u64) -> Option<Vec<crate::shell_jobs::Job>> = |pid| Some(jobs(pid, &["sleep 1000", "vi notes.md"], true));
+        let cases: Vec<(&str, serde_json::Value, fn(u64) -> _, Option<Vec<&str>>)> = vec![
+            ("a shell at its prompt", shell.clone(), nothing, None),
+            ("a server", running(json!(["python3", "-m", "http.server"])), nothing, Some(vec!["python3 -m http.server"])),
+            ("an agent at rest", resting, nothing, Some(vec!["Claude Code"])),
+            ("a job and a stopped editor behind the prompt", shell.clone(), behind, Some(vec!["sleep 1000", "vi notes.md"])),
+            ("a program in front and jobs behind it", running(json!(["top"])), behind, Some(vec!["top", "sleep 1000", "vi notes.md"])),
+            // What it runs isn't its own job: only what is behind it counts.
+            ("what the program in front started", running(json!(["top"])), |pid| Some(jobs(pid, &["top"], false)), Some(vec!["top"])),
+            ("a program that started since the last listing", shell.clone(), |pid| Some(jobs(pid, &["make"], false)), Some(vec!["make"])),
+            ("a shell whose jobs can't be read", shell.clone(), |pid| (pid != 70).then(Vec::new), Some(vec!["zsh"])),
+        ];
+        let ways = [("pane.close", json!({ "pane": "pc" })), ("tab.close", json!({ "id": "b" })), ("space.close", json!({ "id": "s1" })), ("terminal.kill", json!({ "terminal": "t3" }))];
+        for (what, record, jobs, named) in cases {
+            for (way, args) in &ways {
+                if named.is_none() && *way != "terminal.kill" { continue; }
+                cx.update(|_, cx| view.update(cx, |this, _| {
+                    this.live.insert("t3".into(), record.clone());
+                    this.jobs_of = jobs;
+                    this.closing_terminals.clear();
+                }));
+                let before = killed.lock().unwrap().len();
+                let asked = press(&view, cx, way, args.clone());
+                let Some(named) = &named else {
+                    assert!(asked.is_none(), "{what}: {way}");
+                    wait_for(cx, || killed.lock().unwrap().len() == before + 1);
+                    continue;
+                };
+                let asked = asked.unwrap_or_else(|| panic!("{what}: {way} ended it unasked"));
+                assert_eq!(names(&asked)[..named.len()], *named, "{what}: {way}");
+                assert_eq!(names(&asked).len(), named.len() + if *way == "space.close" { 2 } else { 0 }, "{what}: {way}");
+                assert_eq!(killed.lock().unwrap().len(), before, "{what}: {way}: nothing ends before the answer");
+                assert!(answer(&view, cx, false).is_none());
+                assert!(cx.update(|_, cx| view.read_with(cx, |this, _| this.model.pane_of("t3").is_some())), "{what}: {way}: kept");
+                // A mod that names it first hears the same.
+                let target = json!({ (way.split('.').next().unwrap()): args.as_object().unwrap().values().next().unwrap() });
+                let (reply, said) = async_channel::bounded(1);
+                cx.update(|_, cx| view.update(cx, |this, cx| this.would_end(&target, reply, cx)));
+                cx.run_until_parked();
+                assert_eq!(said.try_recv().unwrap(), asked["ends"], "{what}: {way}");
+            }
+        }
+
+        // Jobs that were named end; one that came since is asked about.
+        cx.update(|_, cx| view.update(cx, |this, _| { this.live.insert("t3".into(), shell.clone()); this.jobs_of = behind; }));
+        assert!(press(&view, cx, "tab.close", json!({ "id": "b" })).is_some());
+        cx.update(|_, cx| view.update(cx, |this, _| this.jobs_of = |pid| Some(jobs(pid, &["sleep 1000", "vi notes.md", "make"], true))));
+        assert_eq!(names(&answer(&view, cx, true).expect("make was never named")), ["sleep 1000", "vi notes.md", "make"]);
+        // Pressed twice before the shells are read, it asks once, about the tab it was pressed for.
+        answer(&view, cx, false);
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.run("tab.close", json!({ "id": "b" }), window, cx);
+            this.run("tab.close", json!({ "id": "b" }), window, cx);
+            assert_eq!(this.closes_waiting.len(), 1);
+        }));
+        cx.run_until_parked();
+        assert!(asked(&view, cx).is_some());
+        assert!(answer(&view, cx, true).is_none());
+        assert!(cx.update(|_, cx| view.read_with(cx, |this, _| this.model.tab("b").is_none() && this.overlays.is_empty())));
     }
 
     #[test]
@@ -9759,67 +9963,64 @@ export default class extends View {
         use serde_json::json;
         if !running_alone("close_space_of_programs") { return; }
         let (view, cx, killed) = close_fixture(cx, &[]);
-        cx.update(|window, cx| view.update(cx, |this, cx| {
-            let shell = this.live["t2"].clone();
-            let running = |argv: serde_json::Value| { let mut r = shell.clone(); r["foreground"] = json!({ "pid": 9, "name": "x", "argv": argv }); r };
-            let mut unknown = shell.clone();
-            unknown.as_object_mut().unwrap().remove("foreground");
-            let mut resting = running(json!(["claude"]));
-            resting.as_object_mut().unwrap().extend(claude("idle").as_object().unwrap().clone());
-            for (record, name) in [
-                (running(json!(["node", "/usr/bin/npm", "run", "dev"])), "npm run dev"),
-                (running(json!(["/usr/bin/vim", "notes.md"])), "vim notes.md"),
-                (resting, "Claude Code"),
-                (unknown, "zsh"),
-            ] {
-                this.live.insert("t2".into(), record);
-                this.run("space.close", json!({ "id": "s1" }), window, cx);
-                let asked = question(this).unwrap_or_else(|| panic!("{name} was ended unasked"));
-                assert_eq!((&asked["ends"][0]["name"], &asked["ends"][0]["terminal"]), (&json!(name), &json!("t2")), "it leads the list");
-                assert_eq!(asked["ends"].as_array().unwrap().len(), 3, "all that ends is listed");
-                this.close_overlay("close-confirm", window, cx);
-            }
-            // Not listed at all: nobody knows what it runs.
-            this.live.remove("t2");
-            this.run("space.close", json!({ "id": "s1" }), window, cx);
-            assert!(question(this).is_some());
-            this.close_overlay("close-confirm", window, cx);
-            this.live.insert("t2".into(), shell.clone());
+        let shell = cx.update(|_, cx| view.read_with(cx, |this, _| this.live["t2"].clone()));
+        let set = |cx: &mut gpui::VisualTestContext, address: &str, record: serde_json::Value| cx.update(|_, cx| view.update(cx, |this, _| { this.live.insert(address.into(), record); }));
+        let running = |argv: serde_json::Value| { let mut r = shell.clone(); r["foreground"] = json!({ "pid": 9, "name": "x", "argv": argv }); r };
+        let mut unknown = shell.clone();
+        unknown.as_object_mut().unwrap().remove("foreground");
+        let mut resting = running(json!(["claude"]));
+        resting.as_object_mut().unwrap().extend(claude("idle").as_object().unwrap().clone());
+        let space = json!({ "id": "s1" });
+        for (record, name) in [
+            (running(json!(["node", "/usr/bin/npm", "run", "dev"])), "npm run dev"),
+            (running(json!(["/usr/bin/vim", "notes.md"])), "vim notes.md"),
+            (resting, "Claude Code"),
+            (unknown, "zsh"),
+        ] {
+            set(cx, "t2", record);
+            let asked = press(&view, cx, "space.close", space.clone()).unwrap_or_else(|| panic!("{name} was ended unasked"));
+            assert_eq!((&asked["ends"][0]["name"], &asked["ends"][0]["terminal"]), (&json!(name), &json!("t2")), "it leads the list");
+            assert_eq!(asked["ends"].as_array().unwrap().len(), 3, "all that ends is listed");
+            assert_eq!(asked["detail"], "one \u{2014} 2 tabs, 3 programs", "what is counted is what is listed");
+            answer(&view, cx, false);
+        }
+        // Not listed at all: nobody knows what it runs.
+        cx.update(|_, cx| view.update(cx, |this, _| { this.live.remove("t2"); }));
+        assert!(press(&view, cx, "space.close", space.clone()).is_some());
+        answer(&view, cx, false);
+        set(cx, "t2", shell.clone());
 
-            // A program that starts while the question about another is open.
-            this.live.insert("t1".into(), running(json!(["sleep", "1000"])));
-            this.run("space.close", json!({ "id": "s1" }), window, cx);
-            this.live.insert("t2".into(), running(json!(["vim"])));
-            end_and_close(this, window, cx);
-            assert!(question(this).expect("vim was never named")["ends"].as_array().unwrap().iter().any(|e| e["name"] == "vim"));
-            this.close_overlay("close-confirm", window, cx);
-            // Closing one of several tabs or panes is as before.
-            this.run("pane.close", json!({ "pane": "pa" }), window, cx);
-            this.run("tab.close", json!({ "id": "b" }), window, cx);
-            assert!(question(this).is_none() && this.model.tab("b").is_none());
-            // The last pane takes the space with it: asked by the space's rule.
-            this.run("pane.close", json!({ "pane": "pb" }), window, cx);
-            assert_eq!(question(this).expect("vim is open")["command"]["name"], "space.close");
-            this.close_overlay("close-confirm", window, cx);
-            let refused = this.run_as("space.close", json!({ "id": "s1" }), false, window, cx);
-            assert!(refused["error"].as_str().unwrap().contains("pass confirmed: true"), "{refused}");
-            this.live.insert("t2".into(), shell.clone());
-            let refused = this.run_as("space.close", json!({ "id": "s1" }), false, window, cx);
-            assert!(refused["error"].as_str().unwrap().contains("pass confirmed: true"), "idle shells too: {refused}");
+        // A program that starts while the question about another is open.
+        set(cx, "t1", running(json!(["sleep", "1000"])));
+        assert!(press(&view, cx, "space.close", space.clone()).is_some());
+        set(cx, "t2", running(json!(["vim"])));
+        assert!(names(&answer(&view, cx, true).expect("vim was never named")).contains(&"vim"));
+        answer(&view, cx, false);
+        // One pane, by the same rule.
+        assert_eq!(names(&press(&view, cx, "pane.close", json!({ "pane": "pa" })).expect("sleep runs in it")), ["sleep 1000"]);
+        assert!(answer(&view, cx, true).is_none());
+        assert!(press(&view, cx, "tab.close", json!({ "id": "b" })).is_none());
+        // The last pane takes the space with it.
+        assert_eq!(press(&view, cx, "pane.close", json!({ "pane": "pb" })).expect("vim is open")["command"]["name"], "space.close");
+        answer(&view, cx, false);
+        let script = |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| view.update(cx, |this, cx| this.run_as("space.close", json!({ "id": "s1" }), false, window, cx)));
+        assert!(script(cx)["error"].as_str().unwrap().contains("pass confirmed: true"));
+        set(cx, "t2", shell.clone());
+        assert!(script(cx)["error"].as_str().unwrap().contains("pass confirmed: true"), "idle shells too");
 
-            // Its machine is away: the last that is known of it may be old.
-            let mut far = shell.clone();
-            far["address"] = json!("vps/t1");
-            this.live.insert("vps/t1".into(), far);
-            this.model.add_space("s2", "two", "", crate::model::Tab::new("c", "", "pd", "vps/t1"));
-            this.note_away(&[json!({ "name": "vps", "state": "unreachable" })]);
-            this.run("space.close", json!({ "id": "s2" }), window, cx);
-            assert!(question(this).is_some());
-            this.close_overlay("close-confirm", window, cx);
+        // Another machine's shells can't be looked behind, near or away.
+        let mut far = shell.clone();
+        far["address"] = json!("vps/t1");
+        set(cx, "vps/t1", far);
+        cx.update(|_, cx| view.update(cx, |this, _| this.model.add_space("s2", "two", "", crate::model::Tab::new("c", "", "pd", "vps/t1"))));
+        assert!(press(&view, cx, "space.close", json!({ "id": "s2" })).is_some());
+        answer(&view, cx, false);
+        cx.update(|_, cx| view.update(cx, |this, _| this.note_away(&[json!({ "name": "vps", "state": "unreachable" })])));
+        assert!(press(&view, cx, "space.close", json!({ "id": "s2" })).is_some());
+        answer(&view, cx, false);
 
-            this.run("space.close", json!({ "id": "s1" }), window, cx);
-            assert!(question(this).is_none() && this.model.space("s1").is_none(), "idle shells close at once");
-        }));
+        assert!(press(&view, cx, "space.close", space).is_none());
+        assert!(cx.update(|_, cx| view.read_with(cx, |this, _| this.model.space("s1").is_none())), "idle shells close at once");
         wait_for(cx, || killed.lock().unwrap().len() == 3);
     }
 
@@ -9845,36 +10046,31 @@ export default class extends View {
         use serde_json::json;
         if !running_alone("close_agent_that_appeared") { return; }
         let (view, cx, killed) = close_fixture(cx, &[("t1", claude("working")), ("t2", claude("idle"))]);
-        cx.update(|window, cx| view.update(cx, |this, cx| {
-            let say = |this: &mut super::AppWindow, address: &str, status: &str| {
-                this.live.get_mut(address).unwrap()["status"] = json!(status);
-            };
-            let ask = |this: &mut super::AppWindow, name: &str, args: serde_json::Value, window: &mut gpui::Window, cx: &mut gpui::Context<super::AppWindow>| {
-                say(this, "t1", "working");
-                say(this, "t2", "idle");
-                this.run(name, args, window, cx);
-                let named = question(this).unwrap()["command"]["args"]["confirmed"].clone();
-                assert_eq!((&named[0]["terminal"], &named[0]["state"]), (&json!("t1"), &json!("working")));
-                assert!(named.as_array().unwrap().iter().any(|n| n["terminal"] == "t2" && n["state"].is_null()), "{named}");
-            };
-            for (name, args) in [("tab.close", json!({ "id": "a" })), ("space.close", json!({ "id": "s1" }))] {
-                for state in ["working", "blocked"] {
-                    ask(this, name, args.clone(), window, cx);
-                    // Idle when it was listed, and at work by the time of the answer.
-                    say(this, "t2", state);
-                    end_and_close(this, window, cx);
-                    let again = question(this).unwrap_or_else(|| panic!("{name}: an agent that became {state} was ended unasked"));
-                    assert!(this.model.pane_of("t1").is_some() && this.model.pane_of("t2").is_some());
-                    assert!(again["ends"].as_array().unwrap().iter().any(|e| e["terminal"] == "t2" && !e["state"].is_null()), "{again}");
-                }
-            }
-            // One that was named and now asks, or finished, needs no second question.
-            ask(this, "tab.close", json!({ "id": "a" }), window, cx);
-            say(this, "t1", "blocked");
-            end_and_close(this, window, cx);
-            assert!(question(this).is_none());
-            assert!(this.model.tab("a").is_none());
+        let say = |cx: &mut gpui::VisualTestContext, address: &str, status: &str| cx.update(|_, cx| view.update(cx, |this, _| {
+            this.live.get_mut(address).unwrap()["status"] = json!(status);
         }));
+        let ask = |cx: &mut gpui::VisualTestContext, name: &str, args: serde_json::Value| {
+            say(cx, "t1", "working");
+            say(cx, "t2", "idle");
+            let named = press(&view, cx, name, args).unwrap()["command"]["args"]["confirmed"].clone();
+            assert_eq!((&named[0]["terminal"], &named[0]["state"]), (&json!("t1"), &json!("working")));
+            assert!(named.as_array().unwrap().iter().any(|n| n["terminal"] == "t2" && n["state"].is_null()), "{named}");
+        };
+        for (name, args) in [("tab.close", json!({ "id": "a" })), ("space.close", json!({ "id": "s1" }))] {
+            for state in ["working", "blocked"] {
+                ask(cx, name, args.clone());
+                // Idle when it was listed, and at work by the time of the answer.
+                say(cx, "t2", state);
+                let again = answer(&view, cx, true).unwrap_or_else(|| panic!("{name}: an agent that became {state} was ended unasked"));
+                assert!(cx.update(|_, cx| view.read_with(cx, |this, _| this.model.pane_of("t1").is_some() && this.model.pane_of("t2").is_some())));
+                assert!(again["ends"].as_array().unwrap().iter().any(|e| e["terminal"] == "t2" && !e["state"].is_null()), "{again}");
+            }
+        }
+        // One that was named and now asks, or finished, needs no second question.
+        ask(cx, "tab.close", json!({ "id": "a" }));
+        say(cx, "t1", "blocked");
+        assert!(answer(&view, cx, true).is_none());
+        assert!(cx.update(|_, cx| view.read_with(cx, |this, _| this.model.tab("a").is_none())));
         wait_for(cx, || killed.lock().unwrap().len() == 2);
     }
 
@@ -9902,56 +10098,50 @@ export default class extends View {
         if !running_alone("close_working_agent") { return; }
         let startup = json!({ "status": null, "records": { "trust": { "state": "blocked" } }, "title": "Migrate schema", "program": { "name": "Codex", "agent": true } });
         let (view, cx, killed) = close_fixture(cx, &[("t1", claude("working")), ("t3", startup)]);
-        cx.update(|window, cx| view.update(cx, |this, cx| {
-            this.run("pane.close", json!({ "pane": "pa" }), window, cx);
-            let asked = question(this).expect("closing a working agent asks");
-            assert_eq!(asked["title"], "Close this pane?");
-            assert_eq!(asked["detail"], "Claude Code is still working. Closing ends it.");
-            assert_eq!(asked["ends"], json!([{ "terminal": "t1", "name": "Claude Code", "state": "working", "helper": false }]));
-            assert!(this.model.pane_of("t1").is_some(), "nothing ends before the answer");
-            let rename = |this: &mut super::AppWindow, name: Option<&str>| {
-                this.model.tab_mut("a").unwrap().root.find_mut("pa").unwrap().title = name.map(str::to_owned);
-            };
-            rename(this, Some("retry fix"));
-            this.run("pane.close", json!({ "pane": "pa" }), window, cx);
-            assert_eq!(question(this).unwrap()["ends"][0]["name"], "Claude Code (retry fix)");
-            rename(this, None);
-            // Keep running: the question goes and nothing ran.
-            this.close_overlay("close-confirm", window, cx);
-            assert!(this.model.pane_of("t1").is_some());
-
-            // The tab lists everything that ends, the agent first.
-            this.run("tab.close", json!({ "id": "a" }), window, cx);
-            let asked = question(this).expect("closing its tab asks");
-            assert_eq!(asked["title"], "Close this tab?");
-            assert_eq!(asked["ends"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap()).collect::<Vec<_>>(), ["Claude Code", "zsh"]);
-
-            // A startup question counts as asking.
-            this.run("tab.close", json!({ "id": "b" }), window, cx);
-            let asked = question(this).expect("closing an asking agent asks");
-            assert_eq!(asked["detail"], "Codex (Migrate schema) is waiting for your answer. Closing ends it.");
-            assert_eq!(asked["ends"][0]["state"], "needs");
-            assert_eq!(this.overlays.iter().filter(|o| o.id == "close-confirm").count(), 1, "one question at a time");
-
-            // A space always asked; now it names the agents, asking ones first.
-            this.run("space.close", json!({ "id": "s1" }), window, cx);
-            let asked = question(this).unwrap();
-            assert_eq!(asked["title"], "Close space?");
-            assert_eq!(asked["detail"], "one \u{2014} 2 tabs, 3 terminals");
-            assert_eq!(asked["ends"][0]["name"], "Codex (Migrate schema)");
-            assert_eq!(asked["ends"][1]["name"], "Claude Code");
-
-            this.run("pane.close", json!({ "pane": "pa" }), window, cx);
-            end_and_close(this, window, cx);
-            assert!(question(this).is_none());
-            assert!(this.model.pane_of("t1").is_none());
-            // The last pane of a tab goes through tab.close without asking twice.
-            this.run("pane.close", json!({ "pane": "pc" }), window, cx);
-            assert_eq!(question(this).unwrap()["command"]["name"], "tab.close");
-            end_and_close(this, window, cx);
-            assert!(question(this).is_none());
-            assert!(this.model.tab("b").is_none());
+        let pane = json!({ "pane": "pa" });
+        let shown = |cx: &mut gpui::VisualTestContext, address: &str| cx.update(|_, cx| view.read_with(cx, |this, _| this.model.pane_of(address).is_some()));
+        let rename = |cx: &mut gpui::VisualTestContext, name: Option<&str>| cx.update(|_, cx| view.update(cx, |this, _| {
+            this.model.tab_mut("a").unwrap().root.find_mut("pa").unwrap().title = name.map(str::to_owned);
         }));
+        let asked = press(&view, cx, "pane.close", pane.clone()).expect("closing a working agent asks");
+        assert_eq!(asked["title"], "Close this pane?");
+        assert_eq!(asked["detail"], "Claude Code is still working. Closing ends it.");
+        assert_eq!(asked["ends"], json!([{ "terminal": "t1", "name": "Claude Code", "state": "working", "helper": false, "runs": true }]));
+        assert!(shown(cx, "t1"), "nothing ends before the answer");
+        rename(cx, Some("retry fix"));
+        assert_eq!(names(&press(&view, cx, "pane.close", pane.clone()).unwrap()), ["Claude Code (retry fix)"]);
+        rename(cx, None);
+        // Keep running: the question goes and nothing ran.
+        answer(&view, cx, false);
+        assert!(shown(cx, "t1"));
+
+        // The tab lists everything that ends, the agent first.
+        let asked = press(&view, cx, "tab.close", json!({ "id": "a" })).expect("closing its tab asks");
+        assert_eq!((&asked["title"], names(&asked)), (&json!("Close this tab?"), vec!["Claude Code", "zsh"]));
+
+        // A startup question counts as asking.
+        let asked = press(&view, cx, "tab.close", json!({ "id": "b" })).expect("closing an asking agent asks");
+        assert_eq!(asked["detail"], "Codex (Migrate schema) is waiting for your answer. Closing ends it.");
+        assert_eq!(asked["ends"][0]["state"], "needs");
+        assert_eq!(cx.update(|_, cx| view.read_with(cx, |this, _| this.overlays.iter().filter(|o| o.id == "close-confirm").count())), 1, "one question at a time");
+
+        // A space names the agents, asking ones first.
+        let asked = press(&view, cx, "space.close", json!({ "id": "s1" })).unwrap();
+        assert_eq!((&asked["title"], &asked["detail"]), (&json!("Close space?"), &json!("one \u{2014} 2 tabs, 3 programs")));
+        assert_eq!(names(&asked)[..2], ["Codex (Migrate schema)", "Claude Code"]);
+
+        // End Task in Herdr 98 is this command.
+        let asked = press(&view, cx, "terminal.kill", json!({ "terminal": "t1" })).expect("so does ending it by itself");
+        assert_eq!((&asked["title"], names(&asked)), (&json!("End this program?"), vec!["Claude Code"]));
+        assert!(killed.lock().unwrap().is_empty());
+
+        press(&view, cx, "pane.close", pane);
+        assert!(answer(&view, cx, true).is_none());
+        assert!(!shown(cx, "t1"));
+        // The last pane of a tab goes through tab.close without asking twice.
+        assert_eq!(press(&view, cx, "pane.close", json!({ "pane": "pc" })).unwrap()["command"]["name"], "tab.close");
+        assert!(answer(&view, cx, true).is_none());
+        assert!(!shown(cx, "t3"));
         wait_for(cx, || killed.lock().unwrap().len() == 2);
         let mut killed = killed.lock().unwrap().clone();
         killed.sort();
@@ -9967,19 +10157,15 @@ export default class extends View {
         let helper = json!({ "status": "working", "parent": "t1", "die_with_parent": true, "name": "review", "program": { "name": "Codex" } });
         let outlives = json!({ "status": "working", "parent": "t1", "die_with_parent": false, "program": { "name": "Amp" } });
         let (view, cx, _) = close_fixture(cx, &[("t3", helper), ("t4", outlives)]);
-        cx.update(|window, cx| view.update(cx, |this, cx| {
-            this.run("pane.close", json!({ "pane": "pa" }), window, cx);
-            let asked = question(this).expect("the helper in another tab ends too");
-            assert_eq!(asked["ends"], json!([
-                { "terminal": "t3", "name": "Codex (review)", "state": "working", "helper": true },
-                { "terminal": "t1", "name": "zsh", "state": null, "helper": false },
-            ]));
-            assert_eq!(asked["detail"], "Codex (review) is still working. zsh is running. Closing ends them all.");
+        let asked = press(&view, cx, "pane.close", json!({ "pane": "pa" })).expect("the helper in another tab ends too");
+        assert_eq!(asked["ends"], json!([
+            { "terminal": "t3", "name": "Codex (review)", "state": "working", "helper": true, "runs": true },
+            { "terminal": "t1", "name": "zsh", "state": null, "helper": false, "runs": false },
+        ]));
+        assert_eq!(asked["detail"], "Codex (review) is still working. zsh is running. Closing ends them all.");
 
-            this.run("pane.close", json!({ "pane": "pc" }), window, cx);
-            let asked = question(this).expect("the helper's own pane asks");
-            assert_eq!(asked["ends"], json!([{ "terminal": "t3", "name": "Codex (review)", "state": "working", "helper": true }]));
-        }));
+        let asked = press(&view, cx, "pane.close", json!({ "pane": "pc" })).expect("the helper's own pane asks");
+        assert_eq!(asked["ends"], json!([{ "terminal": "t3", "name": "Codex (review)", "state": "working", "helper": true, "runs": true }]));
     }
 
     #[gpui::test]
@@ -10034,8 +10220,8 @@ export default class extends View {
         let notices = |this: &super::AppWindow| this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast)
             .map(|o| this.copies[&o.slot].inst.props.clone()).collect::<Vec<_>>();
         cx.update(|window, cx| view.update(cx, |this, cx| {
-            this.run("terminal.kill", json!({ "terminal": "gone" }), window, cx);
-            this.run("terminal.kill", json!({ "terminal": "stuck" }), window, cx);
+            this.run("terminal.kill", json!({ "terminal": "gone", "confirmed": true }), window, cx);
+            this.run_as("terminal.kill", json!({ "terminal": "stuck" }), false, window, cx);
         }));
         wait_for(cx, || killed.lock().unwrap().len() == 2);
         cx.run_until_parked();

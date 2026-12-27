@@ -911,17 +911,20 @@ The main ones:
   children and keeps children started with `--outlive-parent` running.
   On cores older than 0.1.13, Herdr ends hidden children too, stopping at
   children with a pane or `herdr.space` label.
-  When a person closes a pane or tab (key, click, menu, or a mod's `run`) and
-  that would end an agent that is working or waiting for an answer (a helper
-  with a pane elsewhere counts), Herdr asks first and names what ends: "Keep
-  running" or "End and close". Closing a space, also with its last
-  tab or pane, asks unless every terminal in it is a shell at its prompt: a dev
-  server, an editor, a resting agent, or a terminal whose machine is away or whose
-  program isn't known is named first (a program by its command). `confirmed:
-  true` skips the question (only pass it when your own UI already asked and
-  named the agent). The question itself passes `confirmed: [{terminal, state, runs?}]`,
-  what it named: an agent that started working or asking since, or a program that
-  started in a space's shell, is asked about again. A `confirm` mod of your own runs `command.args` unchanged. `herdr-app do` is never asked, except that `space.close`,
+  When a person closes a pane, a tab, a space or a worktree, or ends a terminal
+  (key, click, menu, or a mod's `run`; `terminal.kill` too), one rule decides:
+  only a shell at its prompt with nothing behind it goes at once. Anything else is
+  named first, with "Keep running" and "End and close": an agent in any state, a
+  helper with a pane elsewhere, a dev server, an editor, a job a shell runs in the
+  background or has stopped (Ctrl+Z), and what can't be told: a shell on another
+  machine, whose jobs Herdr can't see, or a machine that is away. `confirmed: true`
+  skips the question (only pass it when your own UI already asked and named what
+  ends: `wouldEnd({space | tab | pane | terminal})` in `herdr` lists it). The
+  question itself passes `confirmed: [{terminal, state, runs, job?}]`, what it named:
+  an agent that started working or asking since, or a program that started since,
+  is asked about again. A shell's jobs are read off the UI thread, so such a close
+  comes a moment after `run` returns. A mod's `close()` ends its own terminals
+  unasked. A `confirm` mod of your own runs `command.args` unchanged. `herdr-app do` is never asked, except that `space.close`,
   and closing a space's last tab, need `--confirmed true`. A terminal that
   could not be ended shows an error notice and keeps running.
 - Under a terminal whose agent asks, Herdr adds one line on how to answer it
@@ -934,8 +937,8 @@ The main ones:
   screen moves up by it only when output reaches the bottom.
 - Terminals: `terminal.open {argv?, folder?, place?, name?}` (`folder` sets the
   starting directory for tabs and right/down splits, with or without `argv`),
-  `terminal.kill {terminal}` (ends the sub-agent tree, stopping at children with a
-  pane or `herdr.space` label; core still applies parent-lifetime rules),
+  `terminal.kill {terminal, confirmed?}` (ends the sub-agent tree, stopping at children with a
+  pane or `herdr.space` label; core still applies parent-lifetime rules; a person is asked as for a close),
   `terminal.keep {terminal, place?}`, `terminal.park {terminal}`,
   `terminal.peek {terminal}` (its last lines in a card at the lower right),
   `terminal.show {terminal?, pane?}`, `terminal.search` (screen and scrollback;

@@ -236,6 +236,7 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
     module = module.async_function("pickFolder", |_| Ok(async { Ok(HostValue::Null) }));
     module = module.async_function("pickFiles", |_| Ok(async { Ok(HostValue::Null) }));
     module = module.async_function("paneNote", |_| Ok(async { Ok(HostValue::Str("gone".into())) }));
+    module = module.async_function("wouldEnd", |_| Ok(async { Ok(HostValue::Null) }));
     module = module.async_function("nextCommand", |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
     module = module.async_function("nextSystemNotificationClick", |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
     module = module.cancellable_async_function("watchFolder", HostValue::Array(vec![]), |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
@@ -1233,7 +1234,7 @@ fn the_close_question_names_what_ends_and_offers_to_keep_it_running(cx: &mut Tes
     p["ends"].as_array_mut().unwrap().push(json!({"terminal": "t9", "name": "Codex (review)", "state": "needs", "helper": true}));
     p["ends"].as_array_mut().unwrap().push(json!({"terminal": "t10", "name": "vim notes.md", "state": null, "helper": false}));
     let tree = describe_with_values(cx, &staged, "mods/confirm", live(&p), None).unwrap();
-    for text in ["Claude Code", "Working", "Codex (review), a helper", "Needs you", "vim notes.md", "icons/shell.svg"] {
+    for text in ["Claude Code", "Working", "Codex (review)", ", a helper", "Needs you", "vim notes.md", "icons/shell.svg"] {
         assert!(tree.contains(text), "{text} missing: {tree}");
     }
     // A plain program has no state, as in the list.

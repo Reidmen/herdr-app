@@ -144,11 +144,11 @@ export default class Taskbar {
         if (s) openDialog("prompt", { title: "Rename", text: "Type a new name for this space:", icon: "folder", value: s.name, command: { name: "space.rename", args: { id: s.id } } });
         return;
       case "close_tab":
-        // Herdr asks, once, when the tab has an agent to name.
+        // Herdr asks, once, when anything but a shell at its prompt would end.
         if (tab) run("tab.close", { id: tab.id });
         return;
       case "close_space":
-        // Herdr always asks before a space goes, and names its agents.
+        // By the same rule: it names what ends.
         if (s) run("space.close", { id: s.id });
         return;
       case "taskman":

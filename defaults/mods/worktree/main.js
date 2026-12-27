@@ -3,7 +3,7 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Scrollbar, ScrollHandle } from "gpui-base";
-import { run, props, closeOverlay, theme, spaces, panes, terminals, exec, home, appHome, readTextFile, machines, shared, notify, window } from "herdr";
+import { run, props, closeOverlay, theme, spaces, panes, terminals, exec, home, appHome, readTextFile, machines, shared, notify, window, wouldEnd } from "herdr";
 import { pill } from "./button.js";
 import { field, finder, nothing } from "./controls.js";
 import { elapsed, linkOf } from "./reason.js";
@@ -18,24 +18,14 @@ function place(s, all = panes()) {
   return all.find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder || null;
 }
 
-// The agents that closing a space would interrupt, as Herdr's close question
-// counts them: working or asking, and the helpers that end with what closes.
-function interrupted(space, all = terminals(), shown = panes()) {
-  const tabs = new Set((space?.tabs ?? []).map((tab) => tab.id));
-  const doomed = shown.filter((p) => p.terminal && tabs.has(p.tab)).map((p) => p.terminal);
-  for (let i = 0; i < doomed.length; i++) {
-    for (const t of all) if (t.die_with_parent && t.parent === doomed[i] && !doomed.includes(t.address)) doomed.push(t.address);
-  }
-  return doomed.flatMap((address) => {
-    const t = all.find((one) => one.address === address);
-    const words = t ? [t.status, ...Object.values(t.records ?? {}).map((r) => r.state)] : [];
-    const doing = words.includes("blocked") ? "waits for your answer" : words.includes("working") ? "is still working" : null;
-    if (!doing) return [];
-    const program = t.program?.name;
-    const name = [shown.find((p) => p.terminal === address)?.name, t.name, t.title].find((n) => n && n.toLowerCase() !== program?.toLowerCase());
-    return [{ address, doing, name: program && name ? `${program} (${name})` : program ?? name ?? address }];
-  });
-}
+// What a program that ends is doing, for one that would be cut off by it.
+const doing = (end) => end.unread ? "may still run something behind its prompt" : end.state === "working" ? "is still working"
+  : end.state === "error" ? "stopped on an error" : end.state ? "waits for your answer" : "is still open";
+// What the close question would name: only what runs.
+const running = (ends) => (ends ?? []).filter((end) => end.runs);
+const same = (a, b) => a.terminal === b.terminal && Boolean(a.job) === Boolean(b.job) && (!a.job || a.name === b.name);
+// As Herdr takes them: what started since is asked about, not ended.
+const named = (ends) => (ends ?? []).map(({ terminal, name, state, runs, job }) => ({ terminal, state, runs, ...(job ? { job: name } : {}) }));
 
 // The mod owns this preference; paths belong to the space's machine, not the app.
 async function root(userHome) {
@@ -179,10 +169,12 @@ export default class Worktree extends View {
     this.repo = undefined; // undefined: looking, null: not in git
     this.dirty = false;
     this.unpushed = [];
+    this.ends = null; // remove: what its space ends, as Herdr's close question lists it
     this.read(cx);
     cx.timer?.every?.(1000, (cx) => {
       if (window()?.visible === false) return;
       if (this.busy) cx.notify();
+      else if (props()?.action === "remove") cx.spawn(async (cx) => { await this.look(); cx.notify(); });
       const away = Boolean(this.away());
       // What couldn't be read is read once its machine is back.
       if (this.wasAway && !away && !this.repo && !this.busy) { this.repo = undefined; this.error = ""; this.read(cx); }
@@ -193,6 +185,15 @@ export default class Worktree extends View {
   // Why the machine this is about can't be reached, or null.
   away() {
     return linkOf(this.on, machines(), shared("machines.link"));
+  }
+
+  // Reads what closing the space ends. Not while it is being removed: what was
+  // named when that was pressed counts.
+  async look() {
+    const { id } = this.space() ?? {};
+    const ends = id ? await wouldEnd({ space: id }).catch(() => null) : null;
+    if (!this.busy) this.ends = ends;
+    return ends;
   }
 
   read(cx) {
@@ -210,6 +211,7 @@ export default class Worktree extends View {
         // The repo is set last: Enter does nothing until the warnings it consents to are known.
         const repo = await repoOf(this.folder, this.on);
         if (repo && props().action === "remove") {
+          await this.look();
           this.dirty = (await git(repo.top, ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain"], this.on)).out !== "";
           this.unpushed = (await submodules(repo.top, this.on)).unpushed;
         }
@@ -292,7 +294,7 @@ export default class Worktree extends View {
   async remove(cx) {
     const s = this.space();
     // What the dialog named when it was confirmed.
-    const named = new Set(interrupted(s).map((agent) => agent.address));
+    const known = this.ends;
     const status = await git(this.repo.top, ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain"], this.on);
     if (!status.ok) return status.err || "git status failed.";
     // git refuses a worktree with submodules unless forced, because their
@@ -310,12 +312,16 @@ export default class Worktree extends View {
     const lock = checkout?.find((field) => field === "locked" || field.startsWith("locked "));
     if (lock) return lock === "locked" ? "This worktree is locked." : `This worktree is locked: ${lock.slice(7)}`;
 
-    const others = interrupted(this.space()).filter((agent) => !named.has(agent.address));
-    if (others.length) return `${others.map((agent) => `${agent.name} ${agent.doing}`).join(". ")}. Remove again ends it and removes the worktree.`;
+    const now = s?.id ? await wouldEnd({ space: s.id }) : null;
+    const others = running(now).filter((end) => !running(known).some((then) => same(then, end) && (then.state || !end.state)));
+    if (others.length) {
+      this.ends = now;
+      return `${others.map((end) => `${end.name} ${doing(end)}`).join(". ")}. Remove again ends ${others.length > 1 ? "them" : "it"} and removes the worktree.`;
+    }
     if (s?.id) {
       const tabs = new Set(s.tabs.map((tab) => tab.id));
       this.closingTerminals = new Set(panes().filter((p) => p.terminal && tabs.has(p.tab)).map((p) => p.terminal));
-      run("space.close", { id: s.id, confirmed: true });
+      run("space.close", { id: s.id, confirmed: named(now) });
     }
     // Closing the space queues the kills. Wait for its programs to stop writing.
     const deadline = Date.now() + 10_000;
@@ -436,7 +442,7 @@ export default class Worktree extends View {
               ? "This is the repository's main checkout, not a worktree."
               : `Closes the space and deletes ${tilde(r.top, this.userHome)}. The branch stays.`
             : `A new space on a checkout in ${tilde(this.root, this.userHome)}/${r.name}/. A branch that exists is checked out; a new one starts from here.`;
-    const blocked = !r || (remove && !r.linked);
+    const blocked = !r || (remove && !r.linked), ends = running(this.ends);
     const danger = (words) => div().flex_none().pt(8).text_color(t.error ?? t.blocked).child(words);
     // How long is all that is known: git doesn't say how far it is.
     const ran = this.busy ? Date.now() - this.busy : 0, time = ran > QUICK ? ` ${elapsed(ran)}` : "";
@@ -445,7 +451,9 @@ export default class Worktree extends View {
       .when(remove, (el) => el.on_action("worktree-other", (_e, cx) => this.other(cx)))
       .when(r !== null || !(this.error || this.away()), (el) => el.child(div().flex_none().pt(8).child(detail)))
       .when(remove && this.dirty, (el) => el.child(danger("It has uncommitted changes: they will be lost.")))
-      .when(remove && !blocked, (el) => el.children(interrupted(s).map((agent) => danger(`${agent.name} ${agent.doing}: it ends.`))))
+      // A long list scrolls; the two answers stay.
+      .when(remove && !blocked && ends.length > 0, (el) => el.child(v_flex().id("wt-ends").flex_none().max_h(150).overflow_y_scroll()
+        .children(ends.map((end) => danger(`${end.name}${end.helper ? ", a helper," : ""} ${doing(end)}: it ends.`)))))
       .when(remove && this.unpushed.length > 0, (el) => el.child(danger(`Submodule ${this.unpushed.join(", ")} has commits that aren't pushed anywhere: they will be lost.`)))
       .when(!remove && !blocked, (el) => el.child(div().flex_none().pt(10).child(field(t, this.input))))
       .children(this.wrong(t))

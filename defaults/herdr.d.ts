@@ -59,20 +59,20 @@ export function playSound(sound: string): null;
  * the call returns; terminal.keep/park finish in the background and toast on failure.
  * A rename without a name is asked for;
  * "" gives the space or tab Herdr's automatic name again. The main ones:
- * Spaces: space.new {name?, folder?, tab?, argv?, task?, machine?, focus?}, space.close {id?}, space.rename {id?, name},
+ * Spaces: space.new {name?, folder?, tab?, argv?, task?, machine?, focus?}, space.close {id?, confirmed?}, space.rename {id?, name},
  *   space.move {id, index}, space.select {index | id}, space.next, space.prev.
  * Tabs: tab.new {name?, space?, folder?, argv?, task?, focus?} (argv: an agent, task: its first message)
  *   or {name?, space?, mod, props?, focus?} (a tab whose only pane is a mod),
- *   tab.close {id?}, tab.rename {id?, name}, tab.move {id?, index | by} (by: -1 left, 1 right, wrapping), tab.select {index | id},
+ *   tab.close {id?, confirmed?}, tab.rename {id?, name}, tab.move {id?, index | by} (by: -1 left, 1 right, wrapping), tab.select {index | id},
  *   tab.next, tab.prev.
  * New spaces and tabs take focus by default. Boolean focus: false keeps the shown
  * space, selected tab and keyboard focus; background tabs are appended in creation order.
  * With no space shown, a new space is shown even with focus: false.
- * Panes: pane.split {direction: "right" | "down", pane?}, pane.close {pane?}, pane.zoom {pane?}, pane.rename {pane?, name},
+ * Panes: pane.split {direction: "right" | "down", pane?}, pane.close {pane?, confirmed?}, pane.zoom {pane?}, pane.rename {pane?, name},
  *   pane.resize {direction, pane?, px?},
  *   pane.focus {pane | terminal}, pane.go {direction}, pane.swap {pane?, direction | target}.
  *   Pane menus get target { pane, terminal }.
- * Terminals: terminal.open {argv?, folder?, place?: "tab" | "right" | "down"}, terminal.kill {terminal},
+ * Terminals: terminal.open {argv?, folder?, place?: "tab" | "right" | "down"}, terminal.kill {terminal, confirmed?},
  *   terminal.keep {terminal, place?} (a running one without a pane, e.g. a sub-agent, gets one),
  *   terminal.park {terminal} (its pane goes, it keeps running; the menu's "Send back"),
  *   terminal.peek {terminal} (peek over the tab, with keep-as-tab and close),
@@ -86,6 +86,9 @@ export function playSound(sound: string): null;
  *   terminal.select_all {terminal?} (whole screen and scrollback, or only the alternate screen; Cmd+A on macOS).
  *   terminal.right_click {to: "program" | "menu", terminal?} (right-clicks to a program that takes the mouse; Shift: the menu).
  *   terminal.scroll {lines | pages | to: "top" | "bottom", terminal?} (Herdr's view of the history: negative goes up; pages may be fractional).
+ * Closing or ending what runs something asks the person first, by one rule: only shells at their prompt
+ *   with nothing behind it go at once. confirmed: true skips the question (only when your own UI
+ *   named what ends: wouldEnd()). In close(cx), terminal.kill never asks.
  * Agents: agent.next, agent.prev, agent.select {index} (1 = first), agent.focus {terminal} (sub-agents too).
  * Layout (the shown layout's nodes by id): layout.toggle|show|hide {id}, layout.resize {id, px | weight},
  *   layout.select {stack, child}, layout.set {layout} (personal trees; shipped layouts: click/look fields only), layout.switch {name?} (no name: the next one).
@@ -568,6 +571,23 @@ export function shared(key: string): unknown;
 
 /** Sets a shared value; the copies that read that key re-render so they can react. */
 export function setShared(key: string, value: unknown): null;
+
+/** What ends when a person closes this space, tab or pane, or ends this terminal, as Herdr's own
+ *  question lists it: agents that ask first, then working ones, then whatever else runs. null: only
+ *  shells at their prompt, so nothing would be asked. `state`: what a close would cut off, a
+ *  reason.js state or null. `runs`: false for an idle shell in the list. `helper`: it ends with its
+ *  parent. `job`: a program a shell runs behind its prompt (in the background, or stopped).
+ *  `unread`: a shell whose jobs can't be seen from here. Pass the entries as `confirmed`
+ *  ({terminal, state, runs, job: its name}) and what started since is asked about. */
+export function wouldEnd(target: { space: string } | { tab: string } | { pane: string } | { terminal: string }): Promise<{
+  terminal: string;
+  name: string;
+  state: string | null;
+  helper: boolean;
+  runs: boolean;
+  job?: boolean;
+  unread?: boolean;
+}[] | null>;
 
 /** Leaves a note over the bottom of the pane that shows `terminal`: what became of something
  *  the person did there, and one way on. Herdr draws it (34 high, centered) and lifts the last

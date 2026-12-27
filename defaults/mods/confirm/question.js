@@ -15,13 +15,20 @@ const LOST = { offline: "is offline", reconnecting: "is reconnecting", refused: 
 export const lost = (state) => state in LOST;
 export const beyond = (machine, state, who = "What runs there") => `${machine} ${LOST[state]}.\n${who} can't be ended until it is back.`;
 
+// What the person does: closing what they see, or ending one program (Herdr 98's
+// End Task), and what its red pill says.
+export const CLOSING = { does: "Closing", label: "End and close" };
+export const ENDING = { does: "This", label: "End it" };
+
 // end.name is the program, with what it is on in brackets: "Codex (Add retry jitter)".
-export function question(end, state, machine = "Its machine") {
+export function question(end, state, machine = "Its machine", act = CLOSING) {
   const [, who, task] = /^(.+?) \((.+)\)$/s.exec(end.name) ?? [null, end.name, null];
   if (lost(state)) return beyond(machine, state, who);
   // It ended by itself while the question was open.
-  if (state === "ended") return `${who} has ended.\nClosing ends nothing more.`;
+  if (state === "ended") return `${who} has ended.\n${act.does} ends nothing more.`;
+  // A shell whose jobs can't be seen from here: on another machine.
+  if (end.unread) return `${who} may still run something behind its prompt.\n${act.does} ends it.`;
   const [doing, on] = DOING[state] ?? ["is running", "in"];
   const what = !task ? doing : on ? `${doing} ${on} "${task}"` : `${doing} "${task}"`;
-  return `${who}${end.helper ? ", a helper," : ""} ${what}.\nClosing ends it.`;
+  return `${who}${end.helper ? ", a helper," : ""} ${what}.\n${act.does} ends it.`;
 }

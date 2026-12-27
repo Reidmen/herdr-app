@@ -239,7 +239,8 @@ test("a shell and an agent that was looked at stand back in grey with their age"
   const view = scene();
   testTerminals[3].created_ms = Date.now() - 3600_000;
   const row = (id: string) => find(view.render(), id).nodes[0];
-  expect(texts(row("pk-t-sh"))).toEqual(["shell", "1h"]);
+  // Called what the sidebar and its header call it, not its tab ("shell").
+  expect(texts(row("pk-t-sh"))).toEqual(["zsh", "1h"]);
   expect(row("pk-t-sh").nodes[1].calls.font_medium).toBeUndefined();
   expect(row("pk-t-ask").nodes[1].calls.font_medium).toBeDefined();
 });
@@ -250,4 +251,14 @@ test("a machine that went away while the list is open is not offered for a space
   expect(spacesOf()).toEqual([null, "machine-0", "machine-1"]);
   testMachines = [{ name: "machine-1", layout: "unavailable" }];
   try { expect(spacesOf()).toEqual([null, "machine-0"]); } finally { testMachines = []; }
+});
+
+test("no key in Search ends anything", () => {
+  const view = scene();
+  commands.length = 0;
+  for (const key of ["d", "w", "x", "k", "delete", "backspace"]) {
+    view.render().calls.on_key_down[0]({ key, modifiers: { control: true } }, cx);
+  }
+  expect(commands).toEqual([]);
+  expect(closed).toBe(0);
 });

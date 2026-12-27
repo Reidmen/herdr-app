@@ -162,18 +162,28 @@ test("the hidden tabs list goes to the tab that was highlighted", () => {
   expect(picked).toEqual([["tab.select", "c2"]]);
 });
 
-test("Herdr 98's Close Program ends the program that was selected, or none", () => {
-  const killed: string[] = [];
-  let terminals = ["t1", "t2", "t3"].map((address) => ({ address, state: "live", name: address }));
-  const Dialog = load(["defaults/mods/win98/dialog.js"], { terminals: () => terminals, lookAgents: () => () => ({}), wordOf: () => null, sfx() {}, run: (_n: string, a: any) => killed.push(a.terminal) }, "Dialog");
-  const dialog = Object.assign(Object.create(Dialog.prototype), { kind: "taskman", task: "t2" });
-  terminals = terminals.slice(1);
+test("Herdr 98's Close Program ends the program that was selected, and then selects none", () => {
+  const ran: unknown[][] = [];
+  let terminals: any[] = ["t1", "t2", "t3"].map((address) => ({ address, state: "live", program: { name: "Claude Code", agent: true }, title: `Task ${address}` }));
+  const Dialog = load(["defaults/mods/win98/dialog.js"], {
+    ...gpui, terminals: () => terminals, panes: () => [{ terminal: "t3", name: "Flaky test" }], lookAgents: () => () => ({}), wordOf: () => "Working", sfx() {}, run: (...a: any[]) => ran.push(a),
+    C: {}, field: el, button: el, programIcon: el,
+  }, "Dialog");
+  const dialog = Object.assign(Object.create(Dialog.prototype), { kind: "taskman" });
+  // Each row says which task it is.
+  const rows = dialog.tasks().map((t: any) => t.name);
+  expect(rows).toEqual(["Claude Code - Task t1", "Claude Code - Task t2", "Claude Code - Flaky test"]);
+  dialog.renderTaskman((n: number) => n);
+  expect(dialog.task).toBe("t1");
+  press1("down");
   dialog.endTask();
-  expect(killed).toEqual(["t2"]);
-  dialog.task = "t2";
+  // Herdr asks: nothing here says that it was agreed to.
+  expect(ran).toEqual([["terminal.kill", { terminal: "t2" }]]);
   terminals = terminals.filter((t) => t.address !== "t2");
+  dialog.renderTaskman((n: number) => n);
   dialog.endTask();
-  expect(killed).toEqual(["t2"]);
+  expect(ran).toHaveLength(1);
+  function press1(key: string) { dialog.key({ key, modifiers: {} }, cx); }
 });
 
 test("a menu whose row or pane went while it was open says so, does nothing, and closes on Escape", () => {
