@@ -20,6 +20,19 @@ const SNAP_MS: f32 = 360.0;
 /// The widest card the lower right corner holds, px at zoom 1: a machine's notice, a helper's peek.
 const CORNER_WIDTH: f32 = 380.0;
 
+/// About how wide the count of waiting alerts is, and how tall.
+const PILL: (f32, f32) = (64.0, 28.0);
+
+/// `lift`, or as much more as something `tall` that stands that far over `foot`
+/// needs to be clear of `rows` (top, bottom).
+fn clear_rows(foot: Pixels, lift: Pixels, tall: Pixels, gap: Pixels, mut rows: Vec<(Pixels, Pixels)>) -> Pixels {
+    rows.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    rows.into_iter().fold(lift, |lift, (top, bottom)| {
+        let under = foot - lift;
+        if top < under && bottom > under - tall { foot - top + gap } else { lift }
+    })
+}
+
 /// Space above and below the content inside a floating block's frame.
 const FRAME_PAD: f32 = 5.0;
 /// How long a drawer takes to slide open or shut.
@@ -171,11 +184,18 @@ impl AppWindow {
             Some(if noted { (pane, view.foot_height()) } else { (pane, if reach > from { view.under_height() } else { px(0.0) }) })
         });
         let feet = copies.iter().filter(|(slot, _)| !self.under_page(slot)).filter_map(|(slot, inst)| Some((*bounds.get(slot)?, settings::z(clear.get(&inst.name)?.as_f64()? as f32))));
-        panes.chain(feet)
+        let lift = panes.chain(feet)
             // Only what is at the window's foot, under the notices.
             .filter(|(at, foot)| *foot > px(0.0) && at.bottom() > viewport.height - floor - inset * 2.0 && at.right() > from)
             .map(|(pane, line)| viewport.height - pane.bottom() + line + gap - inset)
-            .fold(stand, Pixels::max)
+            .fold(stand, Pixels::max);
+        // The count of what waits stays there for long: over the row a person types in,
+        // never on it. Two panes over each other can each have one in the way.
+        let rows: Vec<_> = terms.iter().filter(|(slot, _)| !self.under_page(slot)).filter_map(|(slot, _)| {
+            let (pane, row) = (*bounds.get(slot)?, self.terms.get(slot)?.view.read(cx).cursor_line()?);
+            (pane.right() > viewport.width - inset - settings::z(PILL.0)).then_some(row)
+        }).collect();
+        clear_rows(viewport.height - inset, lift, settings::z(PILL.1), settings::z(4.0), rows)
     }
 
     /// How far a float at the foot of `owner` stands above where it would lie, so
@@ -504,5 +524,23 @@ mod tests {
         assert_eq!(home(owner, s, (Edge::Left, Align::Center)), point(px(16.0), px(200.0)));
         assert_eq!(home(owner, s, (Edge::Right, Align::End)), point(px(944.0), px(384.0)));
         assert_eq!(home(owner, s, (Edge::Top, Align::Start)), point(px(16.0), px(16.0)));
+    }
+}
+
+#[cfg(test)]
+mod corner_tests {
+    use super::clear_rows;
+    use gpui::px;
+
+    #[test]
+    fn the_count_of_alerts_stands_over_the_row_a_person_types_in() {
+        let lift = |rows: &[(f32, f32)]| f32::from(clear_rows(px(684.0), px(0.0), px(28.0), px(4.0), rows.iter().map(|(a, b)| (px(*a), px(*b))).collect()));
+        assert_eq!(lift(&[]), 0.0);
+        // Far over it, or under it at the window's edge: it lies where it did.
+        assert_eq!((lift(&[(300.0, 318.0)]), lift(&[(685.0, 700.0)])), (0.0, 0.0));
+        // In its way: it ends 4 over the row.
+        assert_eq!(lift(&[(670.0, 688.0)]), 18.0);
+        // Two in turn, in any order.
+        assert_eq!((lift(&[(645.0, 663.0), (670.0, 688.0)]), lift(&[(670.0, 688.0), (645.0, 663.0)])), (43.0, 43.0));
     }
 }

@@ -5566,6 +5566,11 @@ impl AppWindow {
         }
         let now = Instant::now();
         self.time_toasts(now);
+        // A terminal's own output draws no window: the count follows the row it is clear of.
+        if self.overlays.iter().any(|o| o.toast == Toasted::Folded && o.kind == OverlayKind::Toast)
+            && self.lines_in_corner(window.viewport_size(), cx) != self.corner_lift {
+            cx.notify();
+        }
         let expired: Vec<String> = self.overlays.iter().filter(|o| o.expires.is_some_and(|e| e <= now)).map(|o| o.id.clone()).collect();
         for id in expired {
             self.close_overlay(&id, window, cx);
@@ -6425,7 +6430,7 @@ impl AppWindow {
                 .overflow_hidden()
                 .when(o.kind == OverlayKind::Toast && !fit_toast, |d| d.flex_none())
                 .when(fit_toast, |d| {
-                    d.min_h(settings::z(72.0).min(h))
+                    d.min_h(settings::z(TOAST_LEAST).min(h))
                         .max_w((viewport.width - inset * 2.0).max(px(1.0)))
                         .overflow_y_scroll()
                 })
@@ -6537,9 +6542,10 @@ impl AppWindow {
                 .children(update_pill_slot)
                 .into_any_element(),
         );
+        // The count is part of the window: what dims that dims it, and a menu lies over it.
+        windows.extend(more);
         windows.extend(overlays);
         windows.extend(update_error);
-        windows.extend(more);
         windows.extend(update_pill);
         windows
     }
@@ -6547,6 +6553,8 @@ impl AppWindow {
 
 const TOAST_STACK_ID: &str = "toast-stack";
 const TOAST_WIDTH: f32 = 320.0;
+/// An alert of a name and a state, as the guide draws it (F04, Needs you).
+const TOAST_LEAST: f32 = 64.0;
 /// How long an alert's card, and the open list, stay with nobody on them.
 const CARD_STAYS: Duration = Duration::from_secs(8);
 /// The id of a terminal's alert starts with this, then its address.
@@ -8509,6 +8517,15 @@ export default class Card extends View {
         later(cx);
         assert_eq!(alerts(cx), 0, "folded");
         view.update(cx, |this, _| assert_eq!(this.overlays.iter().filter(|o| o.id.starts_with("alert:")).count(), 6, "none is gone"));
+        // What dims the window dims the count with it, and takes the press.
+        view.update_in(cx, |this, window, cx| this.open_overlay("asks".into(), json!({ "kind": "dialog", "mod": "card", "width": 200, "height": 100, "modal": true }), window, cx));
+        settle(cx);
+        let at = cx.debug_bounds("toasts-more").expect("the pill").center();
+        cx.simulate_click(at, gpui::Modifiers::default());
+        settle(cx);
+        assert_eq!(alerts(cx), 0, "nothing opens behind a question");
+        view.update_in(cx, |this, window, cx| this.close_overlay("asks", window, cx));
+        settle(cx);
         // A click opens the list, and time closes it again.
         let pill = |cx: &mut VisualTestContext| cx.debug_bounds("toasts-more").expect("the pill").center();
         let at = pill(cx);
@@ -12921,7 +12938,7 @@ export default class Probe extends View { render() { return div().child("probe")
     /// (the reported right-edge menu clip).
     #[gpui::test]
     fn popup_at_right_edge_snaps_inside(cx: &mut TestAppContext) {
-        struct PopupView { at: gpui::Point<gpui::Pixels> }
+        struct PopupView { at: gpui::Point<gpui::Pixels>, ends: bool }
         impl Render for PopupView {
             fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
                 div().size_full().child(super::position_popup(
