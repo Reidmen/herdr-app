@@ -246,7 +246,7 @@ async function withLinkedCheckout(runTest: (main: string, linked: string) => Pro
   }
 }
 
-type End = { terminal: string; name: string; state: string | null; helper: boolean; runs: boolean; job?: boolean };
+type End = { terminal: string; name: string; state: string | null; helper: boolean; runs: boolean; job?: boolean; process: string };
 function removeDialog(folder: string, { branch, exec = execute, terminals = () => [], ends = () => null, sleep = async () => {} }: {
   branch?: string; ends?: () => End[] | null; exec?: typeof execute; terminals?: () => { address: string; state: string; [more: string]: unknown }[]; sleep?: () => Promise<void>;
 } = {}) {
@@ -362,11 +362,11 @@ test("remove names every program it ends, and asks again about one it did not na
   await withLinkedCheckout(async (_main, linked) => {
     let live = "live";
     const ends: End[] = [
-      { terminal: "t1", name: "Codex (Add retry jitter)", state: "working", helper: false, runs: true },
-      { terminal: "t2", name: "Claude Code (review)", state: null, helper: true, runs: true },
-      { terminal: "t3", name: "python3 -m http.server", state: null, helper: false, runs: true },
-      { terminal: "t3", name: "sleep 1000", state: null, helper: false, runs: true, job: true },
-      { terminal: "t4", name: "zsh", state: null, helper: false, runs: false },
+      { terminal: "t1", name: "Codex (Add retry jitter)", process: "1 Codex", state: "working", helper: false, runs: true },
+      { terminal: "t2", name: "Claude Code (review)", process: "2 Claude", state: null, helper: true, runs: true },
+      { terminal: "t3", name: "python3 -m http.server", process: "3 python3", state: null, helper: false, runs: true },
+      { terminal: "t3", name: "sleep 1000", process: "4 sleep", state: null, helper: false, runs: true, job: true },
+      { terminal: "t4", name: "zsh", process: "5 zsh", state: null, helper: false, runs: false },
     ];
     const dialog = removeDialog(linked, {
       ends: () => ends.map((end) => ({ ...end })),
@@ -376,7 +376,7 @@ test("remove names every program it ends, and asks again about one it did not na
         // Git was asked about the checkout; meanwhile the helper starts to ask, and a job starts.
         if (args.includes("list") && args.includes("worktree") && ends.length === 5) {
           ends[1].state = "question";
-          ends.push({ terminal: "t4", name: "make", state: null, helper: false, runs: true, job: true });
+          ends.push({ terminal: "t4", name: "make", process: "6 make", state: null, helper: false, runs: true, job: true });
         }
         return execute(command, args, options);
       },
@@ -395,8 +395,9 @@ test("remove names every program it ends, and asks again about one it did not na
     await dialog.enter();
     // Herdr hears what was named, never a bare yes: what starts now is asked about.
     expect(dialog.confirmed).toEqual([[
-      { terminal: "t1", state: "working", runs: true }, { terminal: "t2", state: "question", runs: true }, { terminal: "t3", state: null, runs: true },
-      { terminal: "t3", state: null, runs: true, job: "sleep 1000" }, { terminal: "t4", state: null, runs: false }, { terminal: "t4", state: null, runs: true, job: "make" },
+      { terminal: "t1", process: "1 Codex", state: "working", runs: true }, { terminal: "t2", process: "2 Claude", state: "question", runs: true },
+      { terminal: "t3", process: "3 python3", state: null, runs: true }, { terminal: "t3", process: "4 sleep", state: null, runs: true },
+      { terminal: "t4", process: "5 zsh", state: null, runs: false }, { terminal: "t4", process: "6 make", state: null, runs: true },
     ]]);
     expect(existsSync(linked)).toBe(false);
   });

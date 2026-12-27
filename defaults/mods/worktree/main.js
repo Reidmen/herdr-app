@@ -23,9 +23,10 @@ const doing = (end) => end.unread ? "may still run something behind its prompt" 
   : end.state === "error" ? "stopped on an error" : end.state ? "waits for your answer" : "is still open";
 // What the close question would name: only what runs.
 const running = (ends) => (ends ?? []).filter((end) => end.runs);
-const same = (a, b) => a.terminal === b.terminal && Boolean(a.job) === Boolean(b.job) && (!a.job || a.name === b.name);
+// The same process in the same terminal, still the program it was.
+const same = (a, b) => a.terminal === b.terminal && a.process === b.process;
 // As Herdr takes them: what started since is asked about, not ended.
-const named = (ends) => (ends ?? []).map(({ terminal, name, state, runs, job }) => ({ terminal, state, runs, ...(job ? { job: name } : {}) }));
+const named = (ends) => (ends ?? []).map(({ terminal, process, state, runs }) => ({ terminal, process, state, runs }));
 
 // The mod owns this preference; paths belong to the space's machine, not the app.
 async function root(userHome) {

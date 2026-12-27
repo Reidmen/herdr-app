@@ -922,13 +922,17 @@ The main ones:
   only a shell at its prompt with nothing behind it goes at once. Anything else is
   named first, with "Keep running" and "End and close": an agent in any state, a
   helper with a pane elsewhere, a dev server, an editor, a job a shell runs in the
-  background or has stopped (Ctrl+Z), and what can't be told: a shell on another
-  machine, whose jobs Herdr can't see, or a machine that is away. `confirmed: true`
+  background or has stopped (Ctrl+Z), also behind a program in front of it or in a
+  shell that a command or an agent left, and what can't be told: a shell on another
+  machine, whose jobs Herdr can't see, a process of another user, or a machine that is
+  away. What a shell started in a session of its own (`setsid`, a prompt's worker)
+  outlives the close and isn't asked about. `confirmed: true`
   skips the question (only pass it when your own UI already asked and named what
   ends: `wouldEnd({space | tab | pane | terminal})` in `herdr` lists it). The
-  question itself passes `confirmed: [{terminal, state, runs, job?}]`, what it named:
-  an agent that started working or asking since, or a program that started since,
-  is asked about again. A shell's jobs are read off the UI thread, so such a close
+  question itself passes `confirmed: [{terminal, process, state, runs}]`, what it named,
+  and the answer covers exactly those processes: an agent that started working or
+  asking since, or any program that started since, also one after another in the same
+  terminal, brings the question back with the new list. A shell's jobs are read off the UI thread, so such a close
   comes a moment after `run` returns. A mod's `close()` ends its own terminals
   unasked. A `confirm` mod of your own runs `command.args` unchanged. `herdr-app do` is never asked, except that `space.close`,
   and closing a space's last tab, need `--confirmed true`. A terminal that

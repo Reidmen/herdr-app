@@ -577,8 +577,9 @@ export function setShared(key: string, value: unknown): null;
  *  shells at their prompt, so nothing would be asked. `state`: what a close would cut off, a
  *  reason.js state or null. `runs`: false for an idle shell in the list. `helper`: it ends with its
  *  parent. `job`: a program a shell runs behind its prompt (in the background, or stopped).
- *  `unread`: a shell whose jobs can't be seen from here. Pass the entries as `confirmed`
- *  ({terminal, state, runs, job: its name}) and what started since is asked about. */
+ *  `unread`: a shell of which something can't be seen from here. `process`: which process it is and
+ *  what program, for `confirmed`. Pass the entries as `confirmed` ({terminal, process, state, runs}):
+ *  that covers those processes alone, and anything else that would end is asked about. */
 export function wouldEnd(target: { space: string } | { tab: string } | { pane: string } | { terminal: string }): Promise<{
   terminal: string;
   name: string;
@@ -587,6 +588,7 @@ export function wouldEnd(target: { space: string } | { tab: string } | { pane: s
   runs: boolean;
   job?: boolean;
   unread?: boolean;
+  process?: string | null;
 }[] | null>;
 
 /** Leaves a note over the bottom of the pane that shows `terminal`: what became of something
