@@ -654,7 +654,7 @@ impl TerminalView {
     fn set_title(&mut self, title: &str, cx: &mut Context<Self>) {
         let shown = shown_title(title);
         if shown != self.title {
-            self.title = shown.into_owned();
+            self.title = shown;
             cx.emit(TerminalEvent::TitleChanged);
         }
     }
@@ -1838,8 +1838,13 @@ fn scrollbar_row_at(total: u64, len: u64, track: f32, min: f32, top: f32) -> usi
 /// A title as it's shown: an agent's spinner in front of it (`\u{2733} Fix the
 /// tests`, braille dots) is no part of it, nor braille dots after a short
 /// prefix (`\u{03c0} \u{2839} task`). Herdr draws its own, and a title that
-/// spins would redraw every mod that shows titles, 10 times a second.
-pub(crate) fn shown_title(title: &str) -> std::borrow::Cow<'_, str> {
+/// spins would redraw every mod that shows titles, 10 times a second. A program
+/// writes it, so it is `plain` text.
+pub(crate) fn shown_title(title: &str) -> String {
+    crate::model::plain(&unspun(title), crate::model::MESSAGE_MAX)
+}
+
+fn unspun(title: &str) -> std::borrow::Cow<'_, str> {
     use std::borrow::Cow;
     // Frames agents spin, not status icons (\u{2713} build stays): braille dots,
     // Claude Code's stars and its half circles.
@@ -6026,6 +6031,12 @@ mod tests {
         let cell = size(px(10.0), px(20.0));
         let mut scrolled = point(0.0, 0.0);
         for (delta, expected) in [
+    #[test]
+    fn a_title_is_plain_text() {
+        assert_eq!(super::shown_title("\u{2839} Run \u{202e}gpj.exe\u{7}\u{200b}"), "Run gpj.exe");
+        assert_eq!(super::shown_title(&"a".repeat(100_000)).chars().count(), crate::model::MESSAGE_MAX);
+    }
+
             (point(10.0, 0.0), b"\x1b[<66;2;2M".as_slice()),
             (point(-10.0, 0.0), b"\x1b[<67;2;2M".as_slice()),
             (point(0.0, 20.0), b"\x1b[<64;2;2M".as_slice()),

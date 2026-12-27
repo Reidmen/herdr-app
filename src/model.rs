@@ -106,12 +106,13 @@ pub struct Request {
     pub msg: String,
 }
 
-/// How much of a program's message an alert carries.
-const MESSAGE_MAX: usize = 240;
+/// How much of a program's message or title is shown.
+pub(crate) const MESSAGE_MAX: usize = 240;
 
 /// Text a program chose, safe to show beside our own words: one line without
 /// control characters, or the marks that reorder or hide what is read, and no
-/// longer than `max` characters.
+/// longer than `max` characters. The rows and tooltips mods draw follow the same
+/// rule (`plain` in shared/reason.js).
 pub fn plain(text: &str, max: usize) -> String {
     let hidden = |c: char| c.is_control() || matches!(c,
         '\u{61c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
@@ -897,6 +898,16 @@ mod tests {
         assert_eq!(msg(&"a".repeat(MESSAGE_MAX)), "a".repeat(MESSAGE_MAX));
         // Joined emoji and other scripts stay whole.
         assert_eq!(msg("\u{1f469}\u{200d}\u{1f4bb} \u{05e9}\u{05dc}\u{05d5}\u{05dd}"), "\u{1f469}\u{200d}\u{1f4bb} \u{05e9}\u{05dc}\u{05d5}\u{05dd}");
+    }
+
+    /// The same cases as the mods' `plain` (scripts/reason.test.ts).
+    #[test]
+    fn a_program_s_text_is_cleaned_as_the_mods_clean_it() {
+        let cases: Vec<serde_json::Value> = serde_json::from_str(include_str!("../scripts/fixtures/plain.json")).unwrap();
+        for case in cases {
+            let shown = plain(case["text"].as_str().unwrap(), case["max"].as_u64().unwrap() as usize);
+            assert_eq!(shown, case["shown"].as_str().unwrap(), "{}", case["why"]);
+        }
     }
 
     #[test]

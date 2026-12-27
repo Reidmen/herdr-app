@@ -27,8 +27,22 @@ export function stateOf(t, a, online, now) {
   if (a?.status === "done") return "done";
   return t.turn > 0 && a?.since && now - a.since < DAY ? "seen" : "idle";
 }
+// Text a program chose, safe to show beside our own words: one line without
+// control characters, or the marks that reorder or hide what is read, and no
+// longer than `max` characters. Herdr's own alerts, questions and titles follow
+// the same rule (`plain` in its model.rs; scripts/fixtures/plain.json holds both to it).
+const HIDDEN = /[\p{Cc}\u061c\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\ufeff]/u;
+export function plain(text, max = 240) {
+  const shown = [];
+  for (const c of text) {
+    if (c !== "\t" && HIDDEN.test(c)) continue;
+    if (shown.length === max) { shown[max - 1] = "\u2026"; break; }
+    shown.push(c === "\t" ? " " : c);
+  }
+  return shown.join("").trim();
+}
 // The request line. Empty when the agent sent no message: show no line then.
-export const request = t => report(t)?.msg?.split("\n", 1)[0] ?? "";
+export const request = t => plain(String(report(t)?.msg ?? "").split("\n", 1)[0]);
 
 const glyphs = "mods/workspace-chrome/";
 // place: where its row goes. 1 to 5 are rows, in this order; 6 and 7 are shelves.

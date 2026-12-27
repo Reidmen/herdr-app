@@ -2729,7 +2729,7 @@ impl AppWindow {
             obj.insert("program".into(), program_of(&report, obj.get("records"), running_argv(obj)));
             obj.insert("report".into(), report);
             // As the panes show it: a spinning title would change every listing.
-            if let Some(title) = obj.get("title").and_then(Value::as_str).map(|t| crate::terminal::shown_title(t).into_owned()) {
+            if let Some(title) = obj.get("title").and_then(Value::as_str).map(crate::terminal::shown_title) {
                 obj.insert("title".into(), title.into());
             }
             if let Some(a) = obj.get("address").and_then(Value::as_str) {
@@ -2809,6 +2809,10 @@ impl AppWindow {
             self.publish(cx);
         }
     }
+            // An agent can name its helpers.
+            if let Some(name) = obj.get("name").and_then(Value::as_str).map(|n| model::plain(n, model::MESSAGE_MAX)) {
+                obj.insert("name".into(), name.into());
+            }
 
     /// Takes down a terminal's alert, in the window or in the system.
     fn withdraw_alert(&mut self, addr: &str, window: &mut Window, cx: &mut Context<Self>) {

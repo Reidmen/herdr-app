@@ -20,7 +20,7 @@ function el(tag: string, ...args: unknown[]): any {
   return proxy;
 }
 
-const names = ["report", "stateOf", "request", "STATES", "calls", "hue", "stateMark", "linkOf", "linksOf", "reader", "families", "descendants", "family", "badgeCount", "tabState", "requestIcon", "age", "elapsed"];
+const names = ["report", "stateOf", "request", "plain", "STATES", "calls", "hue", "stateMark", "linkOf", "linksOf", "reader", "families", "descendants", "family", "badgeCount", "tabState", "requestIcon", "age", "elapsed"];
 const R = new Function("svg", "h_flex", `${source}\nreturn { ${names.join(", ")} };`)((p: string) => el("svg", p), () => el("h_flex"));
 
 const NOW = 10 * 86400000;
@@ -105,6 +105,17 @@ test("a machine that can't be reached says why", () => {
   expect(R.linkOf("box", slots, { box: "unreachable" })).toBeNull();
   expect(R.linkOf("new", slots, {})).toBeNull();
   expect(R.linksOf({ machines: [{ name: "vps", state: "needs_login" }] })).toEqual({ vps: "needs_login" });
+});
+
+// The same cases as Herdr's own alerts and questions (src/model.rs).
+test("what a program says is cleaned and cut alike in a row and in an alert", () => {
+  const cases = JSON.parse(read("scripts/fixtures/plain.json"));
+  expect(cases.map((c: any) => [c.why, R.plain(c.text, c.max)])).toEqual(cases.map((c: any) => [c.why, c.shown]));
+  // A row, its tooltip and its icon take the request from the one reader.
+  const asks = (msg?: string) => R.reader([listed("blocked")], [said("blocked", "permission", msg)], [], {}, NOW)("t1").request;
+  expect(asks("Run \u202egpj.exe\u200b\u0007\nmore")).toBe("Run gpj.exe");
+  expect([...asks("a".repeat(100_000))]).toHaveLength(240);
+  expect([asks(), asks("")]).toEqual(["", ""]);
 });
 
 test("a helper that asks shows on its parent, with its request; a finished one does not", () => {
