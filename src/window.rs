@@ -3778,6 +3778,8 @@ impl AppWindow {
                 let (screen, keys, pastes) = self.terms.values().find(|t| blind && t.address == address).map_or((false, false, false), |t| t.view.read(cx).asked_for());
                 let looks = screen || keys && !rest;
                 if known || looks || pastes && !rest { end["held"] = json!(true); }
+                // An editor ends with its terminal, whatever its shell does.
+                if !idle && !known && read.as_ref().is_some_and(|found| found.stays) { end["stays"] = json!(true); }
                 if looks && !crate::programs::only_shows(&argv) { end["unread"] = json!(true); }
                 ended.push(end);
             }

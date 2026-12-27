@@ -22,7 +22,7 @@ pub struct Job {
     /// It is an agent, an editor or a pager. One that another program opened
     /// (`git commit`'s vi) is told as a job too, wherever it is.
     pub held: bool,
-    /// Its shell passes no hangup on (dash), so it may go on after the close.
+    /// No hangup reaches it, as its shell passes none on (dash), so it may go on after the close.
     pub stays: bool,
 }
 
@@ -36,6 +36,8 @@ pub struct Found {
     pub prompt: bool,
     /// Some of it can't be read, so an editor that one of them opened may be missing.
     pub blind: bool,
+    /// What is in front runs in a shell that no hangup reaches: a loop there may go on.
+    pub stays: bool,
 }
 
 enum Look {
@@ -51,6 +53,8 @@ struct Process {
     over: bool,
     /// Held by Ctrl+Z, say: the system ends it with its shell.
     stopped: bool,
+    /// It waits for something. Always true where that isn't told.
+    asleep: bool,
     parent: u64,
     group: u64,
     /// None where a system doesn't tell.
@@ -100,20 +104,28 @@ fn once(pid: u64, told: Option<u64>) -> Option<Found> {
     line.extend([pid, told]);
     line.sort_unstable();
     line.dedup();
+    // The shells here that a close hangs up: the first, those that such a one passes it on
+    // to, and, where the first passes none on, what is in front (the system does that).
+    let shells: Vec<(u64, u64, Vec<String>)> = line.iter().filter_map(|&pid| match system::look(pid) { Look::At(at) if is_shell(&at.argv) => Some((pid, at.group, at.argv)), _ => None }).collect();
+    let passes = |shell: u64| shells.iter().any(|(pid, _, argv)| *pid == shell && hangs_up(argv));
+    let reached = |shell: u64, group: u64| shell == pid || own.front == Some(group) && !passes(pid)
+        || above(shell, pid).iter().filter(|at| shells.iter().any(|(pid, ..)| pid == *at)).all(|at| passes(*at));
+    let stays = own.front.is_some() && shells.iter().any(|(pid, group, _)| !reached(*pid, *group));
     let mut jobs = Vec::new();
     for &shell in &line {
         // Only a shell has jobs: what a program started is its own.
-        let Look::At(Process { argv, .. }) = system::look(shell) else { continue };
-        if !is_shell(&argv) { continue; }
+        let Some((_, group_of, _)) = shells.iter().find(|(pid, ..)| *pid == shell) else { continue };
         for child in all.children(shell)? {
             if line.contains(&child) { continue; }
             match system::look(child) {
                 Look::Gone => {}
                 Look::Hidden => jobs.push(Job { pid: child, argv: Vec::new(), behind: true, group: child, held: false, stays: false }),
                 Look::At(at) if at.over || at.session.is_some() && own.session.is_some() && at.session != own.session => {}
-                Look::At(at) => jobs.push(Job { pid: child, behind: at.group != group, group: at.group, held: crate::programs::held(&at.argv),
-                    // What has the foreground is told by the system.
-                    stays: !at.stopped && own.front.is_some_and(|front| front != at.group) && !hangs_up(&argv), argv: at.argv }),
+                Look::At(at) => {
+                    let held = crate::programs::held(&at.argv);
+                    let stays = if own.front == Some(at.group) { stays && !held } else { own.front.is_some() && !at.stopped && !(reached(shell, *group_of) && passes(shell)) };
+                    jobs.push(Job { pid: child, behind: at.group != group, group: at.group, held, stays, argv: at.argv });
+                }
             }
         }
     }
@@ -128,12 +140,13 @@ fn once(pid: u64, told: Option<u64>) -> Option<Found> {
     let prompt = if cfg!(windows) { told == pid } else {
         own.front == Some(own.group) && is_shell(&own.argv) && match system::edits(pid) {
             // `read -n1` gets single keys too, but with Enter as a line's end.
-            Some((true, enter)) => enter || !matches!(name(&own.argv).as_str(), "bash" | "zsh"),
+            // A key bound to a command runs it with the terminal as it is at the prompt.
+            Some((true, enter)) => (enter || !matches!(name(&own.argv).as_str(), "bash" | "zsh")) && own.asleep && matches!(system::look(pid), Look::At(at) if at.asleep),
             Some(_) if has_editor(&own.argv) => false,
             _ => waits(pid),
         }
     };
-    Some(Found { jobs, over, prompt, blind })
+    Some(Found { jobs, over, prompt, blind, stays })
 }
 
 /// Whether this shell edits the line at its prompt itself, which `edits` tells for sure.
@@ -322,6 +335,7 @@ mod system {
             argv,
             over: matches!(rest.first()?.as_str(), "Z" | "X"),
             stopped: matches!(rest.first()?.as_str(), "T" | "t"),
+            asleep: rest.first()? == "S",
             parent: field(1)?.try_into().ok()?,
             group: field(2)?.try_into().ok()?,
             session: field(3)?.try_into().ok(),
@@ -344,6 +358,7 @@ mod system {
             argv: vec![name],
             over: at.pbi_status == libc::SZOMB,
             stopped: at.pbi_status == libc::SSTOP,
+            asleep: true,
             parent: at.pbi_ppid.into(),
             group: at.pbi_pgid.into(),
             session: u64::try_from(session).ok(),
@@ -431,7 +446,7 @@ mod system {
     pub fn look(pid: u64) -> Look {
         let Some(table) = table() else { return Look::Hidden };
         match table.into_iter().find(|(at, ..)| *at == pid) {
-            Some((_, parent, name)) => Look::At(Process { argv: vec![name], over: false, stopped: false, parent, group: pid, session: None, front: None }),
+            Some((_, parent, name)) => Look::At(Process { argv: vec![name], over: false, stopped: false, asleep: true, parent, group: pid, session: None, front: None }),
             None => Look::Gone,
         }
     }
@@ -668,8 +683,8 @@ pub(crate) mod tests {
     #[test]
     fn one_program_in_two_processes_is_told_once_and_one_apart_not_at_all() {
         let words = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
-        for (outer, inner) in [("man ls", "less"), ("sudo vim a", "vim a"), ("nvim a", "nvim --embed a"), ("node /usr/bin/codex", "/opt/codex --x")] { assert!(crate::programs::part(&words(outer), &words(inner)), "{outer}"); }
-        for (outer, inner) in [("vim a", "vim b"), ("vim a", "less a"), ("claude", "vim a"), ("less a", "vim a"), ("visudo", "vi x")] { assert!(!crate::programs::part(&words(outer), &words(inner)), "{outer}"); }
+        for (outer, inner) in [("man ls", "less"), ("sudo vim a", "vim a"), ("sudo vim -R a", "sudo vim -R a"), ("sudo vim -u x -R a", "vim -u x -R a"), ("nvim a", "nvim --embed a"), ("node /usr/bin/codex", "/opt/codex --x")] { assert!(crate::programs::part(&words(outer), &words(inner)), "{outer}"); }
+        for (outer, inner) in [("vim a", "vim b"), ("sudo vim -R a", "vim -R b"), ("vim a", "less a"), ("claude", "vim a"), ("less a", "vim a"), ("visudo", "vi x")] { assert!(!crate::programs::part(&words(outer), &words(inner)), "{outer}"); }
         let mut shell = Terminal::shell();
         shell.until(None, &[]);
         // `man` and its less; an editor that an agent opened; a helper in a session without a terminal.
@@ -697,40 +712,46 @@ pub(crate) mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_shell_is_at_its_prompt_only_when_it_waits_for_a_line() {
-        for argv in shells() {
-            let mut shell = Terminal::new(&argv);
-            let own = shell.pid as u64;
+        let wait = |what: &str, ready: &dyn Fn() -> bool| {
             let end = Instant::now() + Duration::from_secs(20);
-            while !read(own, Some(own)).unwrap().prompt { assert!(Instant::now() < end, "{argv:?} has no prompt"); }
+            while !ready() { assert!(Instant::now() < end, "{what}"); std::thread::sleep(Duration::from_millis(5)); }
+        };
+        for argv in shells() {
+            let prompt = |shell: &Terminal| read(shell.pid as u64, Some(shell.pid as u64)).unwrap().prompt;
+            let mut shell = Terminal::new(&argv);
+            wait(&format!("{argv:?} has no prompt"), &|| prompt(&shell));
             // With a half-typed line, and right after a command, it is there on the first try.
             shell.master.write_all(b"ls half").unwrap();
             std::thread::sleep(Duration::from_millis(100));
-            assert!(read(own, Some(own)).unwrap().prompt, "{argv:?} with a line begun");
+            assert!(prompt(&shell), "{argv:?} with a line begun");
             shell.master.write_all(b"\x15").unwrap();
-            shell.say("sleep 0.1");
-            std::thread::sleep(Duration::from_millis(300));
-            assert!(read(own, Some(own)).unwrap().prompt, "{argv:?} after a command");
-            // Its own loops keep it in front half of the time, or always.
-            let fish = argv[0].ends_with("fish");
-            for line in if fish { ["while true; ls >/dev/null; end", "while true; end"] } else { ["while :; do ls >/dev/null; done", "while :; do :; done"] } {
-                shell.say(line);
-                std::thread::sleep(Duration::from_millis(100));
-                for _ in 0..4 { assert!(!read(own, Some(own)).unwrap().prompt, "{argv:?} runs {line}"); }
-                // One that comes just as a command ends can be lost.
-                while { shell.master.write_all(b"\x03").unwrap(); !read(own, Some(own)).unwrap().prompt } { assert!(Instant::now() < end + Duration::from_secs(60), "{argv:?} did not stop"); }
-            }
-            // One key is waited for, or its output is held up by Ctrl+S: neither is a prompt.
-            let waits = match argv[0] {
-                "/bin/bash" => "while ! read -rsn1 -t5 k; do date; done",
-                "/usr/bin/zsh" => "while ! read -t5 -k1 k; do date; done",
-                "/bin/dash" => "while :; do echo x; done",
-                _ => { shell.close(); continue; }
-            };
-            shell.say(waits);
-            std::thread::sleep(Duration::from_millis(200));
-            if waits.contains("echo") { shell.master.write_all(b"\x13").unwrap(); std::thread::sleep(Duration::from_millis(200)); }
-            for _ in 0..3 { assert!(!read(own, Some(own)).unwrap().prompt, "{argv:?} runs {waits}"); }
+            shell.say("sleep 1");
+            let runs = |shell: &Terminal| !children(shell.pid as u64).unwrap().is_empty();
+            wait(&format!("{argv:?} ran nothing"), &|| runs(&shell));
+            wait(&format!("{argv:?} did not end it"), &|| !runs(&shell));
+            assert!(prompt(&shell), "{argv:?} after a command");
             shell.close();
+            // Its own loops keep it in front half of the time, or always. One key is waited
+            // for, a key runs a command, or Ctrl+S holds the output up: none is a prompt.
+            // Each in a shell of its own: bash without its line editor may leave at Ctrl+C.
+            let mut lines = if argv[0].ends_with("fish") { vec!["while true; ls >/dev/null; end", "while true; end"] } else { vec!["while :; do ls >/dev/null; done", "while :; do :; done"] };
+            match argv[0] {
+                "/bin/bash" => lines.push("while ! read -rsn1 -t5 k; do date; done"),
+                "/usr/bin/zsh" => lines.push("while ! read -t5 -k1 k; do date; done"),
+                "/bin/dash" => lines.push("while :; do echo x; done"),
+                _ => {}
+            }
+            if argv[0] == "/bin/bash" && !argv.contains(&"--noediting") { lines.push("bind -x '\"\\C-g\": while :; do :; done'"); }
+            for line in lines {
+                let mut shell = Terminal::new(&argv);
+                wait(&format!("{argv:?} has no prompt"), &|| prompt(&shell));
+                shell.say(line);
+                if line.starts_with("bind") { std::thread::sleep(Duration::from_millis(200)); shell.master.write_all(b"\x07").unwrap(); }
+                wait(&format!("{argv:?} did not begin {line}"), &|| !prompt(&shell));
+                if line.contains("echo") { shell.master.write_all(b"\x13").unwrap(); std::thread::sleep(Duration::from_millis(200)); }
+                for _ in 0..4 { assert!(!prompt(&shell), "{argv:?} runs {line}"); }
+                shell.close();
+            }
         }
     }
 
@@ -750,6 +771,31 @@ pub(crate) mod tests {
                 assert!(there(job.pid), "{argv:?}");
                 unsafe { libc::kill(job.pid as i32, libc::SIGKILL); }
             } else { assert!(gone(job.pid), "{argv:?}"); }
+        }
+        // A loop in a shell in that one: dash passes no hangup on to it, and bash does.
+        for (outer, stays) in [("/bin/dash", true), ("/bin/bash", false)] {
+            let mut shell = Terminal::new(&[outer, "-i"]);
+            let end = Instant::now() + Duration::from_secs(20);
+            while !shell.at_prompt() { assert!(Instant::now() < end); }
+            shell.say("/bin/bash --norc --noprofile -i");
+            let inner = loop {
+                assert!(Instant::now() < end);
+                if let Some((pid, _, _)) = shell.front().filter(|(pid, argv, own)| pid != own && argv[0] == "/bin/bash" && matches!(system::edits(*pid), Some((true, _)))) { break pid; }
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            // At its own prompt it ends with the terminal in any case.
+            assert!(!read(shell.pid as u64, Some(inner)).unwrap().stays, "{outer}");
+            shell.say("sleep 1052 & while :; do sleep 1053; done");
+            shell.until(Some(inner), &["1052", "1053"]);
+            let found = read(shell.pid as u64, Some(inner)).unwrap();
+            assert_eq!((found.stays, found.jobs.iter().map(|job| job.stays).collect::<Vec<_>>()), (stays, vec![stays, stays]), "{outer}: {found:?}");
+            shell.close();
+            if stays {
+                std::thread::sleep(Duration::from_millis(300));
+                assert!(there(inner), "{outer}");
+                let left = children(inner).unwrap();
+                for pid in std::iter::once(inner).chain(left).chain(found.jobs.iter().map(|job| job.pid)) { unsafe { libc::kill(pid as i32, libc::SIGKILL); } }
+            } else { assert!(gone(inner), "{outer}"); }
         }
     }
 

@@ -243,11 +243,12 @@ pub fn held(argv: &[String]) -> bool { sits_in(argv).is_some() }
 pub fn is_agent(argv: &[String]) -> bool { sits_in(argv).as_deref() == Some("agent") }
 
 /// Whether `inner`, which `outer` started, is no program of its own to a person: man's
-/// less, an agent's own agents, the `vim x` of `sudo vim x`. Another text in an editor is.
+/// less, an agent's own agents, sudo's second process and the `vim x` of `sudo vim x`. Another text in an editor is.
 pub fn part(outer: &[String], inner: &[String]) -> bool {
     let (outer, kind) = (typed(outer), sits_in(inner));
-    let texts: Vec<String> = inner.iter().skip(1).filter(|word| !word.starts_with('-')).cloned().collect();
-    kind.is_some() && kind == sits_in(outer) && (matches!(kind.as_deref(), Some("agent" | "pager")) || outer.ends_with(&texts))
+    let words = |line: &[String]| line.iter().filter(|word| !word.starts_with('-')).cloned().collect::<Vec<_>>();
+    let texts = words(inner.get(1..).unwrap_or_default());
+    kind.is_some() && kind == sits_in(outer) && (matches!(kind.as_deref(), Some("agent" | "pager")) || words(outer).ends_with(&texts))
 }
 
 /// A program that has the screen to itself and opens no editor.
