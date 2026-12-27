@@ -1372,6 +1372,10 @@ fn read_remote_with(
     Ok(Some(String::from_utf8_lossy(&out).into_owned()))
 }
 
+/// The answers of what mods ran don't come while this is set, as from a core that stands still.
+#[cfg(test)]
+pub(crate) static ANSWERS_WAIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn exec_future(command: String, args: Vec<String>, cwd: Option<String>, on: Option<String>, limit: Duration) -> impl std::future::Future<Output = Result<HostValue, HostError>> + Send {
     let (tx, rx) = async_channel::bounded(1);
     let run = move || {
@@ -1387,7 +1391,13 @@ fn exec_future(command: String, args: Vec<String>, cwd: Option<String>, on: Opti
     // before polling the receiver, without changing production dispatch.
     #[cfg(test)]
     run();
+    #[cfg(test)]
+    let clock = herdr_shell::with_current_app(|cx| cx.background_executor().clone());
     async move {
+        #[cfg(test)]
+        while let Some(clock) = clock.as_ref().filter(|_| ANSWERS_WAIT.load(std::sync::atomic::Ordering::SeqCst)) {
+            clock.timer(Duration::from_millis(10)).await;
+        }
         let (code, stdout, stderr) = rx.recv().await.map_err(|_| HostError::new("the command was lost"))?.map_err(HostError::new)?;
         Ok(HostObject::new().field("code", code as f64).field("stdout", stdout).field("stderr", stderr).into())
     }

@@ -10674,6 +10674,149 @@ export default class extends View {
         panic!("timed out");
     }
 
+    /// With the shipped menu, bar and scheduler: a menu that closes takes along
+    /// whatever its mod waits for, and its mod's own state stays for the next one.
+    #[cfg(unix)]
+    #[test]
+    fn send_esc_goes_and_is_told_and_works_again_whatever_became_of_its_menu() {
+        for bar in ["sheet-tabs", "terminals-bar", "tabs", "win98", ""] {
+            in_own_process_with("send_esc_and_close_the_menu", &[("HERDR_TEST_BAR", bar)]);
+        }
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn send_esc_and_close_the_menu(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        use std::os::unix::fs::PermissionsExt;
+        if !running_alone("send_esc_and_close_the_menu") { return; }
+        let home = crate::mods::app_dir();
+        std::fs::create_dir_all(&home).unwrap();
+        // A core that notes what it was asked for, and refuses while the file `refuses` is there.
+        let core = home.join("herdr-core");
+        std::fs::write(&core, format!("#!/bin/sh\ncd '{}'\n[ \"$1\" = keys ] || exit 1\necho \"$*\" >>asked\n[ ! -e refuses ] || exit 3\n", home.display())).unwrap();
+        std::fs::set_permissions(&core, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::core_bin::use_core(core);
+        let count = |name: &str| std::fs::read_to_string(home.join(name)).unwrap_or_default().lines().count();
+        // Its answers don't come while it stands still.
+        let still = |on: bool| crate::mods::ANSWERS_WAIT.store(on, std::sync::atomic::Ordering::SeqCst);
+
+        let bar = std::env::var("HERDR_TEST_BAR").unwrap();
+        let main = json!({ "id": "main", "type": "block", "content": { "tab": "active" } });
+        let layout = |bar: &str| if bar.is_empty() { main.clone() } else {
+            let content = if bar == "win98" { json!({ "mod": bar, "props": { "role": "taskbar" } }) } else { json!({ "mod": bar }) };
+            json!({ "id": "root", "type": "column", "children": [{ "id": "bar", "type": "block", "size": { "px": 40 }, "content": content }, main.clone()] })
+        };
+        let (view, cx) = open_window(cx, "unused", "", layout(&bar));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |this, cx| {
+                this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+                this.documents.entry(String::new()).or_default().available = true;
+                this.terminals_listed(json!({ "terminals": [{ "address": "t1", "state": "live", "turn": 3, "argv": ["codex"], "status": { "state": "working", "app": "codex" } }] }), window, cx);
+                this.sync(window, cx);
+            });
+        });
+        // Frames and the mods' clock go on.
+        let run = |cx: &mut gpui::VisualTestContext, done: &dyn Fn() -> bool| {
+            for _ in 0..1000 {
+                cx.executor().advance_clock(std::time::Duration::from_millis(50));
+                cx.update(|window, cx| { window.simulate_next_frame(cx); window.draw(cx).clear(cx); });
+                cx.run_until_parked();
+                if done() { return; }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            panic!("bar {bar:?}: it never came: {:?}", crate::mods::shared("esc.asked"));
+        };
+        let pass = |cx: &mut gpui::VisualTestContext| { let n = std::cell::Cell::new(0); run(cx, &|| { n.set(n.get() + 1); n.get() > 12 }); };
+        let is_open = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| view.read_with(cx, |this, _| this.overlays.iter().any(|o| o.id == "menu")));
+        let choose = |cx: &mut gpui::VisualTestContext| {
+            // Herdr 98 starts with its boot screen over everything.
+            pass(cx);
+            cx.update(|window, cx| view.update(cx, |this, cx| {
+                let dialogs: Vec<String> = this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Dialog).map(|o| o.id.clone()).collect();
+                for id in dialogs { this.close_overlay(&id, window, cx); }
+            }));
+            cx.update(|window, cx| view.update(cx, |this, cx| this.open_overlay("menu".into(), json!({ "mod": "menu", "kind": "popup", "props": { "tab": "pane", "target": { "pane": "pa", "terminal": "t1" } } }), window, cx)));
+            pass(cx);
+            // Close, Send Esc.
+            for key in ["up", "up", "enter"] { cx.simulate_keystrokes(key); }
+        };
+        let shut = |cx: &mut gpui::VisualTestContext| { cx.update(|window, cx| view.update(cx, |this, cx| this.close_overlay("menu", window, cx))); pass(cx); };
+        let told = || crate::mods::shared("esc.sent").and_then(|sent| sent["t1"]["at"].as_f64()).unwrap_or(0.0);
+        pass(cx);
+
+        // The menu is closed while the core stands still.
+        still(true);
+        choose(cx);
+        run(cx, &|| count("asked") == 1);
+        shut(cx);
+        assert_eq!(told(), 0.0, "nothing is told before it went");
+        still(false);
+        if !bar.is_empty() {
+            run(cx, &|| told() > 0.0);
+            assert_eq!(crate::mods::shared("esc.sent").unwrap()["t1"]["turn"], 3);
+        }
+        assert_eq!(count("asked"), 1);
+        // And it works again, and closes its menu. Without a bar nobody heard the
+        // answer, and soon nobody is said to wait for it.
+        if bar.is_empty() { std::thread::sleep(std::time::Duration::from_millis(1600)); }
+        let before = told();
+        choose(cx);
+        run(cx, &|| count("asked") == 2 && told() > before);
+        assert!(!is_open(cx), "bar {bar:?}");
+
+        // Pressed again while one is on its way it is one Esc: two mean something else.
+        still(true);
+        choose(cx);
+        cx.simulate_keystrokes("enter");
+        run(cx, &|| count("asked") == 3);
+        if !bar.is_empty() {
+            assert!(!is_open(cx), "the bar has it: nothing keeps the menu");
+            choose(cx);
+            pass(cx);
+            assert!(!is_open(cx));
+        }
+        assert_eq!(count("asked"), 3);
+        still(false);
+        let before = told();
+        run(cx, &|| told() > before);
+        assert_eq!(count("asked"), 3);
+        pass(cx);
+
+        // Refused: a notice says so, and the next one goes.
+        std::fs::write(home.join("refuses"), "").unwrap();
+        choose(cx);
+        run(cx, &|| count("asked") == 4);
+        for _ in 0..4 { pass(cx); }
+        assert!(cx.update(|_, cx| view.read_with(cx, |this, _| this.overlays.iter().any(|o| this.copies.get(&o.slot).is_some_and(|copy| copy.inst.props["title"] == "Esc was not sent")))));
+        std::fs::remove_file(home.join("refuses")).unwrap();
+        choose(cx);
+        run(cx, &|| count("asked") == 5);
+
+        // The bar itself goes while the core stands still, and another one comes.
+        if bar.is_empty() { return; }
+        pass(cx);
+        still(true);
+        choose(cx);
+        run(cx, &|| count("asked") == 6);
+        for next in ["", bar.as_str()] {
+            std::fs::write(home.join("layouts/test.json"), layout(next).to_string()).unwrap();
+            cx.update(|window, cx| view.update(cx, |this, cx| { this.load_layout("test"); this.sync(window, cx); }));
+            pass(cx);
+        }
+        still(false);
+        choose(cx);
+        run(cx, &|| count("asked") == 7);
+        // What an earlier run left there is not pressed now, and holds nothing back.
+        crate::mods::set_shared("esc.asked".into(), json!({ "t1": { "at": 1, "seen": 1, "turn": 1, "by": "bar" }, "t2": { "at": 1, "seen": 1, "turn": 1 } }));
+        pass(cx);
+        pass(cx);
+        choose(cx);
+        run(cx, &|| count("asked") == 8);
+        assert!(!std::fs::read_to_string(home.join("asked")).unwrap().contains("t2"));
+    }
+
     #[test]
     fn an_alert_follows_its_request() {
         in_own_process("alerts_follow_requests");

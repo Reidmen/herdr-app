@@ -5,12 +5,14 @@
 // tabs), so it holds in every layout and right after a switch. They carry
 // copies of shared/keeper.js; no other mod writes
 // these keys or sets the badge.
-// It also runs hc for a machine that is being added (adding.js), as it outlives the page.
+// It also runs hc for a machine that is being added (adding.js) and for an Esc a
+// menu sends (esc.js), as it outlives the page and the menu.
 //   shared "machines.link":   machine -> hc's state, for reason.js's reader
 //   shared "machines.listed": [{ name, state, since_ms, temporary, network }]
 
 import { agents, checking, hc, machines, setBadge, setShared, shared, terminals, window } from "herdr";
 import { addFor, adding, put, takeOut } from "./adding.js";
+import { takeEsc } from "./esc.js";
 import { learnHere } from "./here.js";
 import { badgeCount, linksOf, reader, report } from "./reason.js";
 
@@ -35,6 +37,7 @@ export class Keeper {
     // Asked for in an earlier run or under another layout, whose bar heard hc: what
     // became of them stays as it is, and nothing is added now.
     for (const [target] of adding()) put(target, null);
+    takeEsc(cx, true);
     cx.spawn(learnHere);
     this.look(cx);
     this.adds();
@@ -61,8 +64,9 @@ export class Keeper {
     });
   }
 
-  // Starts what a page asked for since; read in the bar's render, so at once.
+  // Starts what a page or a menu asked for since; read in the bar's render, so at once.
   adds() {
+    takeEsc(this.cx);
     for (const [target, ask] of adding()) {
       if (ask.answer) {
         // Called off when hc had just answered, by a page that closed at once.

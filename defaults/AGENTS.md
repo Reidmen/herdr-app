@@ -225,7 +225,9 @@ status row; each pane header ends in a More button that opens the pane menu
 something says so ("Close pane, ends Codex", "ends python3"). A menu's rows stay where they
 were drawn for as long as it is open: one that no longer applies is off in its place. While an agent
 works and its machine can be reached, the menu also has Send Esc: it sends
-that one key (`hc keys`; a notice says so when it did not go), and a note over the bottom of the pane (`paneNote()`) shows the
+that one key (`hc keys`; a notice says so when it did not go). The layout's bar sends it and hears
+the answer (shared `"esc.asked"`, theirs alone), as the menu may be closed by then; pressed again
+meanwhile it stays one Esc. Then a note over the bottom of the pane (`paneNote()`) shows the
 turn's time, then Still working, each with Send Esc to press again. It never sends on its own, says nothing about a later turn,
 and gives way to Offline and to a state that needs you. The agent count sits in the Agents heading (with how many need
 you when agents are grouped by space), and pane headers
@@ -1042,7 +1044,7 @@ The main ones:
   out of sight. A layout of your own adds it as a floating block. It reads shared
   `"machines.listed"` (`[{ name, state, since_ms, temporary, network }]`), and
   the lists and headers read `"machines.link"` (name to hc's state). The bar of
-  each shipped layout keeps both, and the app's badge (`keeper.js` in
+  each shipped layout keeps both, sends what Send Esc asks for, and sets the app's badge (`keeper.js` in
   `sheet-tabs`, `terminals-bar`, `win98` and `tabs`): a layout without one of
   these gives its own bar a copy, and no other mod writes them.
   If a Linux server reports that programs stop at logout, its
@@ -1624,7 +1626,11 @@ All of it is in `herdr.d.ts`. In short:
   returns an id; the mod gets `props().overlay` and closes itself with
   `closeOverlay(id)`; Esc closes the top dialog or popup, and the keyboard goes back to
   what had it (a field, another window, else the pane). An Esc or Enter that something over a
-  terminal took doesn't reach the terminal when it is pressed again within half a second, or held. `frame: "none"`
+  terminal took doesn't reach the terminal when it is pressed again within half a second, or for as
+  long as that press is held; another key, a click, or the first press that reaches it ends that.
+  What a mod in an overlay waits for (a timer, an `await`) ends with the overlay, whatever its
+  `owner`, while variables outside its class stay for the next time it opens: keep no "busy" there,
+  and leave what has to be heard to a mod that is always drawn. `frame: "none"`
   drops Herdr's border, corners and shadow so the mod draws its own.
   `paneNote(terminal, { text, icon, action: { icon, label } })` leaves a small
   note over the bottom of a terminal's pane and resolves `"pressed"` or

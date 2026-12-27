@@ -33,78 +33,196 @@ const words = (n: any) => all(n).filter((x) => typeof x === "string");
 const arg = (n: any, name: string) => n.calls.find(([k]: [string]) => k === name)?.[1][0];
 const gpui = { div: () => el("div"), h_flex: () => el("h_flex"), v_flex: () => el("v_flex"), svg: (p: string) => el("svg", p) };
 
-function harness() {
+// Two of the mods that carry esc.js: a menu's copy, and that of the bar of the layout.
+// Turns pass by themselves (`run`), as a clock does.
+function harness({ bar = true } = {}) {
   const store: Record<string, any> = {};
   const ran: string[][] = [], told: string[] = [];
+  // The core's answers: at once, or as long as `held` when somebody says so.
   let answer: { code: number } | null = { code: 0 };
+  let held: ((r: { code: number }) => void)[] | null = null;
   // Notes left over a pane, and how to say what became of one.
   const notes: { terminal: string; note: any; end: (word: string) => void }[] = [];
   // turns: core's count of finished turns, per terminal.
   const turns: Record<string, number> = {};
   const slots: any[] = [{ name: null, layout: "ready" }];
-  const host = {
+  const clock = { now: 1000 };
+  const host = () => ({
+    Date: { now: () => clock.now },
     shared: (k: string) => store[k], setShared: (k: string, v: unknown) => (store[k] = v),
-    // The core's answer, at once.
-    hc: (args: string[]) => { ran.push(args); return { then: (done: (r: any) => void, lost: () => void) => (answer ? done(answer) : lost()) }; },
+    hc: (args: string[]) => {
+      ran.push(args);
+      if (held) return new Promise((done) => held!.push(done));
+      return answer ? Promise.resolve(answer) : Promise.reject(new Error("hc took longer than 30 s and was stopped"));
+    },
     notify: (n: { title: string }) => told.push(n.title),
     terminals: () => Object.entries(turns).map(([address, turn]) => ({ address, turn })), machines: () => slots,
     paneNote: (terminal: string, note: any) => new Promise((end) => notes.push({ terminal, note, end })),
+  });
+  // What waits for a view ends with it, whoever is named its owner: its sleep, and
+  // the core's answer, never come (`cancel_application_generation` in scheduler.rs).
+  const view = () => {
+    const life = { gone: false };
+    const only = (work: Promise<unknown>) => new Promise((done, failed) => work.then((r) => { if (!life.gone) done(r); }, (e) => { if (!life.gone) failed(e); }));
+    const cx: any = { spawn: (task: any) => task(cx), sleep: (ms: number) => only(new Promise((done) => waits.push([clock.now + ms, done as () => void]))) };
+    return { cx, close: () => (life.gone = true), only };
   };
-  const esc = load(ESC, { ...gpui, ...host }, "{ sendEsc, outcome, watch, tick, WAIT, SHOWN, OFFERED }");
-  return { store, ran, esc, turns, slots, notes, told, answers: (next: { code: number } | null) => (answer = next) };
+  let waits: [number, () => void][] = [];
+  const copy = (owner = view()) => {
+    const given = host(), hc = given.hc;
+    return { ...load(ESC, { ...gpui, ...given, hc: (args: string[]) => owner.only(hc(args)) }, "{ sendEsc, takeEsc, outcome, watch, tick, WAIT, SHOWN, OFFERED, TAKE, ALIVE }"), cx: owner.cx, close: owner.close };
+  };
+  const world = { bar: bar ? copy() : null as any };
+  const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
+  const run = async (ms: number) => {
+    for (const end = clock.now + ms; ; clock.now += 50) {
+      world.bar?.takeEsc(world.bar.cx);
+      await settle();
+      const due = waits.filter(([at]) => at <= clock.now);
+      waits = waits.filter(([at]) => at > clock.now);
+      due.forEach(([, go]) => go());
+      await settle();
+      if (clock.now >= end) return;
+    }
+  };
+  // The mod's state stays from one of its menus to the next.
+  const esc = copy();
+  return { store, ran, esc, copy, world, run, clock, turns, slots, notes, told, answers: (next: { code: number } | null) => (answer = next),
+    hold: () => (held = []), go: (code = 0) => { const all = held ?? []; held = null; all.forEach((done) => done({ code })); } };
 }
-// The wait is no view's own, so a menu that closes doesn't take it along.
-const CX = { spawn: (task: any, options: any) => { expect(options).toEqual({ owner: null }); return task(CX); } };
 const at = (state: string | null, more = {}) => ({ state, ...more });
 
-test("one press sends one literal Esc to that terminal, and nothing repeats by itself", () => {
-  const { esc, ran, store, turns } = harness();
-  turns.t2 = 4;
-  esc.sendEsc(CX, "t2", undefined, 1000);
-  expect(ran).toEqual([["keys", "t2", "esc"]]);
-  // The turn it was meant for goes with it.
-  expect(store["esc.sent"]).toEqual({ t2: { at: 1000, turn: 4 } });
-  const view = {};
-  for (let now = 1000; now < 1000 + esc.OFFERED * 2; now += 500) esc.watch(view, "t2", at("working"), now);
-  expect(ran.length).toBe(1);
-  // Old presses don't pile up.
-  esc.sendEsc(CX, "t3", undefined, 1000 + esc.OFFERED + 1);
-  expect(Object.keys(store["esc.sent"])).toEqual(["t3"]);
+test("one press sends one literal Esc to that terminal, and nothing repeats by itself", async () => {
+  for (const bar of [true, false]) {
+    const { esc, ran, store, turns, run, clock } = harness({ bar });
+    turns.t2 = 4;
+    esc.sendEsc(esc.cx, "t2");
+    await run(500);
+    expect(ran).toEqual([["keys", "t2", "esc"]]);
+    // The turn it was meant for goes with it.
+    expect(store["esc.sent"]).toEqual({ t2: { at: expect.any(Number), turn: 4 } });
+    expect(store["esc.asked"]).toEqual({});
+    const view = {};
+    for (let now = clock.now; now < clock.now + esc.OFFERED * 2; now += 500) esc.watch(view, "t2", at("working"), now);
+    await run(1000);
+    expect(ran.length).toBe(1);
+    // Old presses don't pile up.
+    clock.now += esc.OFFERED;
+    esc.sendEsc(esc.cx, "t3");
+    await run(500);
+    expect(Object.keys(store["esc.sent"])).toEqual(["t3"]);
+  }
 });
 
-test("an Esc that did not go is never told as sent", () => {
+test("an Esc that did not go is never told as sent", async () => {
   // The core refused it, or could not be asked at all.
-  for (const refused of [{ code: 3 }, null]) {
-    const { esc, store, told, answers } = harness();
+  for (const refused of [{ code: 3 }, null]) for (const bar of [true, false]) {
+    const { esc, store, told, answers, run, clock } = harness({ bar });
     answers(refused);
-    esc.sendEsc(CX, "t2", undefined, 1000);
+    esc.sendEsc(esc.cx, "t2");
+    await run(500);
     expect(store["esc.sent"]).toBeUndefined();
-    expect(esc.watch({}, "t2", at("working"), 1200)).toBeNull();
+    expect(esc.watch({}, "t2", at("working"), clock.now)).toBeNull();
     expect(told).toEqual(["Esc was not sent"]);
     answers({ code: 0 });
-    esc.sendEsc(CX, "t2", undefined, 2000);
-    expect(esc.watch({}, "t2", at("working"), 2200)).toBe("sent");
+    esc.sendEsc(esc.cx, "t2");
+    await run(500);
+    expect(esc.watch({}, "t2", at("working"), clock.now)).toBe("sent");
     expect(told.length).toBe(1);
   }
 });
 
-test("a menu stays until the core has answered, or what became of the Esc is lost with it", async () => {
-  for (const code of [0, 3]) {
-    const order: string[] = [];
-    let answer!: (r: { code: number }) => void;
-    const esc = load(ESC, {
-      ...gpui, terminals: () => [], machines: () => [], shared: () => null, setShared: () => order.push("told"), notify: () => order.push("failed"),
-      hc: () => { order.push("asked"); return new Promise((done) => (answer = done)); },
-    }, "{ sendEsc }");
-    esc.sendEsc(CX, "t2", () => order.push("closed"));
+test("a menu closes once the bar has its Esc; without a bar it stays until the core has answered", async () => {
+  for (const bar of [true, false]) for (const code of [0, 3]) {
+    const { esc, ran, told, store, run, hold, go } = harness({ bar });
+    const closed: string[] = [];
+    hold();
+    esc.sendEsc(esc.cx, "t2", () => closed.push("first"));
     // A second Enter while the menu is still up is not a second Esc.
-    esc.sendEsc(CX, "t2", () => order.push("closed"));
-    await Promise.resolve();
-    expect(order).toEqual(["asked"]);
-    answer({ code });
-    await new Promise((next) => setTimeout(next));
-    expect(order).toEqual(["asked", code ? "failed" : "told", "closed"]);
+    esc.sendEsc(esc.cx, "t2", () => closed.push("second"));
+    await run(1000);
+    expect(ran.length).toBe(1);
+    expect(closed).toEqual(bar ? ["first"] : []);
+    // Nothing is said before it is known.
+    expect([told, store["esc.sent"]]).toEqual([[], undefined]);
+    go(code);
+    await run(100);
+    expect(closed).toEqual(["first"]);
+    expect([told.length, Boolean(store["esc.sent"]?.t2)]).toEqual([code ? 1 : 0, !code]);
   }
+});
+
+test("Send Esc works again whatever went while one was on its way: the menu, the bar, or both", async () => {
+  // The menu: the bar hears the answer, and tells of it.
+  const one = harness();
+  one.hold();
+  const menu = one.copy();
+  menu.sendEsc(menu.cx, "t2");
+  await one.run(100);
+  menu.close();
+  // Opened again at once, it adds none, and closes as the first did.
+  let closed = 0;
+  one.esc.sendEsc(one.esc.cx, "t2", () => closed++);
+  await one.run(500);
+  expect([one.ran.length, closed]).toEqual([1, 1]);
+  one.go();
+  await one.run(100);
+  expect(one.store["esc.sent"].t2).toBeDefined();
+  one.esc.sendEsc(one.esc.cx, "t2");
+  await one.run(500);
+  expect(one.ran.length).toBe(2);
+
+  // The bar with its layout: the next one starts over, whether its core ever answers or not.
+  one.hold();
+  one.esc.sendEsc(one.esc.cx, "t2");
+  await one.run(100);
+  one.world.bar.close();
+  one.world.bar = one.copy();
+  one.world.bar.takeEsc(one.world.bar.cx, true);
+  one.esc.sendEsc(one.esc.cx, "t2");
+  await one.run(500);
+  expect(one.ran.length).toBe(4);
+  // Gone for good, with no other in its place: soon nobody is said to be at it.
+  one.world.bar.close();
+  one.world.bar = null;
+  await one.run(one.esc.ALIVE);
+  one.go();
+  one.esc.sendEsc(one.esc.cx, "t2");
+  await one.run(500);
+  expect(one.ran.length).toBe(5);
+
+  // No bar at all: a menu that closed heard nothing, and holds nothing back from the next.
+  const two = harness({ bar: false });
+  two.hold();
+  const first = two.copy();
+  first.sendEsc(first.cx, "t2");
+  await two.run(500);
+  first.close();
+  two.go();
+  await two.run(two.esc.ALIVE);
+  expect([two.ran.length, two.store["esc.sent"]]).toEqual([1, undefined]);
+  two.esc.sendEsc(two.esc.cx, "t2");
+  await two.run(500);
+  expect(two.ran.length).toBe(2);
+  expect(two.store["esc.sent"].t2).toBeDefined();
+});
+
+test("an Esc asked for long ago is never pressed late, and one the core takes long over stays one", async () => {
+  const { store, ran, run, esc, clock, hold, go } = harness();
+  const long = clock.now - esc.ALIVE;
+  store["esc.asked"] = { t1: { at: long, seen: long, turn: 1 }, t2: { at: long, seen: long, turn: 1, by: "bar" } };
+  await run(500);
+  expect([ran, store["esc.asked"]]).toEqual([[], {}]);
+  hold();
+  esc.sendEsc(esc.cx, "t2");
+  for (let i = 0; i < 9; i++) {
+    await run(3000);
+    esc.sendEsc(esc.cx, "t2");
+  }
+  expect(ran.length).toBe(1);
+  go();
+  await run(100);
+  expect(store["esc.sent"].t2).toBeDefined();
 });
 
 test("an agent that stops reads Stopped, for a while", () => {
@@ -162,9 +280,8 @@ test("a machine that is away hides what became of an Esc, and nothing there read
 });
 
 test("a surface first drawn after the press claims nothing about a later turn", () => {
-  const { esc, turns } = harness();
-  turns.t1 = 4;
-  esc.sendEsc(CX, "t1", undefined, 1000);
+  const { esc, turns, store } = harness();
+  store["esc.sent"] = { t1: { at: 1000, turn: 4 } };
   const first = (state: string, turn: number, now: number, since?: number) => {
     turns.t1 = turn;
     return esc.watch({}, "t1", at(state, { since }), now);
@@ -181,48 +298,47 @@ test("a surface first drawn after the press claims nothing about a later turn", 
 });
 
 test("while the agent works on, the pane shows the turn's time, then Still working, and only a press sends again", async () => {
-  const { esc, ran, notes } = harness();
+  const { esc, ran, notes, run, clock } = harness();
   const view: any = {}, tasks: Promise<void>[] = [];
   let every: (cx: any) => void = () => {};
   esc.tick(view, { timer: { every: (_ms: number, fn: any) => (every = fn) } });
-  const cx = { spawn: (task: any) => tasks.push(task(CX)) };
-  const real = Date.now;
-  let now = 100_000;
-  Date.now = () => now;
-  try {
-    esc.sendEsc(CX, "t2");
-    const pass = (ms: number, state = "working") => { now += ms; esc.watch(view, "t2", at(state, { since: 38_000 })); every(cx); };
-    const square = "mods/workspace-chrome/square.svg", ring = { icon: "mods/workspace-chrome/spinner.svg", color: "working", spin: true };
-    pass(250);
-    pass(250);
-    expect(notes).toMatchObject([{ terminal: "t2", note: { since: 38_000, ...ring, action: { icon: square, label: "Send Esc" }, ms: esc.OFFERED - 250 } }]);
-    pass(esc.WAIT);
-    pass(500);
-    expect(notes.length).toBe(2);
-    expect(notes[1].note).toMatchObject({ text: "Still working", ...ring, action: { icon: square, label: "Send Esc again" } });
-    // They went by themselves: nothing is sent.
-    notes[0].end("gone");
-    notes[1].end("gone");
-    await Promise.all(tasks);
-    expect(ran.length).toBe(1);
+  const cx = { spawn: (task: any) => tasks.push(task(esc.cx)) };
+  clock.now = 100_000;
+  const send = async () => { esc.sendEsc(esc.cx, "t2"); await run(50); };
+  await send();
+  const sent = clock.now;
+  const pass = (ms: number, state = "working") => { clock.now += ms; esc.watch(view, "t2", at(state, { since: 38_000 })); every(cx); };
+  const square = "mods/workspace-chrome/square.svg", ring = { icon: "mods/workspace-chrome/spinner.svg", color: "working", spin: true };
+  pass(250);
+  pass(250);
+  expect(notes).toMatchObject([{ terminal: "t2", note: { since: 38_000, ...ring, action: { icon: square, label: "Send Esc" } } }]);
+  expect(notes[0].note.ms).toBeGreaterThanOrEqual(esc.OFFERED - (clock.now - sent) - 50);
+  pass(esc.WAIT);
+  pass(500);
+  expect(notes.length).toBe(2);
+  expect(notes[1].note).toMatchObject({ text: "Still working", ...ring, action: { icon: square, label: "Send Esc again" } });
+  // They went by themselves: nothing is sent.
+  notes[0].end("gone");
+  notes[1].end("gone");
+  await Promise.all(tasks);
+  await run(500);
+  expect(ran.length).toBe(1);
 
-    esc.sendEsc(CX, "t2");
-    pass(esc.WAIT);
-    expect(notes.length).toBe(3);
-    notes[2].end("pressed");
-    await tasks[2];
-    expect(ran.length).toBe(3);
-    // That is a press of its own, with notes of its own.
-    pass(250);
-    pass(esc.WAIT);
-    expect(notes.slice(3).map((n) => n.note.action.label)).toEqual(["Send Esc", "Send Esc again"]);
-    // An agent that stops gets none.
-    esc.sendEsc(CX, "t2");
-    pass(esc.WAIT, "idle");
-    expect(notes.length).toBe(5);
-  } finally {
-    Date.now = real;
-  }
+  await send();
+  pass(esc.WAIT);
+  expect(notes.length).toBe(3);
+  notes[2].end("pressed");
+  await tasks[2];
+  await run(50);
+  expect(ran.length).toBe(3);
+  // That is a press of its own, with notes of its own.
+  pass(250);
+  pass(esc.WAIT);
+  expect(notes.slice(3).map((n) => n.note.action.label)).toEqual(["Send Esc", "Send Esc again"]);
+  // An agent that stops gets none.
+  await send();
+  pass(esc.WAIT, "idle");
+  expect(notes.length).toBe(5);
 });
 
 function menu(terminals: any[], panes: any[] = [{ pane: "p1", tab: "c1", terminal: "t1" }], slots: any[] = [], ends: any[] | null = null) {
@@ -277,24 +393,6 @@ test("Close names what it ends, as the close question does, in red", () => {
   expect(tab.labels.at(-1)).toBe("Close, ends 2 agents");
   expect([arg(tab.rows.at(-1), "text_color"), arg(kids(kids(tab.rows.at(-1))[0])[0], "text_color")]).toEqual(["#f00", "#f00"]);
   expect(arg(tab.rows[0], "text_color")).toBe("#111");
-});
-
-test("Send Esc works again after a menu that closed before the core answered", async () => {
-  const kept: Promise<unknown>[] = [], ran: string[][] = [], store: Record<string, any> = {};
-  const answers: ((r: { code: number }) => void)[] = [];
-  const esc = load(ESC, {
-    ...gpui, terminals: () => [], machines: () => [], shared: (k: string) => store[k], setShared: (k: string, v: unknown) => (store[k] = v), notify() {},
-    hc: (args: string[]) => { ran.push(args); return new Promise((done) => answers.push(done)); },
-  }, "{ sendEsc }");
-  // A task of the menu's own ends with it; one without an owner doesn't.
-  const cx = { spawn: (task: () => Promise<void>, options?: { owner: null }) => { const work = task(); if (options?.owner === null) kept.push(work); } };
-  esc.sendEsc(cx, "t2", () => {});
-  expect(kept).toHaveLength(1);
-  answers[0]({ code: 0 });
-  await Promise.all(kept);
-  expect(store["esc.sent"].t2).toBeDefined();
-  esc.sendEsc(cx, "t2", () => {});
-  expect(ran).toHaveLength(2);
 });
 
 test("the New menu says where it will start before you choose", () => {
