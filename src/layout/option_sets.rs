@@ -136,6 +136,7 @@ fn read_fields(raw: &Value, path: &mut Vec<String>, fields: &mut Vec<Field>) -> 
                 | "ui_font"
                 | "terminal_padding"
                 | "terminal_opacity"
+                // Does nothing since the window has one style; copied layouts still set it.
                 | "pane_line",
             ) => true,
             (
@@ -683,31 +684,33 @@ mod tests {
     }
 
     #[test]
-    fn the_flat_style_drops_the_card_and_card_is_the_layout_as_written() {
+    fn the_shipped_window_is_one_design_and_a_saved_style_changes_nothing() {
         let authored: Node = serde_json::from_str(include_str!("../../defaults/layouts/main.json")).unwrap();
-        let shown = |style: &str| {
-            let values = authored.resolve_options(&json!({ "style": style }));
-            authored.project_options(&authored, &values, |_| true).unwrap().tree
-        };
-        assert_eq!(shown("card"), authored);
-        let flat = shown("flat");
-        let node = |id: &str| flat.walk().into_iter().find(|n| n.id == id).unwrap().clone();
+        // A settings.json from when the window had two styles.
+        for style in ["card", "flat"] {
+            let person: crate::settings::Person = serde_json::from_value(json!({ "layouts": { "main": { "style": style } } })).unwrap();
+            let values = authored.resolve_options(&person.layouts["main"]);
+            assert_eq!(values, authored.resolve_options(&Value::Null), "{style}");
+            assert!(values.get("style").is_none());
+            assert_eq!(authored.project_options(&authored, &values, |_| true).unwrap().tree, authored);
+        }
+        // The person's theme, or the app's default: the layout names none.
+        assert!(authored.walk().into_iter().all(|n| n.look.theme.is_none()));
+        let node = |id: &str| authored.walk().into_iter().find(|n| n.id == id).unwrap().clone();
         assert!(node("sheet").corners.is_none());
         // Terminal text starts 16 from a pane's edge (15 and the pane's 1px).
-        assert_eq!(flat.look.terminal_padding, Some([15.0, 6.0]));
+        assert_eq!(authored.look.terminal_padding, Some([15.0, 6.0]));
         for id in ["spaces", "sidebar-footer", "sheet-right-margin", "work-bottom"] {
-            assert!(node(id).hidden, "{id}");
+            assert!(authored.walk().into_iter().find(|n| n.id == id).is_none_or(|n| n.hidden), "{id}");
         }
-        assert_eq!(node("sheet-left-margin").size, Some(crate::layout::Size::Px { px: 0.0 }));
         // One hairline between the sidebar and the panes, and one under the breadcrumb.
         let hairline = Some((1.0, "hairline".to_owned()));
         let line = |n: &crate::layout::Node| n.divider.as_ref().map(|d| (d.width, d.color.clone()));
-        assert_eq!(line(&flat), hairline);
+        assert_eq!(line(&authored), hairline);
         assert_eq!(line(&node("work")), hairline);
         // The same line between split panes and beside the panel.
         assert_eq!(line(&node("sheet")), hairline);
         assert!(matches!(node("main").background, Some(crate::layout::Background::Color(ref color)) if color == "hairline"));
-        assert_eq!((authored.look.pane_line, flat.look.pane_line), (None, Some(crate::layout::PaneLine::Flat)));
         // 290 with the hairline.
         assert_eq!(node("sidebar").size, Some(crate::layout::Size::Px { px: 289.0 }));
         let main = node("main");
@@ -717,6 +720,20 @@ mod tests {
         // The guide's 40, with the pane's own line of 1 over it.
         assert_eq!(pane.header.as_ref().and_then(|h| h.height).zip(pane.border.as_ref().map(|b| b.width)), Some((39.0, 1.0)));
         assert!(pane.focus.is_some(), "the focused pane keeps its line");
+    }
+
+    /// Layouts people copied from the shipped one may still set `pane_line`.
+    #[test]
+    fn a_layout_that_still_sets_pane_line_loads_and_the_key_does_nothing() {
+        let mut raw = layout();
+        raw["pane_line"] = json!("flat");
+        raw["options"]["spacing"]["set"]["wide"]["root"] = json!({"pane_line": "flat", "terminal_padding": [15, 6]});
+        let copy: Node = serde_json::from_value(raw).expect("an old copy loads");
+        let values = copy.resolve_options(&json!({ "spacing": "wide" }));
+        let shown = copy.project_options(&copy, &values, |_| true).unwrap().tree;
+        // What is set beside it still applies.
+        assert_eq!(shown.look.terminal_padding, Some([15.0, 6.0]));
+        assert!(serde_json::to_value(&shown).unwrap().get("pane_line").is_none());
     }
 
     #[test]

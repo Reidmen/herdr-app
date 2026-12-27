@@ -23,6 +23,7 @@ const element = () => new Element();
 let platform = "linux";
 const icons: string[] = [];
 let dark = true;
+let tree: any = null, offered: string[] | null = null;
 const home = "/home/app";
 let disk: Record<string, string> = {};
 // As `themes()` lists them: the presets, then the files in themes/ (the shipped ones and one of the person's).
@@ -42,7 +43,7 @@ const values = {
     { name: "tab.rename", args: [{ name: "id", required: false }, { name: "name", required: true }], about: "Rename a tab." },
     { name: "layout.resize", args: [{ name: "id", required: true }, { name: "px", required: false }], about: "Resize." },
     { name: "tab.new", args: [{ name: "name", required: false }], about: "New tab." },
-  ], layouts: () => ["main", "win98"], shared: () => "main",
+  ], layout: () => tree, layouts: () => ["main", "win98"], shared: (key: string) => (key === "workspace.panels" ? offered : "main"),
   themes: () => shipped.map(([name, light]) => ({ name, light })), settings: () => ({ dark }),
   appHome: () => home,
   readdir: async (path: string) => {
@@ -283,4 +284,24 @@ test("a command is called by what it does, never its noun after its verb", async
   expect(listed.length).toBeGreaterThan(30);
   expect(listed.filter((name) => !named.has(name))).toEqual([]);
   expect(["terminal.paste_image", "terminal.select_all", "terminal.scroll:top"].map((name) => describe(name).title)).toEqual(["Paste image", "Select all", "Scroll to the top"]);
+});
+
+test("the panel's two views are listed by name while the bar that has them is on screen", () => {
+  const listed = () => loadMod("defaults/frame/palette/main.js", "entries", values)().filter((e: any) => e.name.startsWith("sheet-tabs."));
+  expect(listed()).toEqual([]);
+  try {
+    const panel = { id: "panel", hidden: true, children: [{ id: "panel-body", active: "files", children: [{ id: "files" }, { id: "changes" }] }] };
+    tree = { children: [{ id: "tabs", content: { mod: "sheet-tabs" } }, panel] };
+    expect(listed().map((e: any) => [e.name, e.group, e.title])).toEqual([["sheet-tabs.changes", "Layout", "Show or hide Changes"], ["sheet-tabs.files", "Layout", "Show or hide Files"]]);
+    // With the key a person gave one.
+    expect(keyOf(listed()[1], [{ section: "global", keys: "ctrl-shift-g", action: "sheet-tabs.files" }])).toBe("ctrl-shift-g");
+    // Without a panel in the layout there is nothing to show; one the person left out is listed only to close it.
+    const names = () => listed().map((e: any) => e.name);
+    offered = ["changes"];
+    expect(names()).toEqual(["sheet-tabs.changes"]);
+    panel.hidden = false;
+    expect(names()).toEqual(["sheet-tabs.changes", "sheet-tabs.files"]);
+    tree = { children: [tree.children[0]] };
+    expect(names()).toEqual([]);
+  } finally { tree = offered = null; }
 });

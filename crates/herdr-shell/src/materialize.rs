@@ -2404,11 +2404,11 @@ where
             let callback = behavior.on_hover;
             let pointer = behavior.pointer.clone();
             let runtime = Rc::downgrade(runtime);
-            let bounds = Rc::clone(&bounds);
-            element = element.on_hover(move |hovered, window, cx| {
-                if !should_dispatch_hover(*hovered, bounds.get(), window.mouse_position()) {
-                    return;
-                }
+            // Every exit is told: also one with the pointer still in the box, where something
+            // came to lie over it or a key took over. GPUI says nothing more of the pointer
+            // leaving after that, so an exit held back here would never come. A press that
+            // moves within the element is no exit.
+            element = element.hover_listener_mode(gpui::HoverListenerMode::KeptWhilePressed).on_hover(move |hovered, window, cx| {
                 if let Some(pointer) = &pointer {
                     set_pointer(pointer, |pointer| pointer.hovered = *hovered, cx);
                 }
@@ -2963,20 +2963,6 @@ impl gpui::Element for SizeObserver {
     }
 }
 
-/// Whether a hover transition from this snapshot still describes the pointer.
-///
-/// GPUI can deliver an outgoing snapshot's `false` after a callback rebuilt
-/// the element under a stationary pointer. The outgoing bounds still describe
-/// that pointer, so only that exit is stale; entries and exits outside the box
-/// remain real transitions.
-fn should_dispatch_hover(
-    hovered: bool,
-    bounds: Option<Bounds<Pixels>>,
-    mouse_position: gpui::Point<Pixels>,
-) -> bool {
-    hovered || !bounds.is_some_and(|bounds| bounds.contains(&mouse_position))
-}
-
 /// Materializes the children of a described node.
 ///
 /// For a slot a component resolves itself rather than receiving as a finished
@@ -3447,20 +3433,11 @@ thread_local! {
         RefCell::new(std::collections::HashMap::new());
 }
 
-thread_local! {
-    static SMOOTH_SPIN: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Whether a turning svg is drawn smoothly in a window the person works in.
-pub fn set_smooth_spin(smooth: bool) {
-    SMOOTH_SPIN.set(smooth);
-}
-
 /// How often a turning svg is drawn in this window. 30 a second is 48 steps in a
 /// 1.6 s turn, which reads as turning; 10 is 16 jumps, at a third of the frames.
 /// A window that gains or loses the focus draws everything anew, and so changes over.
 pub fn spin_fps(window: &Window) -> f32 {
-    if SMOOTH_SPIN.get() && window.is_window_active() { 30.0 } else { 10.0 }
+    if window.is_window_active() { 30.0 } else { 10.0 }
 }
 
 /// The svg's own `scale` and `rotate`, about its middle.
@@ -4331,26 +4308,6 @@ mod motion_identity_tests {
     use super::*;
 
     #[test]
-    fn a_stale_hover_exit_is_suppressed_but_a_real_exit_is_dispatched() {
-        use gpui::{point, px};
-
-        let bounds = Bounds::from_corners(point(px(10.), px(20.)), point(px(110.), px(100.)));
-
-        assert!(
-            !should_dispatch_hover(false, Some(bounds), point(px(50.), px(60.))),
-            "an outgoing snapshot must not clear hover while the pointer remains in its box"
-        );
-        assert!(
-            should_dispatch_hover(false, Some(bounds), point(px(120.), px(60.))),
-            "moving outside the box is a real hover exit"
-        );
-        assert!(
-            should_dispatch_hover(true, Some(bounds), point(px(50.), px(60.))),
-            "hover entries remain dispatchable"
-        );
-    }
-
-    #[test]
     fn a_closed_collapsible_does_not_materialize_its_content_slot() {
         let mut behavior = Behavior::default();
         assert!(!materializes_slots(&Component::Collapsible, &behavior));
@@ -4515,7 +4472,7 @@ mod motion_identity_tests {
     }
 
     #[gpui::test]
-    fn an_svg_is_scaled_and_turned_about_its_middle_and_a_spinner_is_smooth_only_where_asked(cx: &mut gpui::TestAppContext) {
+    fn an_svg_is_scaled_and_turned_about_its_middle_and_a_spinner_is_smooth_only_in_the_active_window(cx: &mut gpui::TestAppContext) {
         let mut behavior = Behavior::default();
         assert!(drawn(&behavior).is_none());
         apply_behavior(&mut behavior, "scale", &[Bridged::Number(0.6)]);
@@ -4524,22 +4481,19 @@ mod motion_identity_tests {
             .with_rotation(gpui::radians(std::f32::consts::FRAC_PI_2));
         assert_eq!(drawn(&behavior), Some(expected));
 
-        // A turn of 1.6 s in 48 steps where the app asks for it and the person
-        // is, else in 16.
+        // A turn of 1.6 s in 48 steps where the person is, else in 16.
         behavior.spin = Some(1600.0);
         let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
-        let mut steps = |smooth: bool, active: bool| {
-            super::set_smooth_spin(smooth);
+        let mut steps = |active: bool| {
             if active { cx.update(|window, _| window.activate_window()) } else { cx.deactivate_window() }
             cx.run_until_parked();
             let spin = cx.update(|window, _| {
                 assert_eq!(window.is_window_active(), active);
                 svg_animation(&mut behavior, &mut StyleRefinement::default(), window).unwrap()
             });
-            super::set_smooth_spin(false);
             [30.0, 10.0].into_iter().find(|fps| spin == gpui::TimedTransformation::rotation(Duration::from_millis(1600), expected).with_max_fps(*fps))
         };
-        assert_eq!([steps(true, true), steps(true, false), steps(false, true), steps(false, false)], [Some(30.0), Some(10.0), Some(10.0), Some(10.0)]);
+        assert_eq!([steps(true), steps(false)], [Some(30.0), Some(10.0)]);
     }
 
     #[test]

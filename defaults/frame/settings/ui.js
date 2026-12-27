@@ -4,7 +4,7 @@ import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { settings } from "herdr";
 import { alpha, pill } from "./button.js";
-import { segmented, toggle } from "./controls.js";
+import { segmented, stepper, toggle } from "./controls.js";
 
 export const mono = () => settings()?.font_family ?? "JetBrains Mono";
 
@@ -32,8 +32,9 @@ export const ui = {
     return div().px(20).pt(8).text_size(12.5).line_height("17px").text_color(t.dim).child(text);
   },
 
+  // Settings with a control each stand 8 apart, so that no two lines read as one.
   rows(t, rows) {
-    return v_flex().w_full().children(rows);
+    return v_flex().w_full().gap(8).children(rows);
   },
 
   group(t, title, rows, caption, hint) {
@@ -93,13 +94,7 @@ export const ui = {
   },
 
   stepper(t, id, value, onMinus, onPlus) {
-    const end = (key, name, action) =>
-      div().id(`${id}-${key}`).role("button").accessibility_label(name).tooltip(name).tab_index(0).focus_ring(t.ring, -2).size(26).rounded(13).flex().items_center().justify_center()
-        .cursor_pointer().active(s => s.opacity(0.7)).on_click(action).child(svg(`mods/workspace-chrome/${key}.svg`).size(16).text_color(t.muted));
-    return h_flex().h(28).px(1).items_center().rounded(14).bg(t.control)
-      .child(end("minus", "Decrease", onMinus))
-      .child(div().w(50).text_size(12.5).font_family(mono()).text_color(t.foreground).flex().justify_center().child(value))
-      .child(end("plus", "Increase", onPlus));
+    return stepper(t, id, value, onMinus, onPlus, { font: mono() });
   },
 
   toggle(t, id, on, onClick, label = "On") {

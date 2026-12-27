@@ -41,6 +41,18 @@ export function checkRows(result) {
   return CHECKS.slice(0, at + 1).map((check, i) => row(check, i < at ? "ok" : bad));
 }
 
+// How it stands with the machine, in one line that names it.
+export function outcome(result, name) {
+  if (result === "ok") return `${name} is connected`;
+  if (result === "adding") return `Connecting to ${name}`;
+  if (result.kind === "hc_missing") return `${name} has no herdr-core`;
+  if (result.kind === "incompatible") return `herdr-core on ${name} is too old`;
+  const at = failedAt(result);
+  if (at === "login") return `${name} refused the login`;
+  if (at === "reached") return unknownName(result) ? `${name} was not found` : `${name} did not answer`;
+  return `${name} was not added`;
+}
+
 // What to do about it: { command } to run and then retry, or { text } where no
 // command helps. known: hc has the machine already, so its login can be
 // repeated; for one that isn't added, `hc machine login` answers "unknown
@@ -49,7 +61,7 @@ export function wayPast(why, target, quoted, known = false) {
   const at = failedAt(why);
   if (at === "login") return { command: `hc machine ${known ? "login" : "add"} ${quoted}` };
   if (at === "core") return { command: `hc machine add ${quoted}` };
-  if (unknownName(why)) return { text: `No machine is called ${target}. Check the name, then retry.` };
+  if (unknownName(why)) return { text: "Check the name, then retry." };
   if (at === "reached") return { command: `ssh ${quoted}` };
   const said = (why.message ?? "").split("\n", 1)[0].trim();
   return { text: said ? said.replace(/^./, (c) => c.toUpperCase()).replace(/[^.!?]$/, "$&.") : "It was not added." };

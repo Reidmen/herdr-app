@@ -31,8 +31,8 @@ const SHARED = [
   ["open-row", "next-item"],
   ["back", "previous-item"],
 ];
-// Pictures that are not icons: tab feet and a layout's preview picture.
-const SHAPES = ["defaults/mods/sheet-tabs/foot-left.svg", "defaults/mods/sheet-tabs/foot-right.svg", "defaults/mods/sheet-tabs/preview.svg"];
+// Pictures that are not icons: a layout's preview picture.
+const SHAPES = ["defaults/mods/sheet-tabs/preview.svg"];
 // Drawings Herdr shipped before the one set. A person's own mod, or an edited
 // copy of a shipped one, may still point at them, so they stay; nothing shipped
 // draws them.
@@ -231,7 +231,7 @@ test("every icon path written in a mod is in the map", () => {
       if (ts.isCallExpression(n)) {
         const callee = n.expression.getText();
         const arg = callee === "this.iconBox" ? n.arguments[1] : ["icon", "I", "W", "this.feature"].includes(callee) ? n.arguments[callee === "this.feature" ? 1 : 0] : null;
-        if (arg) for (const s of literals(arg)) if (!["agent", "changes"].includes(s)) named(s, path);
+        if (arg) for (const s of literals(arg)) if (!["agent", "shell", "changes"].includes(s)) named(s, path);
       }
       if (ts.isPropertyAssignment(n) && n.name.getText() === "icon" && ts.isStringLiteralLike(n.initializer) && !/[/.]/.test(n.initializer.text) && n.initializer.text !== "changes") named(n.initializer.text, path);
     });
@@ -487,7 +487,7 @@ test("every command the palette lists has the drawing of its action", () => {
     .map(([, name, args]) => ({ name, about: "", args: [...args.matchAll(/(req|opt)\("([^"]+)"/g)].map((a) => ({ name: a[2], required: a[1] === "req" })) }));
   expect(commands.length).toBeGreaterThan(80);
   const { entries, commandIcon } = load("defaults/frame/palette/main.js", {
-    commands: () => commands, layouts: () => ["main"], themes: () => [{ name: "graphite", light: false }], settings: () => ({ dark: true }),
+    commands: () => commands, layout: () => ({ id: "tabs", content: { mod: "sheet-tabs" } }), layouts: () => ["main"], themes: () => [{ name: "graphite", light: false }], settings: () => ({ dark: true }),
     shared: () => "main", window: () => ({}), win: () => ({ platform: "linux" }),
   }, "{ entries, commandIcon }");
   const puzzle = icon("mod-command");
@@ -592,7 +592,7 @@ test("each context menu row starts with the icon of its action", () => {
   expect(draw({ tab: "global" })).toEqual([
     ["New space", icon("space")],
     ["Keybinds", icon("keybar")],
-    ...["graphite", "ink", "moss", "atom one dark"].map((name) => [`Theme: ${name}`, icon("look")]),
+    ...["onyx", "chalk", "graphite", "ink", "moss", "atom one dark"].map((name) => [`Theme: ${name}`, icon("look")]),
   ]);
 });
 

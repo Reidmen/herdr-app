@@ -185,6 +185,24 @@ test("the worktree rows keep their place while git is asked, and where they are 
   expect(rows(null).said()).toEqual(["Rename", "Color", "Close"]);
 });
 
+test("a space's Close says what it ends, in the sidebar's menu and in the other layouts'", async () => {
+  const { menu } = sidebarMenu({ menu: "space", space: "s1", git: null });
+  const said = (ends: unknown) => { menu.ends = ends; return drawn(menu.render(theme())).at(-1); };
+  const agent = { terminal: "t1", name: "Codex (fix)", runs: true }, server = { terminal: "t2", name: "python3 -m http.server", runs: true };
+  expect([null, [], [{ ...agent, runs: false }], [agent], [server], [agent, server]].map(said))
+    .toEqual(["Close", "Close", "Close", "Close, ends Codex", "Close, ends python3", "Close, ends 2 programs"]);
+  // It is asked of the space the menu is about.
+  const asked: unknown[] = [];
+  const Menu = load(["defaults/mods/menu/reason.js", "defaults/mods/menu/main.js"], {
+    ...gpui, theme, keys: () => [], window: () => ({}), spaces: () => [], exec: async () => ({ code: 1 }), props: () => ({ tab: "space", overlay: "o", target: { id: "s1" } }),
+    terminals: () => [codex], panes: () => [], agents: () => [], machines: () => [], shared: () => null, wouldEnd: async (of: unknown) => (asked.push(of), [agent]), closeOverlay() {}, openOverlay() {}, run() {},
+  }, "Menu");
+  const other = new Menu(), tasks: Promise<unknown>[] = [];
+  other.init({}, { ...cx, spawn: (fn: any) => tasks.push(fn(cx)) });
+  await Promise.all(tasks);
+  expect([asked, words(other.render()).at(-1)]).toEqual([[{ space: "s1" }], "Close, ends Codex"]);
+});
+
 test("the highlight stays on Close while git answers", () => {
   const { menu, did } = sidebarMenu({ menu: "space", space: "s1" });
   menu.git = undefined;

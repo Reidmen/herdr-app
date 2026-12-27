@@ -4,10 +4,10 @@
 use super::*;
 
 impl AppWindow {
-    /// How much higher than its own middle the work area's empty words stand in
-    /// Flat: they are in the window's middle, under the bar as over the foot.
+    /// How much higher than its own middle the work area's empty words stand:
+    /// they are in the window's middle, under the bar as over the foot.
     pub(super) fn bar_over_work(&self) -> Pixels {
-        let bar = self.shown_chrome().find("tabs").filter(|bar| ui::flat() && !bar.hidden).and_then(|bar| match bar.size {
+        let bar = self.shown_chrome().find("tabs").filter(|bar| !bar.hidden).and_then(|bar| match bar.size {
             Some(Span::Px { px, .. }) => Some(px),
             _ => None,
         });

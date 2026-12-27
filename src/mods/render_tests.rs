@@ -649,7 +649,9 @@ fn herdr_sidebar_renders_its_lists_and_menus(cx: &mut TestAppContext) {
     let staged = Staged::new();
     for (props, expected) in [
         (json!({"part":"spaces"}), "Spaces"),
-        (json!({"part":"agents"}), "Agents"),
+        // The list has no heading: its first row is an agent's, and the spaces are a shelf under them.
+        (json!({"part":"agents"}), "Remote task"),
+        (json!({"part":"agents"}), "Spaces"),
         (json!({"part":"top"}), "Search"),
         (json!({"part":"foot"}), "This computer"),
         (json!({"menu":"machines"}), "Manage machines"),
@@ -725,7 +727,7 @@ fn herdr_tabs_keep_window_controls_and_the_active_tab_in_narrow_windows(cx: &mut
     cx.update(herdr_shell::init);
     let staged = Staged::new();
     for platform in ["linux", "windows"] {
-        for (width, sidebar, panels) in [(640, 268, true), (530, 268, false), (420, 268, false), (420, 44, true)] {
+        for (width, sidebar) in [(640, 268), (530, 268), (420, 268), (420, 44)] {
             let mut values = fixture(true, props(), updates("current", "current"));
             values.insert("checking".into(), json!(true));
             values.insert("window".into(), json!({"platform":platform,"buttons":true,"maximized":true}));
@@ -733,11 +735,14 @@ fn herdr_tabs_keep_window_controls_and_the_active_tab_in_narrow_windows(cx: &mut
             values.get_mut("layout").unwrap()["children"][0]["size"]["px"] = json!(sidebar);
             let setup = format!("this.rowWidth = {} * 1.6;", width - sidebar);
             let tree = describe_with_values(cx, &staged, "mods/sheet-tabs", values, Some(&setup)).unwrap();
-            for visible in ["tab-tab1", "tab-new", "win-min.svg", "win-restore.svg", "win-close.svg"] {
+            for visible in ["tab-tab1", "win-min.svg", "win-restore.svg", "win-close.svg"] {
                 assert!(tree.contains(visible), "{platform}, {width}, {sidebar}: {tree}");
             }
-            assert_eq!(tree.contains("mods/workspace-chrome/files.svg"), panels, "{tree}");
-            assert_eq!(tree.contains("mods/changes/changes.svg"), panels, "{tree}");
+            // New gives way to the tab's name where the sidebar beside it has one too.
+            assert_eq!(tree.contains("tab-new"), width == 640 || sidebar == 44, "{platform}, {width}, {sidebar}: {tree}");
+            // One panel button, until the shown tab would have no letter left beside it.
+            assert_eq!(tree.contains("mods/changes/changes.svg"), width - sidebar > 152, "{platform}, {width}, {sidebar}: {tree}");
+            assert!(!tree.contains("mods/workspace-chrome/files.svg"), "{tree}");
         }
     }
 }
@@ -746,7 +751,7 @@ fn herdr_tabs_keep_window_controls_and_the_active_tab_in_narrow_windows(cx: &mut
 fn herdr_tabs_clear_the_native_traffic_lights_on_a_rail(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
-    for (fullscreen, sidebar, inset) in [(false, 44, 32), (false, 268, 11), (true, 44, 11)] {
+    for (fullscreen, sidebar, inset) in [(false, 44, 32), (false, 268, 18), (true, 44, 18)] {
         let mut values = fixture(true, props(), updates("current", "current"));
         values.insert("checking".into(), json!(true));
         values.insert("window".into(), json!({"platform":"macos","titlebar":"none","fullscreen":fullscreen,"buttons":false}));
@@ -1603,7 +1608,7 @@ fn update_dots_stay_quiet_during_an_automatic_download(cx: &mut TestAppContext) 
         }
         for (entry, props, marker) in [
             ("frame/settings", json!({"section":"updates"}), ".size[Number(7.0)] .flex_none .rounded_full"),
-            ("mods/sheet-side", json!({"part":"foot"}), ".size[Number(5.0)] .rounded_full"),
+            ("mods/sheet-side", json!({"part":"top"}), ".size[Number(5.0)] .rounded_full"),
             ("mods/workspace-chrome", json!({"footer":true}), ".size[Number(6.0)] .rounded_full"),
         ] {
             let tree = describe(cx, &staged, entry, true, props, u.clone(), None).unwrap();

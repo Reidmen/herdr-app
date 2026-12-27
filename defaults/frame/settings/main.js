@@ -20,11 +20,12 @@ import { updatesPage } from "./pages/updates.js";
 import { privacyPage } from "./pages/privacy.js";
 
 // Machines first, and the guide's own pages before the others. "keyboard" is
-// Input in the list and Keys on its page: the keys are what it holds.
+// Input here, and Keys where it stands alone: that is what the menu and the key
+// that open it so are called.
 const sections = () => [
   { id: "machines", title: herdEnabled() ? "Your herd" : "Machines", icon: "server" },
   { id: "look", title: "Look", icon: "palette" },
-  { id: "keyboard", title: "Input", page: "Keys", icon: "keyboard" },
+  { id: "keyboard", title: "Input", alone: "Keys", icon: "keyboard" },
   { id: "alerts", title: "Notifications", icon: "bell" },
   { id: "updates", title: "Updates", icon: "refresh-cw" },
   { id: "privacy", title: "Privacy", icon: "lock" },
@@ -121,11 +122,11 @@ export default class Settings extends View {
   // "Settings / Machines / vps": where you are. The way back to the list of
   // pages is its first step, where the page shows alone.
   header(t, detail, title, action) {
-    const { icon, title: parent } = sections().find(({ id }) => id === this.section) ?? sections()[0];
+    const { title: parent } = sections().find(({ id }) => id === this.section) ?? sections()[0];
     return crumbs(t, [
       { icon: "settings", label: "Settings", go: this.alone ? () => run("app.settings") : detail ? (cx) => this.selectSection("machines", cx) : null },
       ...(detail ? [{ label: parent, go: (cx) => this.popPage(cx) }] : []),
-      { icon: this.section === "keyboard" ? icon : null, label: title },
+      { label: title },
     ], { left: this.alone && atEdge() ? pastLights() : 18, end: action });
   }
 
@@ -138,8 +139,10 @@ export default class Settings extends View {
       .hover(s => s.bg(t.raised)).on_click(onClick)
       .child(svg(`mods/workspace-chrome/${icon}.svg`).size(16).flex_none().text_color(t.muted))
       .child(div().flex_1().min_w(0).truncate().text_size(13.5).text_color(t.foreground).child(title));
-    return v_flex().id("st-nav").flex_none().w(narrow ? 200 : 290).h_full().min_h(0).p(8).pr(narrow ? 8 : 9)
-      .border_r(1).border_color(t.hairline)
+    return v_flex().id("st-nav").flex_none().w(narrow ? 200 : 290).h_full().min_h(0).p(8).pr(narrow ? 9 : 10).relative()
+      // The page ends above an alert; the sidebar's line goes on to the window's
+      // edge, where the page cuts it.
+      .child(div().id("st-nav-line").absolute().top(0).right(0).bottom(-2000).w(1).bg(t.hairline))
       // The window's own buttons stay clear above it.
       .when(lights(), el => el.pt(8 + 32 / settings().zoom))
       // The way out for the pointer; Esc for the keyboard.
@@ -170,10 +173,9 @@ export default class Settings extends View {
       : detail ? (member ? this.deviceDetail(t, member) : this.notice(t, "This device is no longer available."))
         : this[{ keyboard: "input", machines: "machines" }[this.section] ?? this.section ?? "machines"](t, cx);
     const here = sections().find(({ id }) => id === this.section);
-    const title = detail ? member?.name ?? detail.name : here?.page ?? here?.title ?? "Machines";
+    const title = detail ? member?.name ?? detail.name : (this.alone && here?.alone) || here?.title || "Machines";
     const action = !detail && this.section === "machines" ? this.machineHeaderAction(t) : null;
     const scrollId = detail ? "st-detail-body" : "st-body";
-    const keys = !detail && this.section === "keyboard";
     return h_flex().id("settings").track_focus(this.handle).size_full().bg(t.background)
       // Its list is narrower in a narrow window.
       .on_size_change(({ width }, cx) => { if (width !== this.width) { this.width = width; cx.notify(); } })
@@ -194,9 +196,9 @@ export default class Settings extends View {
             cx.stop_propagation();
           })
           .child(div().id(scrollId).size_full().overflow_y_scroll().track_scroll(detail ? this.detailScroll : this.rootScroll)
-            // The guide's column: 720 from the left, the keys 660 in the middle.
-            .child(v_flex().w_full().pb(20).gap(14)
-              .when(keys, el => el.max_w(700).mx_auto().px(20).pt(34)).when(!keys, el => el.max_w(720).px(8))
+            // One column for every page, 720 from the left, also where one stands alone:
+            // Keys is the same list as Input.
+            .child(v_flex().w_full().max_w(720).px(8).pt(20).pb(28).gap(14)
               .when(this.broken || Boolean(this.readError), el => el.child(div().mx(20).px(12).py(8).rounded(9)
                 .border_1().border_color(alpha(t.error ?? t.blocked, 0.27)).bg(alpha(t.error ?? t.blocked, 0.07))
                 .child(this.notice(t, this.broken ? "settings.json has errors. Check settings.error before making changes." : this.readError))))

@@ -76,20 +76,21 @@ const TABLE: [string, () => unknown, unknown][] = [
   ["its chosen segment", () => { const [on] = seg().kids; return [last(on, "h"), last(on, "gap"), last(on, "rounded"), last(on, "bg"), last(on, "text_color"), last(on, "text_size"), weight(on), last(icon(on), "size")]; }, [24, 6, 12, "control", "foreground", 13, "medium", 16]],
   ["another segment", () => { const off = seg().kids[1]; return [last(off, "bg"), last(off, "text_color")]; }, ["#00000000", "muted"]],
   ["switch, on", () => { const s = C.toggle(t, "s", "Sounds", true, () => {}); return [last(s, "w"), last(s, "h"), last(s, "p"), last(s, "bg"), last(s.kids[0], "size"), last(s.kids[0], "bg"), has(s, "justify_end")]; }, [48, 28, 3, "solid", 22, "#ffffff", true]],
-  ["switch, off", () => { const s = C.toggle(t, "s", "Sounds", false, () => {}); return [last(s, "bg"), has(s, "justify_end")]; }, ["float_border", false]],
+  ["switch, off", () => { const s = C.toggle(t, "s", "Sounds", false, () => {}); return [last(s, "bg"), has(s, "justify_end"), has(s, "justify_start")]; }, ["float_border", false, true]],
   ["find field", () => { const f = C.finder(t, {}); return [last(f, "h"), last(f, "px"), last(f, "gap"), last(f, "bg"), last(f, "border_color"), last(f.kids[1], "text_size")]; }, [38, 18, 10, "float", "float_border", 14]],
   ["field to write in", () => { const f = C.field(t, {}); return [last(f, "h"), last(f, "rounded"), last(f, "bg"), last(f, "text_size")]; }, [44, 9, "raised", 15]],
   ["empty place", () => { const n = C.nothing(t, "n", { icon: "server", title: "No machines yet", text: "Connect one." }); return [last(icon(n), "size"), last(text(n, "No machines yet"), "text_size"), weight(text(n, "No machines yet")), last(text(n, "Connect one."), "max_w")]; }, [32, 18, "bold", 240]],
   ["settings row", () => { const r = row(); return [last(r, "h"), last(r, "px"), last(r, "gap"), last(text(r, "vps"), "text_size"), weight(text(r, "vps")), last(text(r, "now"), "text_size"), last(icon(r), "size")]; }, [32, 20, 10, 13.5, "regular", 12.5, 16]],
   ["settings row with a second line", () => { const r = row("SSH, 3 agents"); return [last(r, "h"), last(text(r, "SSH, 3 agents"), "text_size"), last(text(r, "SSH, 3 agents"), "text_color")]; }, [41, 12.5, "dim"]],
-  ["settings' list of pages", () => { const n = settings.navigation(t, false), r = byId(n, "st-s-look"); return [last(n, "w"), last(n, "border_color"), last(r, "h"), last(r, "rounded"), last(r, "pl"), last(text(r, "Look"), "text_size")]; }, [290, "hairline", 34, 10, 13, 13.5]],
+  ["settings' list of pages", () => { const n = settings.navigation(t, false), r = byId(n, "st-s-look"); return [last(n, "w"), last(byId(n, "st-nav-line"), "bg"), last(r, "h"), last(r, "rounded"), last(r, "pl"), last(text(r, "Look"), "text_size")]; }, [290, "hairline", 34, 10, 13, 13.5]],
   ["a key's row and its cap", () => { const p = Object.assign(new (load("frame/settings/main.js", "Settings", { keys: () => [{ section: "global", keys: "f2", action: "tab.rename" }] }))(), { person: {} }).input(t); const r = byId(p, "st-key-tab.rename"), cap = text(r, "F2"); return [last(r, "h"), last(text(r, "Rename tab"), "text_size"), last(cap, "h"), last(cap, "text_size"), last(cap, "rounded"), last(cap, "bg"), last(text(p, "Panes"), "text_size")]; }, [34, 13.5, 19, 11, 5, "popover", 14]],
   ["breadcrumb of a page", () => { const c = load("mods/help/page.js", "crumbs")(t, [{ icon: "settings", label: "Settings" }, { label: "Machines" }]); return [last(c, "h"), last(c, "pl"), last(c, "gap"), last(c, "text_size"), last(c, "text_color"), weight(byId(c, "page-step-1")), last(byId(c, "page-step-1"), "text_color")]; }, [46, 18, 9, 14, "dim", "medium", "foreground"]],
   ["close question", () => { const q = question(), title = text(q, "Close this pane?"); return [last(q, "p"), last(title, "text_size"), weight(title), last(icon(q), "size"), last(byId(q, "body"), "text_size")]; }, [22, 18, "bold", 24, 14]],
   ["its two pills", () => { const q = question(), pills = ["keep", "end"].map((id) => byId(q, id)); return [last(all(q).find((n) => n.kids[0] === pills[0]), "gap"), ...pills.map((p) => [last(p, "h"), has(p, "flex_1"), last(p, "bg")])]; }, [6, [32, true, "control"], [32, true, "error_surface"]]],
-  ["alert", () => { const a = toast(), name = text(a, "Flaky test"), word = text(a, "Permission"); return [last(a, "pl"), last(a, "pr"), last(a, "gap"), last(name, "text_size"), weight(name), last(word, "text_size") ?? 14, last(byId(a, "toast-review"), "h"), last(byId(a, "toast-review"), "bg")]; }, [18, 10, 12, 16, "medium", 14, 32, "solid"]],
+  ["alert", () => { const a = toast(), name = text(a, "Flaky test"), word = text(a, "Permission"); return [last(a, "pl"), last(a, "pr"), last(a.kids[0], "gap"), last(name, "text_size"), weight(name), last(word, "text_size") ?? 14, last(byId(a, "toast-review"), "h"), last(byId(a, "toast-review"), "bg")]; }, [18, 10, 12, 16, "medium", 14, 32, "solid"]],
   ["machine notice", () => { const n = notice("offline"); return [last(n, "pl"), last(n, "pr"), last(n, "gap"), last(byId(n, "mn-title-laptop"), "text_size"), weight(byId(n, "mn-title-laptop")), last(text(n, "Since 09:12"), "text_size"), last(icon(n), "size")]; }, [18, 12, 12, 15, "semibold", 14, 24]],
   ["connect: the steps", () => { const s = connect().stepper(t), host = byId(s, "ma-step-host"); return [last(host, "w"), last(host, "gap"), last(host.kids[0], "size"), last(host.kids[0], "bg"), last(icon(host), "size"), last(text(host, "Host"), "text_size"), weight(text(host, "Host"))]; }, [76, 7, 44, "solid", 20, 13, "semibold"]],
+  ["connect: a check that failed", () => { const view = connect(); Object.assign(view, { step: "checks", target: "vps", why: { vps: "Permission denied" }, state: { vps: "failed" } }); const node = byId(view.stepper(t), "ma-step-checks").kids[0]; return [last(node, "bg"), last(icon(node), "text_color")]; }, ["error", "background"]],
   ["connect: a step behind", () => { const view = connect(); view.step = "checks"; const host = byId(view.stepper(t), "ma-step-host"); return last(host.kids[0], "bg"); }, "raised"],
 ];
 
@@ -112,7 +113,8 @@ test("the pages and the close question open at the guide's places", () => {
   expect(meta("help")).toEqual({ kind: "page", over: "work" });
   expect(meta("picker")).toMatchObject({ at: "top", offset: 52, width: 540, radius: 24, dim: true });
   const layout = JSON.parse(readFileSync(join(import.meta.dir, "../defaults/layouts/main.json"), "utf8"));
-  expect(layout.options.style.set.flat.panel.default_size).toEqual({ px: 306 });
+  const panel = (n: any): any => (n.id === "panel" ? n : (n.children ?? []).map(panel).find(Boolean));
+  expect(panel(layout).size).toEqual({ px: 306 });
   // What a page takes the place of is there in the shipped layout.
   const ids = (n: any): string[] => [n.id, ...(n.children ?? []).flatMap(ids)];
   expect(ids(layout)).toContain("work");
@@ -198,6 +200,18 @@ test("Retry is off while the machine is being dialled", () => {
   expect(words(retry("reconnecting"))).toBe("Retry");
 });
 
+test("what an agent asks has the card's width under its name, and wraps instead of ending after a few words", () => {
+  const long = "Run rm -rf build/ dist/ .pytest_cache && uv run pytest -q tests/test_retry.py --maxfail=1 && git push origin main";
+  const card = toast(long), asked = byId(card, "toast-request");
+  expect(words(asked)).toBe(long);
+  // Not in the row that Review stands in, and never cut to a line.
+  expect(all(card.kids[0])).not.toContain(asked);
+  expect(["truncate", "text_ellipsis", "whitespace_nowrap", "h", "max_h"].filter((name) => has(asked, name))).toEqual([]);
+  expect(last(asked, "pl")).toBe(20 + 12);
+  // One that never ends says that it goes on.
+  expect(words(byId(toast("x".repeat(400)), "toast-request"))).toBe("x".repeat(149) + "\u2026");
+});
+
 test("the alert says what is asked only when the row does", () => {
   expect(words(toast("Edit tests/test_retry.py"))).toContain("Edit tests/test_retry.py");
   expect(words(toast())).toBe("Flaky test|Permission|Review");
@@ -232,6 +246,17 @@ test("a command a machine refused says what it did not do, why in the row's word
     expect([byId(drawn, "toast-login").tag, has(byId(drawn, "toast-login"), "focus_ring")]).toEqual(["button", true]);
     press(byId(drawn, "toast-login"));
     expect(did).toEqual(login);
+  }
+});
+
+test("the line beside the list of pages goes on past a page that ends above an alert, and takes its px as a border would", () => {
+  for (const narrow of [false, true]) {
+    const nav = settings.navigation(t, narrow), line = byId(nav, "st-nav-line");
+    expect(["absolute", "relative"].map((name, i) => has([line, nav][i], name))).toEqual([true, true]);
+    expect([last(line, "top"), last(line, "right"), last(line, "w")]).toEqual([0, 0, 1]);
+    // Further than any stack of alerts is high; the page cuts it at the window's edge.
+    expect(last(line, "bottom")).toBeLessThanOrEqual(-1000);
+    expect([has(nav, "border_r"), last(nav, "pr")]).toEqual([false, narrow ? 9 : 10]);
   }
 });
 
@@ -284,6 +309,87 @@ test("Settings lists its pages, walks them with the arrows, and Esc or its head 
   key("escape");
   press(byId(view.render(cx), "st-leave"));
   expect(closed).toEqual(["settings", "settings"]);
+});
+
+test("every page of Settings starts at one place on the left, called what its list calls it, and so does one alone", () => {
+  globalThis.window = { viewport_size: () => ({ width: 1280, height: 800 }) } as any;
+  const page = (props: Record<string, unknown>) => {
+    const view = made(load("frame/settings/main.js", "Settings", { props: () => ({ overlay: "s", ...props }), nextCommand: () => new Promise(() => {}) }));
+    view.enterHerd = () => {};
+    return view;
+  };
+  const column = (tree: any) => { const c = byId(tree, "st-body").kids[0]; return [last(c, "max_w"), last(c, "px"), last(c, "pt"), has(c, "mx_auto")]; };
+  const view = page({});
+  for (const section of ["machines", "look", "keyboard", "alerts", "updates", "privacy"]) {
+    view.selectSection(section, cx);
+    const tree = view.render(cx);
+    expect(column(tree), section).toEqual([720, 8, 20, false]);
+    expect(words(byId(tree, "page-crumbs")), section).toBe(`Settings|/|${words(byId(tree, `st-s-${section}`))}`);
+  }
+  expect(column(page({ section: "keyboard", alone: true }).render(cx))).toEqual([720, 8, 20, false]);
+  // Beside its list in a small window the groups stand under each other, so that no name is cut.
+  const keysOf = (width: number) => { Object.assign(view, { width }); return view.input(t).kids.length; };
+  expect([keysOf(1280), keysOf(640)]).toEqual([3, 5]);
+  // A tab's keys are with the tabs.
+  const { KEY_GROUPS } = load("frame/settings/keys.js", "{ KEY_GROUPS }");
+  for (const [group, rows] of KEY_GROUPS) for (const [, action] of rows) {
+    const kind = action.split(".")[0];
+    if (["pane", "tab", "agent"].includes(kind)) expect(group, action).toBe({ pane: "Panes", tab: "Tabs", agent: "Agents" }[kind as "pane"]);
+  }
+});
+
+// ---- the windows over the app speak as its dialogs do
+
+const windows = {
+  welcome: (given = {}) => made(load("frame/welcome/main.js", "Welcome", { props: () => ({ overlay: "w" }), focus: true, ...given })),
+  whatsnew: (given = {}) => made(load("frame/whatsnew/main.js", "WhatsNew", { presentUpdateNotes() {}, updates: () => ({}), props: () => ({ overlay: "w", notes: [
+    { version: "1.2.0", date: "2026-12-08", items: [{ headline: "Tabs", detail: "They fold.", fixed: false, media: [{ path: "a.png", width: 4, height: 2 }] }, { headline: "", detail: "Scrolling", fixed: true, media: [] }] }] }), ...given })),
+  feedback: (given = {}) => made(load("frame/feedback/main.js", "Feedback", { props: () => ({ overlay: "w" }), feedbackClearImages() {}, feedbackPreview: () => ({ available: true, body: {} }),
+    TextareaState: { new: () => ({ on() {}, focus() {}, value: () => "" }) }, InputState: { new: () => ({ on() {}, focus() {}, value: () => "" }) }, Textarea: { new: () => el("textarea") }, ...given })),
+};
+
+test.each(Object.entries(windows))("%s has a dialog's title, a round way out and pills, and nothing with a look of its own", (_name, open) => {
+  const closed: string[] = [];
+  const pages = _name === "welcome" ? [1, 2, 3, 4] : [1];
+  for (const page of pages) {
+    const view = open({ closeOverlay: (id: string) => closed.push(id) });
+    view.page = page;
+    const tree = view.render(cx), bar = tree.kids[0];
+    const title = all(bar).find((n) => last(n, "text_size") === 18);
+    expect([weight(title), last(bar, "h"), has(bar, "cursor_grab")]).toEqual(["bold", 60, true]);
+    // The hand on it says that it moves; no words do.
+    expect(words(tree)).not.toMatch(/drag to move/i);
+    expect(all(tree).filter((n) => has(n, "cursor_grab"))).toEqual([bar]);
+    const out = all(bar).find((n) => n.tag === "button");
+    expect([last(out, "size"), last(out, "rounded"), has(out, "focus_ring")]).toEqual([32, 16, true]);
+    press(out);
+    // Whatever is pressed is a button with the app's round ends, and no box is drawn round a text.
+    const pressed = all(tree).filter((n) => has(n, "on_click"));
+    expect(pressed.filter((n) => n.tag !== "button" || last(n, "rounded") < 12).map((n) => last(n, "id"))).toEqual([]);
+    const boxed = all(tree).filter((n) => has(n, "border_1") && n.tag !== "button" && last(n, "h") !== 32 && last(n, "h") !== 19);
+    expect(boxed.map(words)).toEqual([]);
+  }
+  expect(closed).toEqual(pages.map(() => "w"));
+});
+
+test("on a control of the welcome a key is that control's; on the window it turns the page", () => {
+  const view = windows.welcome();
+  let here = false;
+  view.handle = { focus() {}, is_focused: () => here };
+  const key = (key: string) => last(view.render(cx), "on_key_down")({ key, modifiers: {} }, cx);
+  key("enter");
+  expect(view.page).toBe(1);
+  here = true;
+  key("enter");
+  expect(view.page).toBe(2);
+  key("left");
+  expect(view.page).toBe(1);
+});
+
+test("the welcome says how a machine stands in the words of the Machines page", () => {
+  const view = windows.welcome();
+  Object.assign(view, { page: 2, machines: [{ name: "vps", state: "connected" }, { name: "box", state: "needs_login" }, { name: "lab", state: "unreachable" }] });
+  expect(words(view.render(cx))).toContain("studio|This computer|Connected|vps|Connected|box|Key refused|hc machine login box|Copy|lab|Offline");
 });
 
 test("everything a Settings page can be clicked on is reached with Tab, and shows its ring there", () => {

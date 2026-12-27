@@ -53,14 +53,16 @@ export const lookPage = {
     const line = (w, c = t.dim) => div().h(3).w(w).flex_none().rounded(2).bg(c);
     const lines = (n, c) => col().gap(4).p(5).children([...Array(n)].map((_, i) => line(i % 2 ? 22 : 32, c)));
     const frame = (el) => el.size_full().rounded(6).overflow_hidden().border_1().border_color(t.border).bg(t.surface);
+    // One ground, split by hairlines: the list, the breadcrumb, two panes.
     if (name === "main")
-      return frame(row()).bg(t.chrome)
-        .child(col().w(36).child(lines(4)))
-        .child(col().flex_1().min_w(0).pr(5).pb(6)
-          .child(row().h(14).items_end().gap(4).pl(8)
-            .child(div().w(24).h(10).rounded_t(3).bg(t.background))
-            .child(line(14).self_center()))
-          .child(row().flex_1().rounded(3).overflow_hidden().bg(t.background)
+      return frame(row()).bg(t.background)
+        .child(col().w(36).flex_none().border_r(1).border_color(t.border)
+          .child(row().h(12).items_center().px(5).child(line(20)))
+          .child(lines(3)))
+        .child(col().flex_1().min_w(0)
+          .child(row().h(12).items_center().gap(4).px(6).border_b(1).border_color(t.border)
+            .child(line(16)).child(line(22, t.foreground)))
+          .child(row().flex_1()
             .child(col().flex_1().border_r(1).border_color(t.border).child(lines(2)))
             .child(col().flex_1().child(lines(2)))));
     if (name === "terminals") {
@@ -162,7 +164,7 @@ export const lookPage = {
 
     return v_flex()
       .w_full()
-      .child(h_flex().px(20).pt(10).gap(8).flex_wrap().items_center()
+      .child(h_flex().px(20).pt(10).pb(8).gap(8).flex_wrap().items_center()
         .child(div().text_size(12.5).font_medium().text_color(t.muted).child(`${title} options`))
         .child(div().text_size(12.5).text_color(t.muted).child("Only affects this layout.")))
       .child(this.rows(t, entries.map(([key, option]) => {

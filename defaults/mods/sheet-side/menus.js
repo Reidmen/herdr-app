@@ -1,12 +1,15 @@
 import { svg } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
-import { agents, closeOverlay, exec, hc, machines, openOverlay, panes, props, run, setShared, shared, spaces, terminals } from "herdr";
+import { agents, closeOverlay, exec, hc, layout, machines, openOverlay, panes, props, run, setShared, shared, spaces, terminals, updates, wouldEnd } from "herdr";
 import { look } from "./agents.js";
+import { closing } from "./closing.js";
 import { sendEsc } from "./esc.js";
+import { logIn } from "./login.js";
+import { STATES, linkOf, stateMark } from "./reason.js";
 import { DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";
-import { sidebarMode, toggleSidebar } from "./sidebar.js";
+import { SIDEBAR, expanded, findNode, sidebarMode, toggleSidebar } from "./sidebar.js";
 import { machineName } from "./here.js";
-import { MenuKeys, keyOf, menuPanel } from "./menu-panel.js";
+import { FIT, MenuKeys, keyOf, menuPanel } from "./menu-panel.js";
 import { shortcut } from "./shortcut.js";
 
 export function icon(name, size) {
@@ -14,6 +17,15 @@ export function icon(name, size) {
 }
 
 const herdEnabled = () => Boolean(shared("herd.enabled"));
+// Whether any machine but this computer is known: there is something to switch to.
+const remoteMachines = () => [...machines(), ...(shared("machines.listed") ?? []), ...spaces().map(s => ({ name: s.machine }))].some(m => m.name);
+
+// The update that waits for the person, which More's dot is about: { label }, or null.
+export function waitingUpdate() {
+  const { app, mode } = updates() ?? {};
+  if (app?.ready) return { label: "Restart to update" };
+  return app?.available && !(mode === "auto" && app.downloading) ? { label: "Update available" } : null;
+}
 
 export class SidebarMenu {
   constructor(options, cx) {
@@ -28,6 +40,12 @@ export class SidebarMenu {
       return;
     }
     const space = spaces().find(s => s.id === options.space);
+    if (space) {
+      // What Close ends, as in the menus of a pane and a tab.
+      const name = async cx => { this.ends = await wouldEnd({ space: space.id }).catch(() => null); cx.notify(); };
+      cx.spawn(name);
+      cx.timer?.every(1000, cx => cx.spawn(name));
+    }
     const cwd = space && place(space, panes());
     // "main", "linked", null outside git; undefined until that is read. The list
     // this was opened from mostly knows it.
@@ -57,14 +75,24 @@ export class SidebarMenu {
     for (const remote of [...names].sort()) {
       if (!next.has(remote)) next.set(remote, null);
     }
+    // A machine that is away says so. Its spaces keep their last screen, but none is
+    // made there now; one that refused the key has the way back in instead.
+    const link = name => linkOf(name, machines(), shared("machines.link"));
     return [
       ...[...next].map(([name, space]) => ({
-        key: `machine:${name ?? ""}`, label: machineName(name), icon: "monitor", checked: name === active,
+        key: `machine:${name ?? ""}`, label: machineName(name), icon: "monitor", checked: name === active, state: link(name), off: Boolean(link(name)) && !space,
         action: () => {
           close();
           if (space) run("space.select", { id: space.id });
           else run("space.new", { machine: name ?? "" });
         },
+      })),
+      ...[...next].filter(([name]) => link(name) === "refused").map(([name]) => ({
+        key: `login:${name}`, label: `Log in to ${name}`, icon: "key-round", action: () => { close(); logIn(name); },
+      })),
+      ...[...next].filter(([name]) => !link(name)).map(([name], i) => ({
+        key: `new:${name ?? ""}`, label: `New space on ${machineName(name)}`, icon: "plus", separated: i === 0,
+        action: () => { close(); run("space.new", { machine: name ?? "" }); },
       })),
       ...(herdEnabled() ? [
         { label: "Connect a machine", icon: "plug", separated: true, action: () => {
@@ -79,14 +107,24 @@ export class SidebarMenu {
     ];
   }
 
-  // Flat's More: the app's two, then what has no other place there. Machines
-  // are in Settings, and each row names its own.
+  // More: the app's two, the machines once there is more than this computer,
+  // then what has no other place.
   moreItems() {
     const close = () => closeOverlay(props().overlay);
-    const fold = sidebarMode() === "hide" ? "Hide sidebar" : "Fold sidebar";
+    // On the rail the same press opens it again.
+    const rail = !expanded(findNode(layout(), SIDEBAR.id)?.size?.px ?? Infinity);
+    const fold = rail ? "Expand sidebar" : sidebarMode() === "hide" ? "Hide sidebar" : "Fold sidebar";
+    const update = waitingUpdate();
     return [
+      // What the dot on More is about, first.
+      ...(update ? [{ key: "update", label: update.label, icon: "download", action: () => { close(); run("app.settings", { section: "updates" }); } }] : []),
       { label: "Settings", icon: "settings", action: () => { close(); run("app.settings"); } },
       connect(),
+      ...(remoteMachines() ? [{ label: "Machines", icon: "monitor", more: "right", action: () => {
+        close();
+        // In this menu's place: opened with a key, the pointer may be anywhere.
+        openOverlay({ mod: "sheet-side", kind: "popup", width: FIT, at: this.options.at, props: { menu: "machines" } });
+      } }] : []),
       { label: "Keys", icon: "keyboard", separated: true, action: () => { close(); run("app.help"); } },
       { label: fold, icon: "sidebar", action: () => { close(); toggleSidebar(); } },
     ];
@@ -144,7 +182,7 @@ export class SidebarMenu {
       ...(this.git === null || this.git === "main" ? [] : [{ ...worktree("Remove worktree", "trash", "remove", this.git !== "linked"), danger: true }]),
       { label: "Color", icon: "palette", action: () => { this.colors = !this.colors; this.colorAt = -1; } },
       // Red bins are for what deletes files; this ends programs, as a pane's Close.
-      { ...command("Close", "x", "space.close"), separated: true, danger: true },
+      { ...command("Close", "x", "space.close"), key: "Close", label: closing("Close", this.ends), separated: true, danger: true },
     ];
   }
 
@@ -167,7 +205,8 @@ export class SidebarMenu {
   }
 
   render(t) {
-    const items = this.items().map(item => item.label === "Color" ? { ...item, more: this.colors ? "down" : "right" } : item);
+    const items = this.items().map(item => item.label === "Color" ? { ...item, more: this.colors ? "down" : "right" }
+      : item.state ? { ...item, end: stateMark(t, item.state, { word: STATES[item.state].word, size: 12.5 }) } : item);
     const close = () => {
       if (this.colors) { this.colors = false; this.colorAt = -1; }
       else closeOverlay(props().overlay);

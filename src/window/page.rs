@@ -96,7 +96,9 @@ impl AppWindow {
             .overflow_hidden()
             .bg(c("background"))
             .child(self.window_drag(div().absolute().top_0().left_0().right_0().h(settings::z(BAR)), cx))
-            .child(div().size_full().pb(taken).child(div().debug_selector(|| "page-body".into()).size_full().child(self.render_slot(&o.slot, cx))));
+            .child(div().size_full().pb(taken).child(div().debug_selector(|| "page-body".into()).size_full().child(self.render_slot(&o.slot, cx))))
+            // What scrolls ends at a line there, as over any foot, not in the open.
+            .when(taken > px(0.0), |page| page.child(div().debug_selector(|| "page-foot".into()).absolute().left_0().right_0().bottom(taken - px(1.0)).h(px(1.0)).bg(c("hairline"))));
         div().size_full().relative().flex().child(tree).child(page).into_any_element()
     }
 }

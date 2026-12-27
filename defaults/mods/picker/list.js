@@ -1,6 +1,7 @@
 // What the picker lists: every terminal of every tab, the helpers under the
-// agent that started them, those that call the person first, then by recency.
-import { STATES, asks, calls, descendants, families, family, placeOf, reader } from "./reason.js";
+// agent that started them, in the sidebar's order: pinned ones, then by what
+// their state asks of the person, the last to change first.
+import { STATES, asks, descendants, families, family, placeOf, reader } from "./reason.js";
 import { telling } from "./name.js";
 import { machineName } from "./here.js";
 
@@ -27,12 +28,14 @@ const wanted = {
   shells: (row) => !row.program?.agent,
 };
 
-// The rows to show, a row's helpers right after it.
-export function listRows({ spaces, panes, agents, terminals, slots, links, filter = "all", query = "", now }) {
+// The rows to show, a row's helpers right after it. sidebar: the agents as the
+// sidebar on screen has them, which orders those that are alike here.
+export function listRows({ spaces, panes, agents, terminals, slots, links, filter = "all", query = "", now, sidebar = [] }) {
   const f = query.trim().toLowerCase();
   const look = reader(agents, terminals, slots, links, now);
   const found = families(terminals);
   const records = new Map(terminals.map((t) => [t.address, t]));
+  const pinned = new Set(agents.filter((a) => a.pinned).map((a) => a.address));
   const paned = new Set(panes.map((p) => p.terminal).filter(Boolean));
   const groups = [];
   let order = 0;
@@ -67,7 +70,9 @@ export function listRows({ spaces, panes, agents, terminals, slots, links, filte
       }
     }
   }
-  const rank = ({ row }) => (calls(row.state) ? placeOf(row.state) : 3);
-  groups.sort((a, b) => rank(a) - rank(b) || (b.row.since ?? 0) - (a.row.since ?? 0) || a.row.order - b.row.order);
+  const rank = ({ row }) => (pinned.has(row.address) ? 0 : placeOf(row.state));
+  const at = new Map(sidebar.map((address, i) => [address, i]));
+  const beside = (a, b) => (at.has(a.row.address) && at.has(b.row.address) ? at.get(a.row.address) - at.get(b.row.address) : 0);
+  groups.sort((a, b) => rank(a) - rank(b) || beside(a, b) || (b.row.since ?? 0) - (a.row.since ?? 0) || a.row.order - b.row.order);
   return groups.flatMap(({ row, helpers }) => [row, ...helpers]);
 }

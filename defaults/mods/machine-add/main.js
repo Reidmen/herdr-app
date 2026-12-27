@@ -1,22 +1,23 @@
 // Connect a machine over SSH, or add a device to your herd: a page in the
-// place of the work area, beside the sidebar. Esc goes back.
+// place of the work area, beside the sidebar. Its line of steps says what it is
+// and leads back; the cross at its end, or Esc, leaves.
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, ScrollHandle } from "gpui-base";
 import { hc, exec, home, readTextFile, settings, shared, theme, props, closeOverlay, run, spaces, terminals } from "herdr";
 import { HerdAdd } from "./herd.js";
 import { answerTo, callOff } from "./adding.js";
-import { alpha, pill } from "./button.js";
-import { checkRows, found, needsPerson, wayPast } from "./checks.js";
+import { circle, pill } from "./button.js";
+import { checkRows, found, needsPerson, outcome, wayPast } from "./checks.js";
 import { field, segmented } from "./controls.js";
 import { Copied } from "./copied.js";
-import { windowButtons } from "./page.js";
+import { atEdge, crumbs, pastLights } from "./page.js";
 import { elapsed } from "./reason.js";
 import { surfaces } from "./surface.js";
 
 const I = (name) => `mods/workspace-chrome/${name}.svg`;
 const shellArg = (target) => /^[a-z0-9_@%+=:,./-]+$/i.test(target) ? target : "'" + target.replace(/'/g, "'\\''") + "'";
 // A host's row, and what stands over and under the hosts, with some of the page left free.
-const ROW = 45, AROUND = 72 + 96 + 102 + 66 + 22;
+const ROW = 45, TOP = 26, AROUND = 46 + TOP + 96 + 102 + 66 + 22;
 const mono = () => settings()?.font_family ?? "JetBrains Mono";
 
 // An Include's files, as ssh finds them: ~ is home, a relative path is
@@ -285,6 +286,12 @@ export default class MachineAdd extends View {
     else this.dismiss(cx);
   }
 
+  // Out of the page from any step: what hc is still at is called off, as Escape does.
+  leave(cx) {
+    if (this.tab === "ssh" && this.step === "checks" && this.state[this.target] === "adding") this.callOff(cx);
+    this.dismiss(cx);
+  }
+
   // Back to the host, with its name still there. hc goes on until it has its
   // answer; a machine it adds then is not kept.
   callOff(cx) {
@@ -311,11 +318,14 @@ export default class MachineAdd extends View {
     const checks = this.step === "connected" ? "check" : failed ? "alert-circle-filled" : at ? "spinner" : "check";
     return h_flex().flex_none().w_full().pt(8).px(26).pb(20).items_start().children([["host", "Host", "monitor"], ["checks", "Checks", checks], ["connected", "Connected", "plug"]].flatMap(([id, label, icon], i) => {
       const current = i === at, past = i < at;
-      const ink = current ? t.solid_foreground : past ? t.foreground : t.dim;
+      // A check that failed is told in the error colour, not as the step at work.
+      const bad = current && failed;
+      const fill = bad ? t.error ?? t.blocked : t.solid;
+      const ink = bad ? t.background : current ? t.solid_foreground : past ? t.foreground : t.dim;
       const glyph = svg(I(icon)).size(20).text_color(ink);
       const node = v_flex().id(`ma-step-${id}`).w(76).flex_none().items_center().gap(7)
         .child(div().size(44).rounded(22).flex().items_center().justify_center().border_1()
-          .border_color(current ? t.solid : t.border).bg(current ? t.solid : past ? t.raised : t.background)
+          .border_color(current ? fill : t.border).bg(current ? fill : past ? t.raised : t.background)
           .child(icon === "spinner" ? glyph.spin(1600) : glyph))
         .child(div().text_size(13).line_height("17.5px").text_color(current ? t.foreground : past ? t.muted : t.dim).when(current, el => el.font_semibold()).child(label));
       // Back to the host: the one step that can be gone to.
@@ -374,7 +384,8 @@ export default class MachineAdd extends View {
             .relative().when(h.alias === this.at, row => row.child(div().absolute().left(8).right(8).top(1).bottom(1).rounded(12).border_2().border_color(t.ring)));
         }))))
       .child(h_flex().pt(12).px(16)
-        .child(pill(t, "ma-next", "arrow-right", "Next", (_e, cx) => (this.typed.trim() ? this.add(this.typed, cx) : this.input.focus()), { kind: "main" }).w_full()));
+        // The same as Enter: the host the arrows are on, else what was typed. With neither there is nothing to go on with.
+        .child(pill(t, "ma-next", "arrow-right", "Next", (_e, cx) => this.add(this.at ?? this.typed, cx), { kind: "main", off: !(this.at ?? this.typed).trim() }).w_full()));
   }
 
   checkRow(t, { id, label, icon, state }) {
@@ -397,6 +408,16 @@ export default class MachineAdd extends View {
       .child(state === "checking" ? glyph.spin(1600) : glyph).child(said));
   }
 
+  // Which machine this is about and how it stands, over its checks. Under it,
+  // where that name leads by the person's SSH config.
+  headline(t, said) {
+    const h = (this.hosts ?? []).find(h => h.alias === this.target);
+    const address = [h?.user, h?.hostname].filter(Boolean).join("@");
+    return v_flex().id("ma-about").w_full().px(20).pb(12).gap(2)
+      .child(div().text_size(18).line_height("24.3px").font_bold().text_color(t.foreground).child(said))
+      .when(Boolean(address), el => el.child(div().truncate().text_size(13).line_height("17.5px").text_color(t.dim).child(address)));
+  }
+
   // The two answers under a failed check, half the row each: what helps in blue.
   actions(left, right) {
     return h_flex().w_full().px(16).pt(10).gap(8).children([left, right].map(el => el.flex_1().min_w(0)));
@@ -405,7 +426,8 @@ export default class MachineAdd extends View {
   checksStep(t) {
     const target = this.target, why = this.why[target];
     const failed = this.state[target] === "failed" && why;
-    const column = v_flex().w_full().children(checkRows(failed ? why : "adding").map(check => this.checkRow(t, check)));
+    const column = v_flex().w_full().child(this.headline(t, outcome(failed ? why : "adding", target)))
+      .children(checkRows(failed ? why : "adding").map(check => this.checkRow(t, check)));
     this.main = null;
     if (!failed) return column.child(h_flex().pt(10).px(16).child(pill(t, "ma-cancel", "x", "Cancel", (_e, cx) => this.callOff(cx)).w_full()));
     const { command, text } = wayPast(why, target, shellArg(target), this.isAdded(target));
@@ -434,7 +456,7 @@ export default class MachineAdd extends View {
       : agent ? go("terminal.peek", { terminal: agent.address })
         : go("space.new", { machine: name });
     const label = first ? "Show its spaces" : agent ? `Open ${agent.program.name}` : "New space there";
-    return v_flex().w_full()
+    return v_flex().w_full().child(this.headline(t, outcome("ok", name)))
       .children(checkRows("ok").map(check => this.checkRow(t, check)))
       .child(h_flex().id("ma-found").pt(4).px(20).gap(20).items_center().text_size(14).line_height("20.3px").text_color(t.muted)
         .when(!running.length, el => el.child("Nothing is running there yet."))
@@ -455,7 +477,9 @@ export default class MachineAdd extends View {
   render() {
     const colors = theme();
     const t = { ...colors, ...surfaces(colors) };
-    const buttons = windowButtons(t);
+    // From Settings the way back is its first step. The cross is the same everywhere.
+    const steps = [...(this.fromSettings ? [{ icon: "settings", label: "Settings", go: cx => this.leave(cx) }] : []),
+      { icon: this.fromSettings ? null : "plug", label: "Connect a machine" }];
     return v_flex().id("machine-add").track_focus(this.handle)
       .on_key_down((e, cx) => this.key(e, cx))
       .on_action("overlay.close", (_e, cx) => { this.back(cx); cx.stop_propagation(); })
@@ -464,12 +488,12 @@ export default class MachineAdd extends View {
         if (tall !== this.height) { this.height = tall; cx.notify(); }
       })
       .relative().size_full().min_h(0).bg(t.background).text_color(t.foreground)
+      .child(crumbs(t, steps, { left: atEdge() ? pastLights() : 18, end: circle(t, "ma-close", "x", "Close", (_e, cx) => this.leave(cx), { glyph: 16, over: t.raised }) }))
       // The column of the guide: 480 wide in the middle, 72 from the top whatever the step.
       .child(div().id("ma-scroll").flex_1().min_h(0).overflow_y_scroll()
-        .child(v_flex().w_full().max_w(this.tab === "ssh" ? 480 : 640).mx_auto().pt(72).pb(22)
+        .child(v_flex().w_full().max_w(this.tab === "ssh" ? 480 : 640).mx_auto().pt(TOP).pb(22)
           .when(this.dismissing, el => el.child(div().px(20).text_size(14).text_color(t.muted).child("Closing…")))
           .when(!this.dismissing, el => el.when(this.herdOn, row => row.child(this.tabs(t)))
-            .child(this.tab === "ssh" ? this.ssh(t) : div().px(16).child(this.herd.render(t))))))
-      .when(Boolean(buttons), el => el.child(div().absolute().top(12).right(14).child(buttons)));
+            .child(this.tab === "ssh" ? this.ssh(t) : div().px(16).child(this.herd.render(t))))));
   }
 }

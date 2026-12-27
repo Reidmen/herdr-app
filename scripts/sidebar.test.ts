@@ -29,7 +29,7 @@ const NOW = Date.now();
 const HOUR = 3600000;
 type Agent = { key: string; state: string; kind?: string; msg?: string; seen?: boolean; old?: boolean; parent?: string; pane?: boolean; pinned?: boolean; machine?: string };
 
-function scene(spec: Agent[], { style = "flat", focused = "", stored = {} as Record<string, string>, width = 268, down = [] as string[], helpers = "show", sent = {} as Record<string, { at: number; turn: number }>, here = "", shells = [] as string[], height = 0 } = {}) {
+function scene(spec: Agent[], { focused = "", stored = {} as Record<string, string>, width = 268, down = [] as string[], helpers = "show", sent = {} as Record<string, { at: number; turn: number }>, here = "", shells = [] as string[], height = 0 } = {}) {
   const program = { name: "Claude Code", key: "claude", agent: true, icon: "icons/claude.svg", tint: true };
   const terminals = spec.map(a => ({
     address: a.key, parent: a.parent ?? null, state: "live", program, labels: {}, turn: a.state === "idle" && !a.seen ? 0 : 1,
@@ -50,7 +50,7 @@ function scene(spec: Agent[], { style = "flat", focused = "", stored = {} as Rec
       ...shells.map(name => ({ tab: "tab-shells", pane: `p-${name}`, terminal: name, program: { name, shell: true, icon: "icons/shell.svg", tint: true }, title: "", name: null }))],
     spaces: () => [{ id: "s", name: "lumen", tabs: [...agents.map(a => ({ id: a.tab, name: "1", named: false })), { id: "tab-shells", name: "1" }] }],
     machines: () => [{ name: null, layout: "ready" }, ...down.map(name => ({ name, layout: "unavailable" }))],
-    focused: () => null, shared: (key: string) => (key === "esc.sent" ? sent : key === "machine.here" ? here : null), layoutOptions: () => ({ style, helpers }), settings: () => ({}),
+    focused: () => null, shared: (key: string) => (key === "esc.sent" ? sent : key === "machine.here" ? here : null), layoutOptions: () => ({ helpers }), settings: () => ({}),
     setAgentOrder: (order: string[]) => orders.push(order), run() {}, hc() {}, window: () => ({ visible: true }),
     openOverlay: (o: unknown) => opened.push(o), ScrollHandle: { new: () => ({ scroll_to_item: (i: number) => reveals.push(i) }) },
     localStorage: { getItem: (k: string) => storage.get(k) ?? null, setItem: (k: string, v: string) => storage.set(k, v) },
@@ -62,7 +62,7 @@ function scene(spec: Agent[], { style = "flat", focused = "", stored = {} as Rec
   // The rows in the order they are read, whichever part of the list they are in.
   const flat = (n: any): any[] => (/^(agent|helper|enter)-/.test(n?.nid ?? "") ? [n] : n?.kids?.flatMap(flat) ?? []);
   const theme = { selected: "sel" };
-  const draw = (rail = false) => (rail || width < 160 || style === "card" ? list.rows(theme, rail || width < 160) : flat(list.flatList(theme)));
+  const draw = (rail = false) => (rail || width < 160 ? list.rail(theme) : flat(list.drawList(theme)));
   // A row just dropped from a shelf sits in the box that moves it.
   const names = (rows: any[]) => rows.map(r => (r.nid?.startsWith("enter-") ? r.kids[0] : r).nid).filter(Boolean);
   // One agent's next report, in the same list.
@@ -86,7 +86,7 @@ const EVERY: Agent[] = [
   { key: "ask", state: "blocked", kind: "permission", msg: "Edit test_retry.py\nmore" },
 ];
 
-test("flat: what needs you comes first with no title, then done, then seen, then the closed shelves", () => {
+test("what needs you comes first with no title, then done, then seen, then the closed shelves", () => {
   const { draw, names, orders } = scene(EVERY, { down: ["vps"] });
   const rows = draw();
   expect(names(rows)).toEqual(["agent-ask", "agent-fail", "agent-vps/gone", "agent-done", "agent-seen", "agent-shelf-working", "agent-shelf-idle"]);
@@ -94,7 +94,7 @@ test("flat: what needs you comes first with no title, then done, then seen, then
   expect(orders[0]).toEqual(["ask", "fail", "vps/gone", "done", "seen", "work", "idle"]);
 });
 
-test("flat: a shelf shows its word and count, starts closed, opens and stays open", () => {
+test("a shelf shows its word and count, starts closed, opens and stays open", () => {
   const spec = [{ key: "a", state: "working" }, { key: "b", state: "working" }, { key: "c", state: "idle" }];
   const first = scene(spec);
   const closed = first.draw();
@@ -106,14 +106,14 @@ test("flat: a shelf shows its word and count, starts closed, opens and stays ope
   expect(again.names(again.draw())).toContain("agent-b");
 });
 
-test("flat: a closed shelf still shows the agent that is open on screen", () => {
+test("a closed shelf still shows the agent that is open on screen", () => {
   const { draw, names } = scene([{ key: "a", state: "working" }, { key: "b", state: "working" }], { focused: "b" });
   const rows = draw();
   expect(names(rows)).toEqual(["agent-shelf-working", "agent-b", "agent-shelf-idle"]);
   expect(call(rows[1], "bg")).toEqual(["sel"]);
 });
 
-test("flat: an agent that waits, or whose helper waits, is never inside a shelf", () => {
+test("an agent that waits, or whose helper waits, is never inside a shelf", () => {
   const { draw, names } = scene([
     { key: "parent", state: "working" },
     { key: "kid", state: "blocked", kind: "question", msg: "Which one?", parent: "parent", pane: false },
@@ -127,7 +127,7 @@ test("flat: an agent that waits, or whose helper waits, is never inside a shelf"
   expect(texts(rows.find((r: any) => r.nid === "agent-rest"))).toContain("Error");
 });
 
-test("flat: a row holds its name, state, place and request, and nothing else", () => {
+test("a row holds its name, state, place and request, and nothing else", () => {
   const { draw } = scene(EVERY, { down: ["vps"] });
   const row = (id: string) => draw().find((r: any) => r.nid === `agent-${id}`);
   expect(texts(row("ask"))).toEqual(["ask", "Permission", "This computer", "lumen", "Edit test_retry.py"]);
@@ -141,18 +141,18 @@ test("flat: a row holds its name, state, place and request, and nothing else", (
   expect(texts(scene([{ key: "a", state: "done" }], { here: "studio" }).draw()[0])).toEqual(["a", "Done", "studio", "lumen"]);
 });
 
-test("flat: a working row counts its turn", () => {
+test("a working row counts its turn", () => {
   const { draw } = scene([{ key: "a", state: "working" }], { stored: { "shelf.working": "true" } });
   expect(texts(draw().find((r: any) => r.nid === "agent-a"))).toContain("40:00");
 });
 
-test("flat: pinned agents stay on top and out of the shelves", () => {
+test("pinned agents stay on top and out of the shelves", () => {
   const { draw, names, orders } = scene([{ key: "ask", state: "blocked" }, { key: "pin", state: "working", pinned: true }, { key: "w", state: "working" }]);
   expect(names(draw())).toEqual(["agent-pin", "agent-ask", "agent-shelf-working", "agent-shelf-idle"]);
   expect(orders[0]).toEqual(["pin", "ask", "w"]);
 });
 
-test("flat: helpers sit under a line that counts them, and can be folded", () => {
+test("helpers sit under a line that counts them, and can be folded", () => {
   const spec = [{ key: "p", state: "done" }, { key: "k1", state: "working", parent: "p", pane: false }, { key: "k2", state: "done", parent: "p", pane: false }];
   const { draw, names } = scene(spec);
   const rows = draw();
@@ -180,33 +180,18 @@ test("the rail's open agent keeps the row's ground, and a tooltip leads with the
   expect(cells.map((c: any) => said(c, "bg"))).toEqual([undefined, "sel"]);
 });
 
-test("card: errors are never under Needs you, and each row names what calls", () => {
-  const { draw, names } = scene(EVERY, { style: "card", down: ["vps"] });
+test("errors are not asks: what calls is named on its own row, and nothing heads the rows", () => {
+  const { draw, names } = scene(EVERY, { down: ["vps"] });
   const rows = draw();
-  expect(names(rows)).toEqual(["agent-section-status-asks", "agent-ask", "agent-section-status-error", "agent-fail",
-    "agent-section-status-offline", "agent-vps/gone", "agent-section-status-done", "agent-done",
-    "agent-section-status-working", "agent-work", "agent-section-status-idle"]);
-  expect(texts(rows[0])).toEqual(["Needs you", "1"]);
-  expect(texts(rows[2])).toEqual(["Error", "1"]);
-  expect(texts(rows[1])).toContain("Permission");
-  expect(texts(rows[3])).toContain("Error");
-  // Seen and idle agents still share a group.
-  expect(texts(rows.at(-1))).toEqual(["Idle", "2"]);
+  expect(names(rows)[0]).toBe("agent-ask");
+  expect(rows.flatMap(texts)).not.toContain("Needs you");
+  expect([texts(rows[0]), texts(rows[1])].map(row => row[1])).toEqual(["Permission", "Error"]);
 });
 
-test("a row says what became of the Esc its menu sent", () => {
-  for (const style of ["flat", "card"]) {
-    const row = (sentAgo: number) => {
-      const s = scene([{ key: "a", state: "working" }], { style, sent: { a: { at: Date.now() - sentAgo, turn: 1 } }, stored: { "shelf.working": "true" } });
-      return texts(s.draw().find((r: any) => r.nid === "agent-a"));
-    };
-    // Flat's row keeps the turn's time, as the guide draws it: the capsule over the pane says the rest.
-    if (style === "flat") for (const ago of [100, 5000]) expect(row(ago)).toEqual(["a", "40:00", "This computer", "lumen"]);
-    else {
-      expect(row(100)).toContain("Esc sent");
-      expect(row(5000)).toContain("Still working");
-      expect(row(5000)).not.toContain("40:00");
-    }
+test("a row keeps the turn's time after the Esc its menu sent: the pane says the rest", () => {
+  for (const ago of [100, 5000]) {
+    const s = scene([{ key: "a", state: "working" }], { sent: { a: { at: Date.now() - ago, turn: 1 } }, stored: { "shelf.working": "true" } });
+    expect(texts(s.draw().find((r: any) => r.nid === "agent-a"))).toEqual(["a", "40:00", "This computer", "lumen"]);
   }
 });
 
@@ -245,7 +230,7 @@ test("Send Esc is offered only for an agent that works and can be reached, in a 
   expect(rowMenu({ layout: "unavailable" }).labels()).toEqual(["Pin", "Mark read"]);
   expect(rowMenu({ state: "blocked" }).labels()).toEqual(["Pin", "Mark read"]);
   // A menu is as wide and as high as what is in it: nobody measures it by hand.
-  const { draw, opened } = scene([{ key: "vps/a", state: "working" }], { style: "card" });
+  const { draw, opened } = scene([{ key: "vps/a", state: "working" }], { stored: { "shelf.working": "true" } });
   call(draw().find((r: any) => r.nid === "agent-vps/a"), "on_mouse_down")[1]();
   expect([opened[0].width, opened[0].height]).toEqual([0, undefined]);
 });
@@ -271,23 +256,18 @@ test("Mark read writes the turn that was looked at and closes; a write that fail
 });
 
 test("a row never says Stopped in place of a state that calls, its helper's too, nor Still working while away", () => {
-  for (const style of ["flat", "card"]) {
-    const spec: Agent[] = [{ key: "vps/a", state: "idle" }];
-    const down: string[] = [];
-    const s = scene(spec, { style, down, sent: { "vps/a": { at: Date.now() - 4000, turn: 1 } }, stored: { "shelf.working": "true", "shelf.idle": "true", "idle.open": "true" } });
-    const row = () => texts(s.draw().find((r: any) => r.nid === "agent-vps/a"));
-    s.become("vps/a", "working");
-    expect(row().includes("Still working"), style).toBe(style === "card");
-    s.down.push("vps");
-    expect(row(), style).toContain("Offline");
-    expect(row(), style).not.toContain("Still working");
-    s.down.pop();
-    s.become("vps/a", "idle");
-    expect(row().includes("Stopped"), style).toBe(style === "card");
-    s.become("vps/a", "blocked");
-    expect(row(), style).toContain("Permission");
-    expect(row(), style).not.toContain("Stopped");
-  }
+  const down: string[] = [];
+  const s = scene([{ key: "vps/a", state: "idle" }], { down, sent: { "vps/a": { at: Date.now() - 4000, turn: 1 } }, stored: { "shelf.working": "true", "shelf.idle": "true" } });
+  const row = () => texts(s.draw().find((r: any) => r.nid === "agent-vps/a"));
+  s.become("vps/a", "working");
+  expect(row()).not.toContain("Still working");
+  s.down.push("vps");
+  expect(row()).toContain("Offline");
+  s.down.pop();
+  s.become("vps/a", "idle");
+  expect(row()).not.toContain("Stopped");
+  s.become("vps/a", "blocked");
+  expect(row()).toContain("Permission");
   const asks = scene([{ key: "p", state: "idle" }, { key: "k", state: "blocked", kind: "question", parent: "p", pane: false }],
     { sent: { p: { at: Date.now() - 1000, turn: 0 } } });
   const parent = texts(asks.draw().find((r: any) => r.nid === "agent-p"));
@@ -296,17 +276,17 @@ test("a row never says Stopped in place of a state that calls, its helper's too,
 });
 
 test("helpers that ask or failed can't be folded away, by choice or by the layout", () => {
-  for (const style of ["flat", "card"]) for (const state of ["blocked", "error"]) {
+  for (const state of ["blocked", "error"]) {
     const spec: Agent[] = [{ key: "p", state: "working" }, { key: "k", state, kind: "question", parent: "p", pane: false }];
-    const s = scene(spec, { style, helpers: "folded", stored: { "helpers.folded": '{"p":true}' } });
+    const s = scene(spec, { helpers: "folded", stored: { "helpers.folded": '{"p":true}' } });
     const rows = s.draw();
-    expect(s.names(rows), `${style} ${state}`).toContain("helper-p-k");
+    expect(s.names(rows), state).toContain("helper-p-k");
     // Nor is there anything to press that would fold it.
     const line = rows.flatMap(all).find((n: any) => n.nid === "helper-fold-p");
-    expect(call(line, "on_click"), `${style} ${state}`).toBeUndefined();
+    expect(call(line, "on_click"), state).toBeUndefined();
     // Once it no longer calls, the choice holds again.
     s.become("k", "working");
-    expect(s.names(s.draw()), `${style} ${state}`).not.toContain("helper-p-k");
+    expect(s.names(s.draw()), state).not.toContain("helper-p-k");
   }
 });
 
@@ -316,14 +296,14 @@ test("right-click opens the row's menu", () => {
   expect(opened[0]).toMatchObject({ mod: "sheet-side", kind: "popup", props: { menu: "agent", agent: "a" } });
 });
 
-// Every element of flat's list, by where it is.
+// Every element of the list, by where it is.
 const part = (tree: any, id: string) => all(tree).find((n: any) => n.nid === id);
 const under = (n: any, prefix: string) => all(n).filter((k: any) => k.nid?.startsWith(prefix)).map((k: any) => k.nid);
 
-test("flat: only the rows scroll; the shelves are after them, never inside", () => {
+test("only the rows scroll; the shelves are after them, never inside", () => {
   const many = Array.from({ length: 60 }, (_, i): Agent => ({ key: `a${i}`, state: i < 40 ? "done" : "working" }));
   const { list } = scene(many, { height: 600 });
-  const tree = list.flatList({});
+  const tree = list.drawList({});
   const rows = part(tree, "sheet-agents");
   expect(call(rows, "overflow_y_scrollbar")).toBeDefined();
   expect(under(rows, "agent-a").length).toBe(40);
@@ -331,7 +311,7 @@ test("flat: only the rows scroll; the shelves are after them, never inside", () 
   expect(under(tree, "agent-shelf-")).toEqual(["agent-shelf-working", "agent-shelf-idle"]);
 });
 
-test("flat: opened shelves share the room and scroll on their own; the rows that need you keep two fifths", () => {
+test("opened shelves share the room and scroll on their own; the rows that need you keep two fifths", () => {
   const allot = loadMod("defaults/mods/sheet-side/agents.js", "allot", {});
   // All fits: nothing is cut.
   expect(allot(500, 200, [100, 60])).toEqual([null, null]);
@@ -340,18 +320,54 @@ test("flat: opened shelves share the room and scroll on their own; the rows that
   expect(allot(500, 100, [1000, 1000])).toEqual([200, 200]);
   const many = Array.from({ length: 60 }, (_, i): Agent => ({ key: `a${i}`, state: i < 30 ? "done" : "working" }));
   const { list } = scene(many, { height: 600, stored: { "shelf.working": "true" } });
-  const tree = list.flatList({});
+  const tree = list.drawList({});
   const open = part(tree, "shelf-rows-working");
   expect(call(open, "h")[0]).toBeLessThan(600 * 0.6);
   expect(call(open, "overflow_y_scrollbar")).toBeDefined();
   // One that fits is as tall as its rows: a scroll area without a height takes all there is.
-  const few = scene([{ key: "a", state: "working" }, { key: "b", state: "working" }], { height: 600, stored: { "shelf.working": "true" } }).list.flatList({});
+  const few = scene([{ key: "a", state: "working" }, { key: "b", state: "working" }], { height: 600, stored: { "shelf.working": "true" } }).list.drawList({});
   expect(call(part(few, "shelf-rows-working"), "h")[0]).toBe(115);
   // Every shelf's line stays in sight.
   expect(under(tree, "agent-shelf-").length).toBe(2);
 });
 
-test("flat: the agent on screen is brought into view when it changes, in the part it is in", () => {
+test("who asks or failed keeps its row over any open shelf, and one that has no room is counted in a line that leads to it", () => {
+  const spec: Agent[] = [...Array.from({ length: 5 }, (_, i): Agent => ({ key: `a${i}`, state: i < 4 ? "blocked" : "error", kind: "permission", msg: "Edit a.py" })),
+    ...Array.from({ length: 6 }, (_, i): Agent => ({ key: `d${i}`, state: "done" })), ...Array.from({ length: 8 }, (_, i): Agent => ({ key: `w${i}`, state: "working" }))];
+  const spaces = () => ({ header: { h: 32 }, rows: Array.from({ length: 5 }, (_, i) => ({ h: 57.5, el: el("div").id(`space-${i}`) })) });
+  const seen = (height: number, focused = "", turned = { y: 0 }) => {
+    const { list } = scene(spec, { height, focused, stored: { "shelf.working": "true", "shelf.spaces": "true" } });
+    list.scrolls.rows = { offset: () => ({ x: 0, y: turned.y }), scroll_to_item() {} };
+    const draw = () => list.drawList({}, () => { const { header: _h, rows } = spaces(); return { header: el("div").id("agent-shelf-spaces"), rows }; });
+    const read = () => {
+      const tree = draw(), box = part(tree, "sheet-agents"), h = call(box, "h")[0];
+      const rows = box.kids.map((row: any) => call(row, "min_h")[0]), edge = (i: number) => rows.slice(0, i).reduce((a: number, b: number) => a + b, 0);
+      const top = edge(list.starts.rows);
+      const whole = box.kids.filter((_: any, i: number) => edge(i) >= top && edge(i + 1) <= top + h).map((row: any) => row.nid);
+      const shelves = ["shelf-rows-working", "shelf-rows-spaces"].map(id => call(part(tree, id), "h")[0]);
+      return { calling: whole.filter((id: string) => /^agent-a/.test(id)).length, line: part(tree, "agents-missed"), shelves, sum: h + shelves.reduce((a, b) => a + b, 0) + 3 * 32 + (part(tree, "agents-missed") ? 32 : 0), tree };
+    };
+    return { list, read };
+  };
+  // The guide's window: all five in full, the shelves scroll.
+  const tall = seen(754).read();
+  expect([tall.calling, tall.line]).toEqual([5, undefined]);
+  expect(Math.min(...tall.shelves)).toBeGreaterThanOrEqual(57);
+  for (const height of [754, 640, 520, 454, 400]) for (const focused of ["", "d5", "a4"]) {
+    const { calling, line, shelves, sum } = seen(height, focused).read(), said = `${height} ${focused}`;
+    // Every one that asks or failed is whole in the list or in the count.
+    expect(calling + (line ? Number(texts(line)[0].split(" ")[0]) : 0), said).toBe(5);
+    expect(Math.min(...shelves), said).toBeGreaterThanOrEqual(57);
+    expect(sum, said).toBeLessThanOrEqual(height - 8 + 1);
+  }
+  // A press goes to the next one that is out of sight.
+  const low = seen(454), { line, calling } = low.read();
+  expect(texts(line)[0]).toBe(`${5 - calling} more need you`);
+  call(line, "on_click")[0]({}, { notify() {} });
+  expect(low.list.showing).toEqual({ id: "rows", index: calling });
+});
+
+test("the agent on screen is brought into view when it changes, in the part it is in", () => {
   const many = Array.from({ length: 30 }, (_, i): Agent => ({ key: `a${i}`, state: "done" }));
   const s = scene(many, { height: 400, focused: "a25" });
   s.draw();
@@ -362,20 +378,18 @@ test("flat: the agent on screen is brought into view when it changes, in the par
   expect(s.reveals).toEqual([25, 25]);
 });
 
-test("flat: a shell is a quiet row in Idle with its age, and the last mark on the rail", () => {
+test("a shell is a quiet row in Idle with its age, and the last mark on the rail", () => {
   const s = scene([{ key: "ask", state: "blocked" }], { shells: ["zsh"], here: "studio", stored: { "shelf.idle": "true" } });
   const rows = s.draw();
   expect(s.names(rows)).toEqual(["agent-ask", "agent-shelf-idle", "agent-zsh"]);
   expect(texts(rows[1])).toEqual(["Idle", "1"]);
   expect(texts(rows[2])).toEqual(["zsh", "1h", "studio", "lumen"]);
   expect(s.names(s.draw(true).flatMap(all)).filter((id: string) => id.startsWith("agent-"))).toEqual(["agent-ask", "agent-zsh"]);
-  // Card lists agents only, as before, and a shell is never among the agents the keys go through.
-  const card = scene([{ key: "ask", state: "blocked" }], { style: "card", shells: ["zsh"] });
-  expect(card.names(card.draw())).not.toContain("agent-zsh");
+  // A shell is never among the agents the keys go through.
   expect(s.orders[0]).toEqual(["ask"]);
 });
 
-test("flat: a stopped agent goes to Idle at once and rests there with its age, under a closed shelf too", () => {
+test("a stopped agent goes to Idle at once and rests there with its age, under a closed shelf too", () => {
   const s = scene([{ key: "a", state: "idle" }, { key: "b", state: "done" }], { sent: { a: { at: Date.now() - 100, turn: 0 } } });
   s.become("a", "done");
   const rows = s.draw();
@@ -388,59 +402,56 @@ test("flat: a stopped agent goes to Idle at once and rests there with its age, u
 });
 
 test("rows and shelves answer to the keyboard: arrows move, the ring follows, shelves open and close", () => {
-  for (const style of ["flat", "card"]) {
-    let focused = false;
-    const s = scene([{ key: "ask", state: "blocked" }, { key: "fail", state: "error" }, { key: "w", state: "working" }], { style });
-    const keys = s.list.keys;
-    keys.handle = { focus: () => (focused = true), is_focused: () => focused };
-    const cx = { stop_propagation() {}, notify() {} };
-    const ringed = () => s.draw().flatMap(all).filter((n: any) => call(n, "focus_ring")).map((n: any) => n.nid);
-    s.draw();
-    keys.focus();
-    expect(ringed(), style).toHaveLength(1);
-    const first = keys.at;
-    keys.press({ key: "down" }, cx);
-    expect(keys.at, style).not.toBe(first);
-    expect(ringed(), style).toHaveLength(1);
-    keys.press({ key: style === "flat" ? "end" : "home" }, cx);
-    const last = keys.item();
-    expect(last.open, style).toBe(style === "flat" ? false : true);
-    keys.press({ key: style === "flat" ? "right" : "left" }, cx);
-    s.draw();
-    expect(keys.item().open, style).toBe(style === "flat");
-    // Its menu closes and gives the keyboard back to the same row, not to the one on screen.
-    keys.press({ key: "home" }, cx);
-    keys.press({ key: "down" }, cx);
-    s.draw();
-    const row = keys.at;
-    keys.first = "ask";
-    if (keys.item().menu) { keys.press({ key: "f10", modifiers: { shift: true } }, cx); keys.focus(); expect(keys.at, style).toBe(row); }
-    // A row that goes hands the keyboard to the one that takes its place.
-    keys.at = "fail";
-    s.draw();
-    s.become("fail", "working");
-    s.draw();
-    expect(keys.item(), style).not.toBeNull();
-  }
+  let focused = false;
+  const s = scene([{ key: "ask", state: "blocked" }, { key: "fail", state: "error" }, { key: "w", state: "working" }]);
+  const keys = s.list.keys;
+  keys.handle = { focus: () => (focused = true), is_focused: () => focused };
+  const cx = { stop_propagation() {}, notify() {} };
+  const ringed = () => s.draw().flatMap(all).filter((n: any) => call(n, "focus_ring")).map((n: any) => n.nid);
+  s.draw();
+  keys.focus();
+  expect(ringed()).toHaveLength(1);
+  const first = keys.at;
+  keys.press({ key: "down" }, cx);
+  expect(keys.at).not.toBe(first);
+  expect(ringed()).toHaveLength(1);
+  keys.press({ key: "end" }, cx);
+  expect(keys.item().open).toBe(false);
+  keys.press({ key: "right" }, cx);
+  s.draw();
+  expect(keys.item().open).toBe(true);
+  // Its menu closes and gives the keyboard back to the same row, not to the one on screen.
+  keys.press({ key: "home" }, cx);
+  keys.press({ key: "down" }, cx);
+  s.draw();
+  const row = keys.at;
+  keys.first = "ask";
+  if (keys.item().menu) { keys.press({ key: "f10", modifiers: { shift: true } }, cx); keys.focus(); expect(keys.at).toBe(row); }
+  // A row that goes hands the keyboard to the one that takes its place.
+  keys.at = "fail";
+  s.draw();
+  s.become("fail", "working");
+  s.draw();
+  expect(keys.item()).not.toBeNull();
 });
 
-test("flat: a cut name is whole in its tooltip, with what is asked", () => {
+test("a cut name is whole in its tooltip, with what is asked", () => {
   const { draw } = scene(EVERY, { down: ["vps"] });
   expect(call(draw()[0], "tooltip")[0]).toBe("ask · This computer · Edit test_retry.py");
 });
 
-test("flat: the list and every open shelf end on a whole row, at any height", () => {
+test("the list and every open shelf end on a whole row, at any height", () => {
   const whole = loadMod("defaults/mods/sheet-side/agents.js", "whole", {});
   const rows = [57.5, 57.5, 80.3, 57.5].map(h => ({ h }));
   expect([0, 57, 58, 114, 115, 194, 195, 252, 253, 999].map(room => whole(rows, room))).toEqual([0, 0, 58, 58, 115, 115, 195, 195, 253, 253]);
   // The guide's own window with every shelf open: one idle agent is not cut away.
   const few = scene([...["d1", "d2", "d3", "d4"].map((key): Agent => ({ key, state: "done" })), ...["w1", "w2", "w3", "w4", "w5"].map((key): Agent => ({ key, state: "working" })), { key: "i1", state: "idle" }],
-    { height: 500, stored: { "shelf.working": "true", "shelf.idle": "true" } }).list.flatList({});
+    { height: 500, stored: { "shelf.working": "true", "shelf.idle": "true" } }).list.drawList({});
   expect(call(part(few, "shelf-rows-idle"), "h")[0]).toBe(58);
   const many = Array.from({ length: 40 }, (_, i): Agent => ({ key: `a${i}`, state: i < 14 ? "done" : i < 28 ? "working" : "idle" }));
   for (const height of [480, 533, 600, 622, 901]) {
     const { list } = scene(many, { height, stored: { "shelf.working": "true", "shelf.idle": "true" } });
-    const tree = list.flatList({});
+    const tree = list.drawList({});
     let sum = 0;
     for (const id of ["sheet-agents", "shelf-rows-working", "shelf-rows-idle"]) {
       const h = call(part(tree, id), "h")[0];
@@ -455,7 +466,7 @@ test("flat: the list and every open shelf end on a whole row, at any height", ()
   }
 });
 
-test("flat: a list turned to a row starts at a row's edge, with that row whole", () => {
+test("a list turned to a row starts at a row's edge, with that row whole", () => {
   const { topRow, whole } = loadMod("defaults/mods/sheet-side/agents.js", "{ topRow, whole }", {});
   const rows = [80.3, 80.3, 57.5, 57.5, 80.3, 57.5, 57.5, 57.5].map(h => ({ h }));
   const edge = (i: number) => Math.round(rows.slice(0, i).reduce((sum, { h }) => sum + h, 0));
@@ -470,7 +481,7 @@ test("flat: a list turned to a row starts at a row's edge, with that row whole",
   expect([topRow(rows, 200, 1, 1), topRow(rows, 200, 0, 1), topRow(rows, 200, 3, 1)]).toEqual([1, 0, 1]);
 });
 
-test("flat: opening an agent far down a list never leaves half a row, there or over it", () => {
+test("opening an agent far down a list never leaves half a row, there or over it", () => {
   // The guide's low window with Spaces open cut the first line off an agent that asks.
   const agents = Array.from({ length: 12 }, (_, i): Agent => ({ key: `a${i}`, state: i % 3 ? "done" : "blocked", ...(i % 3 ? {} : { kind: "permission", msg: "Edit test_retry.py" }) }));
   for (const height of [260, 300, 333, 401, 480]) {
@@ -482,7 +493,7 @@ test("flat: opening an agent far down a list never leaves half a row, there or o
       turned.y = at;
       list.seat = null;
       for (let frame = 0; frame < 2; frame++) {
-        const tree = list.flatList({}), box = part(tree, "sheet-agents"), h = call(box, "h")?.[0] ?? height;
+        const tree = list.drawList({}), box = part(tree, "sheet-agents"), h = call(box, "h")?.[0] ?? height;
         const rows = box.kids.map((row: any) => call(row, "min_h")[0]), edge = (i: number) => rows.slice(0, i).reduce((a: number, b: number) => a + b, 0);
         turned.y = Math.min(turned.y, Math.max(0, edge(rows.length) - h));
         if (turned.asked >= 0) {
@@ -500,7 +511,7 @@ test("flat: opening an agent far down a list never leaves half a row, there or o
   }
 });
 
-test("flat: whatever the list becomes, its rows end on an edge and no agent that asks is cut, unless a hand turned it", () => {
+test("whatever the list becomes, its rows end on an edge and no agent that asks is cut, unless a hand turned it", () => {
   const spec = Array.from({ length: 14 }, (_, i): Agent => ({ key: `a${i}`, state: i < 4 ? "blocked" : i < 12 ? "done" : "working", kind: "permission", ...(i < 4 ? { msg: "Edit test_retry.py" } : {}) }));
   for (const height of [300, 333, 401, 480]) for (const open of ["", "a11"]) {
     const s = scene(spec, { height, focused: "a11", shells: ["zsh"] }), { list } = s;
@@ -508,7 +519,7 @@ test("flat: whatever the list becomes, its rows end on an edge and no agent that
     list.scrolls.rows = { offset: () => ({ x: 0, y: turned.y }), scroll_to_item: (i: number) => (turned.asked = i) };
     let view: any;
     const frame = () => {
-      const box = part(list.flatList({}), "sheet-agents"), h = call(box, "h")?.[0] ?? height;
+      const box = part(list.drawList({}), "sheet-agents"), h = call(box, "h")?.[0] ?? height;
       const rows = box.kids.map((row: any) => ({ h: call(row, "min_h")[0], id: under(row, "agent-")[0], asks: texts(row).includes("Permission") }));
       const edges = rows.reduce((sum: number[], row: any) => [...sum, sum.at(-1)! + row.h], [0]);
       turned.y = Math.min(turned.y, Math.max(0, edges.at(-1)! - h));
@@ -547,14 +558,10 @@ test("flat: whatever the list becomes, its rows end on an edge and no agent that
   }
 });
 
-test("card: a long space name and a long agent name share the row", () => {
-  const { list, draw } = scene([{ key: "a", state: "blocked", kind: "permission" }], { style: "card" });
-  draw();
-  const agent = { address: "a", pane: "p-a", space_name: "a space with a long name", pinned: false, focused: false };
-  const row = list.row({}, agent, { label: "Flaky test", detail: "Flaky test" }, { state: "permission" }, [], NOW, true, false, false);
-  const names = all(row).filter((n: any) => call(n, "truncate"));
-  expect(names.length).toBe(2);
-  // A short one is never cut for the other; a long one stops at half of what both have.
-  expect([call(names[0], "flex_none") !== undefined, call(names[0], "max_w")[0]]).toEqual([true, "50%"]);
-  expect([call(names[1], "flex_1") !== undefined, call(names[1], "min_w")[0]]).toEqual([true, 0]);
+test("a long name gives way to its state, never the state to it", () => {
+  const { draw } = scene([{ key: "a", state: "blocked", kind: "permission" }]);
+  const row = draw().find((r: any) => r.nid === "agent-a");
+  const name = all(row).find((n: any) => n.kids.includes("a"));
+  expect([Boolean(call(name, "truncate")), call(name, "min_w")?.[0]]).toEqual([true, 0]);
+  expect(all(row).some((n: any) => n.kids.includes("Permission") && call(n, "flex_none"))).toBe(true);
 });

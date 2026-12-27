@@ -185,8 +185,9 @@ impl AppWindow {
             }).collect()
     }
 
+    /// Whether the corner has the count: a layout's bar may have it instead.
     fn alerts_counted(&self) -> bool {
-        self.overlays.iter().any(|o| o.kind == OverlayKind::Toast && o.toast == Toasted::Folded && !self.out_of_reach(o))
+        self.overlays.iter().any(|o| o.kind == OverlayKind::Toast && o.toast == Toasted::Folded && !self.out_of_reach(o)) && !self.counted_in_bar()
     }
 
     /// How wide the panel is that the count of waiting alerts stands beside, while

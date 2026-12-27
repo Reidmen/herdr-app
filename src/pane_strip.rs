@@ -24,19 +24,15 @@ struct Measures {
     glyph: f32,
 }
 
-const CARD: Measures = Measures { height: 32.0, pad: [0.0, 0.0], right: 12.0, gap: 6.0, text: 12.0, glyph: 14.0 };
-const FLAT: Measures = Measures { height: 39.0, pad: [8.0, 13.0], right: 16.0, gap: 4.0, text: 13.0, glyph: 16.0 };
-
-fn measures() -> Measures {
-    if ui::flat() { FLAT } else { CARD }
-}
+const MEASURES: Measures = Measures { height: 39.0, pad: [8.0, 13.0], right: 16.0, gap: 4.0, text: 13.0, glyph: 16.0 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Line {
     /// Answered by typing in this terminal.
     Asking(Kind),
     /// Its machine can't be reached, so the screen is the last one it sent.
-    Away { machine: String, state: AwayState, since_ms: u64 },
+    /// `told`: the layout shows a notice that says which machine it is and why.
+    Away { machine: String, state: AwayState, since_ms: u64, told: bool },
 }
 
 /// Why a machine is away, in the words its rows use.
@@ -58,27 +54,12 @@ impl AwayState {
         }
     }
 
-    fn word(self) -> &'static str {
+    /// Its word, glyph and color as `reason.js` has them.
+    fn mark(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            AwayState::Offline => "Offline",
-            AwayState::Reconnecting => "Reconnecting",
-            AwayState::KeyRefused => "Key refused",
-        }
-    }
-
-    fn icon(self) -> &'static str {
-        match self {
-            AwayState::Offline => "mods/workspace-chrome/wifi-off.svg",
-            AwayState::Reconnecting => "mods/workspace-chrome/refresh-cw.svg",
-            AwayState::KeyRefused => "mods/workspace-chrome/key-filled.svg",
-        }
-    }
-
-    /// The glyph's color: a refused key asks for the person, the others are only away.
-    fn tint(self) -> &'static str {
-        match self {
-            AwayState::KeyRefused => ask(),
-            AwayState::Offline | AwayState::Reconnecting => "muted",
+            AwayState::Offline => ("Offline", "wifi-off", "muted"),
+            AwayState::Reconnecting => ("Reconnecting", "refresh-cw", "muted"),
+            AwayState::KeyRefused => ("Key refused", "key-filled", ask()),
         }
     }
 }
@@ -115,7 +96,7 @@ pub fn mark(kind: Kind) -> (&'static str, &'static str) {
     }
 }
 
-fn lead(line: &Line, flat: bool) -> Option<Lead> {
+fn lead(line: &Line) -> Option<Lead> {
     match line {
         // The keys to press say it all.
         Line::Asking(Kind::Permission | Kind::Error) => None,
@@ -123,15 +104,18 @@ fn lead(line: &Line, flat: bool) -> Option<Lead> {
             let (name, tint) = mark(*kind);
             Some(Lead { icon: format!("mods/workspace-chrome/{name}.svg").into(), tint, word: Some(kind.word()) })
         }
-        // The flat style's row, header and notice have said it with the same glyph.
-        Line::Away { .. } if flat => None,
-        Line::Away { state, .. } => Some(Lead { icon: state.icon().into(), tint: state.tint(), word: None }),
+        // The notice has said it with the same glyph.
+        Line::Away { told: true, .. } => None,
+        Line::Away { state, .. } => {
+            let (_, name, tint) = state.mark();
+            Some(Lead { icon: format!("mods/workspace-chrome/{name}.svg").into(), tint, word: None })
+        }
     }
 }
 
 /// The line's words after its lead, the whole sentence first and then what is
 /// left of it in a narrower pane. No sentence is ever cut in the middle.
-fn wordings(line: &Line, flat: bool, unsent: bool, now_ms: u64) -> Vec<Vec<Part>> {
+fn wordings(line: &Line, unsent: bool, now_ms: u64) -> Vec<Vec<Part>> {
     let text = |t: &str| Part::Text(t.to_owned());
     match line {
         // What was just typed matters more than since when.
@@ -146,7 +130,7 @@ fn wordings(line: &Line, flat: bool, unsent: bool, now_ms: u64) -> Vec<Vec<Part>
         Line::Asking(Kind::Permission) => {
             let keys = || vec![Part::Key("1"), Part::Key("Enter"), text("or"), Part::Key("Esc")];
             let whole = [vec![text("Type")], keys(), vec![text("here to answer.")]].concat();
-            vec![whole, keys()]
+            vec![whole, keys(), vec![]]
         }
         Line::Asking(Kind::Question) => vec![vec![text("Type your answer here.")], vec![]],
         Line::Asking(Kind::SignIn) => {
@@ -157,12 +141,16 @@ fn wordings(line: &Line, flat: bool, unsent: bool, now_ms: u64) -> Vec<Vec<Part>
         Line::Asking(Kind::NeedsYou) => vec![vec![text("No reason sent. Read the pane.")], vec![]],
         // An error asks nothing.
         Line::Asking(Kind::Error) => vec![Vec::new()],
-        Line::Away { machine, state, since_ms } => {
+        Line::Away { since_ms, told: true, .. } => {
             let since = clock(*since_ms, now_ms);
-            // The flat style's row and header name the state and the machine.
-            let whole = if flat { format!("last screen kept \u{b7} since {since}") } else { format!("{} \u{b7} {machine} since {since} \u{b7} last screen kept", state.word()) };
-            let short = if flat { format!("since {since}") } else { format!("{} since {since}", state.word()) };
-            vec![vec![Part::Text(whole)], vec![Part::Text(short)]]
+            // The notice names the state and the machine.
+            vec![vec![Part::Text(format!("last screen kept \u{b7} since {since}"))], vec![Part::Text(format!("since {since}"))]]
+        }
+        // Nothing else does. What it is comes last to go, then the machine.
+        Line::Away { machine, state, since_ms, told: false } => {
+            let ((word, ..), since) = (state.mark(), clock(*since_ms, now_ms));
+            [format!("{word} \u{b7} {machine} since {since} \u{b7} last screen kept"), format!("{word} \u{b7} {machine} since {since}"), format!("{word} \u{b7} {machine}"), word.to_owned()]
+                .map(|said| vec![Part::Text(said)]).into()
         }
     }
 }
@@ -201,23 +189,22 @@ fn ink(name: &str) -> Hsla {
 }
 
 pub fn height() -> Pixels {
-    z(measures().height)
+    z(MEASURES.height)
 }
 
 /// A state's glyph in a line.
 pub fn glyph(path: impl Into<gpui::SharedString>, tint: &str) -> Svg {
-    svg().path(path).flex_none().size(z(measures().glyph)).text_color(ink(tint))
+    svg().path(path).flex_none().size(z(MEASURES.glyph)).text_color(ink(tint))
 }
 
 /// unsent: something was typed that the line has to say wasn't sent.
 pub fn render(line: &Line, unsent: bool) -> AnyElement {
-    let m = measures();
-    let flat = ui::flat();
+    let m = MEASURES;
     let lead = || {
-        lead(line, flat).map(|lead| {
+        lead(line).map(|lead| {
             let glyph = glyph(lead.icon, lead.tint);
             let turning = matches!(line, Line::Away { state: AwayState::Reconnecting, .. });
-            div().flex().flex_none().items_center().gap(z(5.0)).mr(z(if flat { 3.0 } else { 0.0 }))
+            div().flex().flex_none().items_center().gap(z(5.0)).mr(z(3.0))
                 .child(if turning { ui::spinning(glyph) } else { glyph.into_any_element() })
                 .when_some(lead.word, |d, word| d.mr(z(6.0)).text_color(ink(lead.tint)).font_weight(FontWeight::SEMIBOLD).child(word))
         })
@@ -225,21 +212,10 @@ pub fn render(line: &Line, unsent: bool) -> AnyElement {
     let row = |parts: Vec<Part>| {
         div().flex().flex_none().items_center().gap(z(m.gap)).children(lead()).children(parts.into_iter().map(|part| match part {
             Part::Text(text) => div().flex_none().child(text),
-            Part::Key(key) if flat => ui::keycap(key),
-            Part::Key(key) => div()
-                .flex_none()
-                .px(z(6.0))
-                .rounded(z(6.0))
-                .border_1()
-                .border_color(color("border"))
-                .bg(color("raised"))
-                .text_color(color("foreground"))
-                .text_size(z(11.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(key),
+            Part::Key(key) => ui::keycap(key),
         })).into_any_element()
     };
-    let rows = wordings(line, flat, unsent, crate::model::now_ms()).into_iter().enumerate()
+    let rows = wordings(line, unsent, crate::model::now_ms()).into_iter().enumerate()
         .map(|(i, parts)| div().debug_selector(move || format!("pane-line-{i}")).child(row(parts)).into_any_element()).collect();
     bar().debug_selector(|| "pane-line".to_owned()).child(Fitting { rows, shown: 0 }).into_any_element()
 }
@@ -293,9 +269,9 @@ impl Element for Fitting {
 
 /// The row this line is written in.
 fn bar() -> gpui::Div {
-    let m = measures();
-    // In the flat style it starts where the terminal's text does.
-    let left = if ui::flat() { settings::get().terminal_padding[0] } else { 12.0 };
+    let m = MEASURES;
+    // It starts where the terminal's text does.
+    let left = settings::get().terminal_padding[0];
     div()
         .flex()
         .flex_none()
@@ -317,19 +293,16 @@ fn bar() -> gpui::Div {
 mod tests {
     use super::*;
 
-    /// The guide's line (`.fx2-type`): 13 in 39.5 with the pane's line under it, a key cap of 21, state glyphs 16. Card keeps its own.
+    /// The guide's line (`.fx2-type`): 13 in 39.5 with the pane's line under it, a key cap of 21, state glyphs 16.
     #[test]
-    fn the_flat_line_has_the_guides_measures_and_a_refused_key_asks() {
-        assert_eq!(FLAT, Measures { height: 39.0, pad: [8.0, 13.0], right: 16.0, gap: 4.0, text: 13.0, glyph: 16.0 });
-        assert_eq!((CARD.height, CARD.text, CARD.glyph), (32.0, 12.0, 14.0));
-        assert!(AwayState::KeyRefused.icon().ends_with("/key-filled.svg"));
-        assert_eq!((AwayState::KeyRefused.tint(), AwayState::Offline.tint()), ("blocked", "muted"));
+    fn the_line_has_the_guides_measures() {
+        assert_eq!(MEASURES, Measures { height: 39.0, pad: [8.0, 13.0], right: 16.0, gap: 4.0, text: 13.0, glyph: 16.0 });
     }
 
     /// What the line says in a pane with room for all of it, and in ever narrower ones.
-    fn said(line: &Line, flat: bool, now: u64) -> Vec<String> {
-        let word = lead(line, flat).and_then(|lead| lead.word);
-        wordings(line, flat, false, now).into_iter().map(|parts| {
+    fn said(line: &Line, now: u64) -> Vec<String> {
+        let word = lead(line).and_then(|lead| lead.word);
+        wordings(line, false, now).into_iter().map(|parts| {
             let parts = parts.iter().map(|p| match p {
                 Part::Text(t) => t.clone(),
                 Part::Key(k) => format!("[{k}]"),
@@ -340,8 +313,8 @@ mod tests {
 
     #[test]
     fn each_request_says_how_to_answer_it_in_the_terminal() {
-        let said = |kind| said(&Line::Asking(kind), true, 0);
-        assert_eq!(said(Kind::Permission), ["Type [1] [Enter] or [Esc] here to answer.", "[1] [Enter] or [Esc]"]);
+        let said = |kind| said(&Line::Asking(kind), 0);
+        assert_eq!(said(Kind::Permission), ["Type [1] [Enter] or [Esc] here to answer.", "[1] [Enter] or [Esc]", ""]);
         // The others lead with the glyph and word of their row.
         assert_eq!(said(Kind::Question), ["Question Type your answer here.", "Question"]);
         let open = if cfg!(target_os = "macos") { "Cmd+click" } else { "Ctrl+click" };
@@ -357,27 +330,30 @@ mod tests {
     #[test]
     fn a_pane_that_is_away_says_that_what_is_typed_goes_nowhere() {
         for (state, why) in [(AwayState::Offline, "is offline"), (AwayState::Reconnecting, "is reconnecting"), (AwayState::KeyRefused, "needs a login")] {
-            let line = Line::Away { machine: "laptop".into(), state, since_ms: 0 };
-            for flat in [true, false] {
-                let words = |unsent| wordings(&line, flat, unsent, 0);
-                assert_eq!(words(true), [vec![Part::Text(format!("laptop {why}, keys are not sent"))], vec![Part::Text("Keys are not sent".into())]]);
-                assert_ne!(words(false), words(true));
-            }
+            let line = Line::Away { machine: "laptop".into(), state, since_ms: 0, told: true };
+            let words = |unsent| wordings(&line, unsent, 0);
+            assert_eq!(words(true), [vec![Part::Text(format!("laptop {why}, keys are not sent"))], vec![Part::Text("Keys are not sent".into())]]);
+            assert_ne!(words(false), words(true));
         }
         // An answer goes where it is typed.
-        assert_eq!(wordings(&Line::Asking(Kind::Permission), true, true, 0), wordings(&Line::Asking(Kind::Permission), true, false, 0));
+        assert_eq!(wordings(&Line::Asking(Kind::Permission), true, 0), wordings(&Line::Asking(Kind::Permission), false, 0));
     }
 
     /// Every icon a line leads with is one the app ships.
     #[test]
     fn a_line_leads_with_a_drawing_that_is_there() {
         for line in [Kind::Question, Kind::SignIn, Kind::NeedsYou].map(Line::Asking) {
-            let icon = lead(&line, true).unwrap().icon;
+            let icon = lead(&line).unwrap().icon;
             assert!(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("defaults").join(&*icon).exists(), "{icon}");
         }
-        assert_eq!(lead(&Line::Asking(Kind::Permission), true), None);
-        let away = Line::Away { machine: "vps".into(), state: AwayState::Offline, since_ms: 0 };
-        assert!(lead(&away, false).is_some() && lead(&away, true).is_none());
+        assert_eq!(lead(&Line::Asking(Kind::Permission)), None);
+        for state in [AwayState::Offline, AwayState::Reconnecting, AwayState::KeyRefused] {
+            let away = |told| Line::Away { machine: "vps".into(), state, since_ms: 0, told };
+            let icon = lead(&away(false)).unwrap().icon;
+            assert!(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("defaults").join(&*icon).exists(), "{icon}");
+            // Said once, by the layout's notice.
+            assert_eq!(lead(&away(true)), None);
+        }
     }
 
     /// Herdr 98 has black terminals in a light window.
@@ -411,11 +387,8 @@ mod tests {
             }
         }
         cx.update(gpui_base::init);
-        let before = settings::get();
-        settings::set(settings::Settings { pane_line: crate::layout::PaneLine::Flat, ..(*before).clone() });
         let (_, cx) = cx.add_window_view(|_, _| Pane);
         let (line, row) = (cx.debug_bounds("pane-line").unwrap(), cx.debug_bounds("pane-line-0").unwrap());
-        settings::set((*before).clone());
         assert_eq!((line.size.height, row.size.height), (px(39.0), px(21.0)));
         let top = row.origin.y - line.origin.y;
         assert!((px(7.0)..=px(8.0)).contains(&top), "{top:?}");
@@ -446,18 +419,23 @@ mod tests {
         let whole = (300..900).step_by(10).find(|w| shown(cx, *w as f32, permission()) == 0).unwrap() as f32;
         // The moment the sentence doesn't fit, only the keys are left.
         assert_eq!(shown(cx, whole - 10.0, permission()), 1);
-        let kept = || Line::Away { machine: "vps".into(), state: AwayState::Offline, since_ms: 1_700_000_000_000 };
+        let kept = || Line::Away { machine: "vps".into(), state: AwayState::Offline, since_ms: 1_700_000_000_000, told: true };
         assert_eq!((shown(cx, 900.0, kept()), shown(cx, 300.0, kept())), (0, 1));
+        // In a pane too narrow for the keys none is cut in half.
+        assert_eq!(shown(cx, 100.0, permission()), 2);
     }
 
     #[test]
     fn an_away_machine_says_since_when_the_screen_is_old() {
         let since = 1_700_000_000_000;
-        let line = Line::Away { machine: "vps".into(), state: AwayState::Offline, since_ms: since };
+        let line = |state, told| Line::Away { machine: "vps".into(), state, since_ms: since, told };
         let at = clock(since, since + 1000);
-        assert_eq!(said(&line, false, since)[0], format!("Offline \u{b7} vps since {at} \u{b7} last screen kept"));
-        // The flat style names the state and the machine once, in the row and the header.
-        assert_eq!(said(&line, true, since), [format!("last screen kept \u{b7} since {at}"), format!("since {at}")]);
+        // The state and the machine are named once: in the layout's notice, else here.
+        assert_eq!(said(&line(AwayState::Offline, true), since), [format!("last screen kept \u{b7} since {at}"), format!("since {at}")]);
+        for (state, word) in [(AwayState::Offline, "Offline"), (AwayState::Reconnecting, "Reconnecting"), (AwayState::KeyRefused, "Key refused")] {
+            assert_eq!(said(&line(state, false), since),
+                [format!("{word} \u{b7} vps since {at} \u{b7} last screen kept"), format!("{word} \u{b7} vps since {at}"), format!("{word} \u{b7} vps"), word.to_owned()]);
+        }
         assert!(at.len() == 5 && at.as_bytes()[2] == b':', "{at}");
         // A minute later reads a minute later.
         assert_ne!(clock(since + 60_000, since), at);

@@ -1,13 +1,13 @@
 // Go to a tab, space or agent. The rows are the sidebar's: the program's mark,
 // its name, its state as a glyph and a word, then the machine and project.
-// Those that call you come first, then the most recent. Type to filter, pick a
+// They stand in the sidebar's order: those that call you first. Type to filter, pick a
 // chip (click, or Tab to it and Enter), ↑/↓ and Enter to go, Esc to leave.
 // Last rows: new work (a tab here, a space on this computer or on each
 // connected machine).
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState } from "gpui-base";
-import { agents, spaces, panes, terminals, machines, run, hc, theme, settings, props, closeOverlay, shared, window } from "herdr";
+import { agents, spaces, panes, terminals, machines, run, hc, theme, settings, props, closeOverlay, layout, shared, window } from "herdr";
 import { age, elapsed, linkOf, stateMark } from "./reason.js";
 import { FILTERS, listRows } from "./list.js";
 import { pill } from "./button.js";
@@ -21,6 +21,10 @@ const HEIGHTS = { term: 57.5, helper: 34, empty: 196, new: 43, space: 32 };
 // may take (mod.json's height), and what stands around the list.
 const LIST = 460, MOST = 0.85, AROUND = 112;
 const heightOf = (r) => HEIGHTS[r.kind];
+// Whether the sidebar's list is on screen: only then is its order kept up.
+const hasSidebar = (node = layout()) => Boolean(node) && !node.hidden
+  && ((node.content?.mod?.startsWith("sheet-side") && node.content.props?.part === "agents") || (node.children ?? []).some((child) => hasSidebar(child)));
+
 // A row's own name: the list sorts itself again as agents change, so a place
 // can hold another row a moment later.
 const keyOf = (r) => [r.kind, r.ctx?.id, r.address, r.machine].map((part) => part ?? "").join("/");
@@ -73,7 +77,7 @@ export default class Picker extends View {
   rows() {
     const found = listRows({
       spaces: spaces(), panes: panes(), agents: agents(), terminals: terminals(), slots: machines(),
-      links: shared("machines.link"), filter: this.chip, query: this.filter, now: Date.now(),
+      links: shared("machines.link"), filter: this.chip, query: this.filter, now: Date.now(), sidebar: hasSidebar() ? shared("agents.order") ?? [] : [],
     });
     // Nothing to show is said, with the way out, unless there is nothing at all.
     const narrowed = Boolean(this.filter.trim()) || this.chip !== "all";

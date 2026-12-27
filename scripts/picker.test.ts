@@ -26,6 +26,7 @@ let testPanes: any[] = [];
 let testAgents: any[] = [];
 let testTerminals: any[] = [];
 let testMachines: any[] = [];
+let testLayout: any = null;
 let closed = 0;
 const values: Record<string, any> = {
   View: class {}, div: element, svg: element, v_flex: element, h_flex: element,
@@ -33,7 +34,7 @@ const values: Record<string, any> = {
   agents: () => testAgents, spaces: () => testSpaces, terminals: () => testTerminals, panes: () => testPanes, machines: () => testMachines,
   image: element, pill: (_t: unknown, id: string, _icon: string, label: string, action: unknown) => { const e: any = element(); e.id(id); e.on_click(action); e.child(label); return e; },
   window: () => ({ visible: true }), theme: () => ({ raised: "raised" }),
-  settings: () => ({ zoom: 1.2 }), props: () => ({}), shared: (key: string) => (key === "machine.here" ? "studio" : {}),
+  settings: () => ({ zoom: 1.2 }), props: () => ({}), layout: () => testLayout, shared: (key: string) => (key === "machine.here" ? "studio" : key === "agents.order" ? ["t3", "t1", "t2"] : {}),
   setShared() {}, closeOverlay() { closed++; }, openOverlay() {}, run(...args: unknown[]) { commands.push(args); }, hc() {},
 };
 const Picker = loadMod("defaults/mods/picker/main.js", "Picker", values);
@@ -130,6 +131,25 @@ test("picker lists the agent that asks first, then by recency, helpers under the
   view.input.handlers.submit({}, cx);
   expect(commands).toEqual([["agent.focus", { terminal: "q" }]]);
   expect(closed).toBe(1);
+});
+
+test("the list is in the sidebar's order: by what a state asks, one that was looked at after Done, a pinned one first", () => {
+  const view = picker(0);
+  const claude = { agent: true, key: "claude", name: "Claude Code" }, now = Date.now();
+  // The longest ago what comes first: only the state decides.
+  const rows: [string, any, any][] = [
+    ["idle", { report: { state: "idle" }, turn: 0 }, { status: "idle" }], ["seen", { report: { state: "idle" } }, { status: "idle" }],
+    ["working", { report: { state: "working" } }, { status: "working" }], ["done", { report: { state: "done" } }, { status: "done" }],
+    ["error", { report: { state: "error" } }, { status: "blocked" }], ["asks", { report: { state: "blocked" } }, { status: "blocked" }],
+  ];
+  testSpaces = [{ id: "a", name: "api", tabs: [{ id: "shell", name: "shell" }, ...rows.map(([id]) => ({ id, name: id }))] }];
+  testPanes = [{ tab: "shell", terminal: "shell", program: { name: "zsh" } }, ...rows.map(([id]) => ({ tab: id, terminal: id, program: claude, title: id }))];
+  testTerminals = [{ address: "shell", state: "live", created_ms: now }, ...rows.map(([address, own]) => ({ address, state: "live", turn: 1, ...own }))];
+  testAgents = rows.map(([address, , own], i) => ({ address, since: now - (i + 1) * 60000, ...own }));
+  const order = () => ids(view.render()).slice(0, 7);
+  expect(order()).toEqual(["pk-asks", "pk-error", "pk-done", "pk-seen", "pk-working", "pk-idle", "pk-shell"]);
+  testAgents[0].pinned = true;
+  expect(order()[0]).toBe("pk-idle");
 });
 
 test("picker calls an agent what its row and header do", () => {
@@ -261,4 +281,23 @@ test("no key in Search ends anything", () => {
   }
   expect(commands).toEqual([]);
   expect(closed).toBe(0);
+});
+
+test("agents that are alike stand in the sidebar's order while it is on screen, else the last to change first", () => {
+  const view = picker(0);
+  const ids = ["t1", "t2", "t3", "t4"], now = Date.now();
+  testSpaces = [{ id: "s1", name: "tide", machine: null, tabs: ids.map((id) => ({ id: `c-${id}`, name: id, named: true })) }];
+  testPanes = ids.map((id) => ({ pane: `p-${id}`, tab: `c-${id}`, terminal: id, name: id, program: { name: "Codex", agent: true } }));
+  testTerminals = ids.map((id) => ({ address: id, state: "live", turn: 1, labels: {}, report: { state: id === "t4" ? "error" : "blocked", kind: "question" } }));
+  testAgents = ids.map((id, i) => ({ address: id, status: "blocked", since: now - i * 1000 }));
+  const order = () => view.rows().filter((r: any) => r.kind === "term").map((r: any) => r.address);
+  expect(order()).toEqual(["t1", "t2", "t3", "t4"]);
+  const side = { id: "sidebar", hidden: false, children: [{ content: { mod: "sheet-side", props: { part: "agents" } } }] };
+  testLayout = { children: [side] };
+  try {
+    // What they ask still comes first: one that failed stays behind them.
+    expect(order()).toEqual(["t3", "t1", "t2", "t4"]);
+    side.hidden = true;
+    expect(order()).toEqual(["t1", "t2", "t3", "t4"]);
+  } finally { testLayout = null; }
 });

@@ -1,9 +1,9 @@
 import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, machines, hc, run, shared, setAgentOrder, window, layoutOptions, openOverlay, settings } from "herdr";
-import { STATES, age, asks, away, countCallers, calls, descendants, elapsed, families, family, hue, machineOf, placeOf, reader, report, requestIcon, stateMark } from "./reason.js";
+import { agents, terminals, panes, focused, spaces, machines, run, shared, setShared, setAgentOrder, window, layoutOptions, openOverlay, settings } from "herdr";
+import { STATES, age, away, calls, elapsed, families, family, machineOf, placeOf, reader, report, requestIcon, stateMark } from "./reason.js";
 import { signInLink } from "./link.js";
-import { SAYS, watch } from "./esc.js";
+import { watch } from "./esc.js";
 import { Entrances, grown, SHELF } from "./motion.js";
 import { agentName, telling } from "./name.js";
 import { machineName } from "./here.js";
@@ -11,33 +11,16 @@ import { machineLabel } from "./machine.js";
 import { ListKeys } from "./list-keys.js";
 import { FIT, mono } from "./menu-panel.js";
 
-// Card's groups, in the order of its list, by the place of a state: what asks,
-// what failed, what can't be reached, then as before.
-const SECTIONS = {
-  1: { id: "asks", label: "Needs you", color: "need" },
-  2: { id: "error", label: "Error", color: "err" },
-  3: { id: "offline", label: "Offline", color: "idle" },
-  4: { id: "done", label: "Done", color: "done" },
-  6: { id: "working", label: "Working", color: "work" },
-};
-const IDLE = { id: "idle", label: "Idle" };
-const sectionOf = place => SECTIONS[place] ?? IDLE;
-// Card sorts finished, seen agents with the idle ones: they were one group.
-const cardRank = place => (place === 5 || place > 6 ? 7 : place);
-// Flat's two shelves hold what needs nobody, at the end of its list.
+// The two shelves hold what needs nobody, at the end of the list.
 const SHELVES = [
   { id: "working", state: "working", place: 6 },
   { id: "idle", state: "idle", place: 7 },
 ];
-export const groupedBySpace = () => shared("agents.sort") === "grouped";
-export const flat = () => layoutOptions().style === "flat";
 
 // What every row's state is read from, fresh for one render.
 export function look(now = Date.now()) {
   return reader(agents(), terminals(), machines(), shared("machines.link"), now);
 }
-// How many agents ask and how many failed, for the heading.
-export const callers = (list = agents()) => countCallers(list, terminals(), look());
 
 function labelsFor(list) {
   const leads = new Map();
@@ -61,7 +44,7 @@ function labelsFor(list) {
     const detail = /^\d+$/.test(label) ? null : label;
     const key = JSON.stringify([a.space_name, detail]);
     seen.set(key, (seen.get(key) ?? 0) + 1);
-    // Flat calls the row what its pane header does.
+    // A row is called what its pane header is.
     labels.set(a.address, { label, detail, key, task: agentName(lead, a.pane_name, detail) || a.program?.name || label });
   }
   for (const entry of labels.values()) {
@@ -82,37 +65,29 @@ function appIcon(program, size, t) {
     : image(program.icon).size(size).flex_none();
 }
 
-// Card's mark at the end of a row: what calls you or can't be reached is named,
-// finished, running and resting agents keep their glyph alone.
-function mark(t, state, move) {
-  const slot = h_flex().flex_none().items_center().justify_center();
-  if (!state) return slot.w(16);
-  const word = calls(state) || away(state);
-  const shown = state === "seen" ? "idle" : state;
-  return slot.child(stateMark(t, shown, { word: word ? STATES[shown].word : null, size: 11.5, move }))
-    .when(!word, el => el.id(`state-${shown}`).accessibility_label(STATES[shown].word));
-}
-
-// Flat's type: 14 for names, 13 for the rest, 12 mono for what is asked.
+// The list's type: 14 for names, 13 for the rest, 12 mono for what is asked.
 const line = (el, h) => el.h(h).line_height(`${h}px`);
 // Its heights, in px: a row of two lines and one with a request; a shelf; the
 // line over an agent's helpers and each of theirs.
 export const ROW = 57.5, ASKING = 80.3, SHELF_ROW = 32, HELPERS = 44, HELPER = 34;
-// From the list's top to its first row: the bar over it.
-const TOP = 46;
+// A cell of the rail with what is under it.
+const CELL = 48;
 
-// How tall each opened shelf may be when all doesn't fit in `room`: the rows
-// that need the person keep two fifths of it, and what is left goes to the
+// How tall each opened shelf may be when all doesn't fit in `room`. The rows keep two
+// fifths of it, and as much as those that ask or failed take (`need`, from the first
+// row on) while each shelf still shows one row (`least`). What is left goes to the
 // shelves in equal parts, none getting more than it has. null: as tall as it is.
-export function allot(room, rows, bodies) {
-  if (rows + bodies.reduce((sum, h) => sum + h, 0) <= room) return bodies.map(() => null);
-  let left = Math.max(0, room - Math.min(rows, room * 0.4));
+export function allot(room, rows, bodies, need = 0, least = bodies.map(() => 0)) {
+  const sum = (list) => list.reduce((all, h) => all + h, 0);
+  if (rows + sum(bodies) <= room) return bodies.map(() => null);
+  let left = Math.max(0, room - Math.min(rows, Math.max(room * 0.4, Math.min(need, room - sum(least)))));
   const given = new Map();
   const small = bodies.map((h, i) => [h, i]).sort((a, b) => a[0] - b[0]);
   small.forEach(([h, i], n) => {
-    const share = Math.min(h, left / (small.length - n));
+    const others = sum(small.slice(n + 1).map(([, at]) => least[at]));
+    const share = Math.min(h, Math.max(0, least[i], Math.min(left / (small.length - n), left - others)));
     given.set(i, Math.floor(share));
-    left -= share;
+    left = Math.max(0, left - share);
   });
   return bodies.map((_h, i) => given.get(i));
 }
@@ -172,19 +147,17 @@ const saveHelperChoices = choices => localStorage.setItem("helpers.folded", JSON
 export class AgentList {
   constructor(cx, persist) {
     this.persist = persist;
-    this.idleOpen = localStorage.getItem("idle.open") === "true";
-    // Flat's shelves start closed and stay as they were left.
+    // The shelves start closed and stay as they were left.
     this.shelves = Object.fromEntries([...SHELVES.map(s => s.id), "spaces", "empty"].map(id => [id, localStorage.getItem(`shelf.${id}`) === "true"]));
-    this.folded = new Set();
     // Each row watches the Esc its menu sent (esc.js).
     this.presses = {};
     this.motion = new Entrances(cx.timer);
     this.keys = new ListKeys(cx);
-    // Where each part of Flat's list is scrolled to.
-    this.scrolls = Object.fromEntries(["rows", ...SHELVES.map(s => s.id), "spaces"].map(id => [id, ScrollHandle.new()]));
+    // Where each part of the list is scrolled to.
+    this.scrolls = Object.fromEntries(["rows", ...SHELVES.map(s => s.id), "spaces", "rail"].map(id => [id, ScrollHandle.new()]));
+    // Where the list is in the window (main.js); null: not known.
+    this.origin = () => null;
     this.arriving = {};
-    this.pendingPins = new Map();
-    this.writingPins = new Set();
     this.restoringPins = new Set();
     try { this.changed = JSON.parse(localStorage.getItem("agents.changed") ?? "{}"); }
     catch { this.changed = {}; }
@@ -220,48 +193,6 @@ export class AgentList {
       return true;
     });
     if (pending.length !== pins.length) localStorage.setItem("agents.pendingPins", JSON.stringify(pending));
-  }
-
-  togglePin(agent, cx) {
-    const request = this.pendingPins.get(agent.address);
-    this.writePin(agent.address, !(request?.visible ? request.pinned : agent.pinned), cx);
-  }
-
-  writePin(address, pinned, cx) {
-    const request = { pinned, accepted: false, visible: true };
-    this.pendingPins.set(address, request);
-    this.hovered = null;
-    cx.notify();
-    // The feedback can expire while an older request still holds up this one.
-    cx.timer.after(4000, cx => {
-      if (this.pendingPins.get(address) !== request) return;
-      request.visible = false;
-      if (request.accepted) this.pendingPins.delete(address);
-      cx.notify();
-    });
-
-    // Use the same core label as terminal.pin, with a result we can check.
-    // Serialize clicks on one row so a slow pin cannot overwrite a newer unpin.
-    if (this.writingPins.has(address)) return;
-    this.writingPins.add(address);
-    cx.spawn(async cx => {
-      try {
-        for (let next = this.pendingPins.get(address); next; next = this.pendingPins.get(address)) {
-          let accepted = false;
-          try {
-            const result = await hc(["label", address, `herdr.pinned=${next.pinned ? "1" : ""}`]);
-            accepted = result.code === 0;
-          } catch {}
-          if (this.pendingPins.get(address) !== next) continue;
-          if (accepted && next.visible) next.accepted = true;
-          else this.pendingPins.delete(address);
-          cx.notify();
-          break;
-        }
-      } finally {
-        this.writingPins.delete(address);
-      }
-    });
   }
 
   track(list, now) {
@@ -302,90 +233,10 @@ export class AgentList {
       .opacity(entry.here ? 1 : 0).transition("top", SHELF).transition("opacity", SHELF).child(row));
   }
 
-  // What became of an Esc sent from this row's menu, or null. seen: the state
-  // the row shows, a helper's when that one calls.
+  // What became of an Esc sent from this row's menu, or null: a stopped agent
+  // rests at once. seen: the state the row shows, a helper's when that one calls.
   escWord(a, seen) {
     return watch(this.presses[a.address] ??= {}, a.address, seen);
-  }
-
-  escSaid(t, word, size) {
-    if (!word) return null;
-    this.counting = true;
-    const [glyph, text] = SAYS[word];
-    const still = word === "still";
-    const ink = still ? t.working : t.muted;
-    const picture = svg(`mods/workspace-chrome/${glyph}.svg`).size(16).flex_none().text_color(ink);
-    return h_flex().flex_none().gap(5).items_center().text_size(size).text_color(ink)
-      .child(still ? picture.spin(1600) : picture).child(text);
-  }
-
-  row(t, a, { label, detail }, seen, members, now, byPriority, folded, forced) {
-    const { state } = seen;
-    const said = this.escSaid(t, this.escWord(a, seen), 11.5);
-    const toggle = (_e, cx) => {
-      cx.stop_propagation();
-      saveHelperChoices({ ...helperChoices(), [a.address]: !folded });
-      cx.notify();
-    };
-    const duration = age(now - this.changed[a.address].at);
-    const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
-    const pic = appIcon(a.program, 16, t);
-    const full = byPriority || a.pinned;
-    const title = full ? a.space_name || label : detail ?? (/^\d+$/.test(label) ? a.program?.name || label : label);
-    const helper = members.reduce((top, kid) => placeOf(kid.state) < placeOf(top) ? kid.state : top, null);
-    const go = () => run("pane.focus", { pane: a.pane });
-    return this.keys.reach(t, h_flex().id(`agent-${a.address}`), { id: a.address, press: go, menu: at => this.menu(a, at) }, 7).h(30).px(8).gap(7).rounded(7).flex_none().items_center()
-      .when(a.focused, el => el.bg(t.selected))
-      .hover(s => s.bg(t.hover)).cursor_pointer()
-      .tooltip([a.space_name, detail, machine].filter(Boolean).join(" · "))
-      .on_hover((over, cx) => {
-        if (over) this.hovered = a.address;
-        else if (this.hovered === a.address) this.hovered = null;
-        cx.notify();
-      })
-      .on_click(go)
-      .on_mouse_down("right", () => this.menu(a))
-      .when(Boolean(pic), el => el.child(div().id(`agent-icon-${a.address}`).flex_none().child(pic)
-        .when(members.length > 0 && !forced, icon => icon
-        .accessibility_label(folded ? "Show helpers" : "Hide helpers").tooltip(folded ? "Show helpers" : "Hide helpers").on_click(toggle))))
-      .child(h_flex().flex_1().min_w(0).items_center().gap(5)
-        // A short name is whole and a long one takes half, so neither is left as three dots beside the other.
-        .child(div().flex_none().max_w(full && detail ? "50%" : 200).truncate().text_color((state === "idle" || state === "seen" || away(state)) && !a.focused ? t.muted : t.foreground).child(title))
-        .when(full && Boolean(detail), el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`· ${detail}`))))
-      .when(Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
-      .when(members.length > 0, el => el.child(h_flex().id(`helper-fold-${a.address}`).gap(2).flex_none().items_center()
-        .text_size(11.5).text_color(folded && STATES[helper] ? hue(t, STATES[helper].color) : t.dim)
-        .when(!forced, btn => btn.h(18).px(3).rounded(4).cursor_pointer()
-          .hover(s => s.bg(t.hover).text_color(t.foreground))
-          .on_click(toggle).accessibility_label(folded ? "Show helpers" : "Hide helpers").tooltip(folded ? "Show helpers" : "Hide helpers"))
-        .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(16))
-        .when(folded, btn => btn.child(String(members.length)))))
-      .when(this.hovered === a.address, el => el.child(
-        div().id(`pin-${a.address}`).p(2).rounded(4).flex_none().text_color(t.dim).cursor_pointer()
-          .hover(s => s.bg(t.hover).text_color(t.foreground))
-          .accessibility_label(a.pinned ? "Unpin" : "Pin to the top").tooltip(a.pinned ? "Unpin" : "Pin to the top")
-          .on_click((_e, cx) => {
-            cx.stop_propagation();
-            this.togglePin(a, cx);
-          })
-          .child(svg(`mods/workspace-chrome/${a.pinned ? "pin-off" : "pin"}.svg`).size(16))))
-      // A named state takes the age's place, so the title keeps its room.
-      .when(this.hovered !== a.address && !said && !calls(state) && !away(state), el => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(duration)))
-      .child(said ?? mark(t, state, this.turned(a.address, state)));
-  }
-
-  subRow(t, parent, { terminal: k, state, lines }, shown, listed) {
-    const pic = appIcon(k.program, 16, t);
-    const go = () => run(listed.has(k.address) ? "pane.focus" : "terminal.peek", { terminal: k.address });
-    return this.keys.reach(t, h_flex().id(`helper-${parent}-${k.address}`), { id: `${parent} ${k.address}`, press: go }, 7).h(26).pl(28).pr(8).rounded(7).flex_none().items_center()
-      .when(k.address === shown, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
-      .on_click(go)
-      .children(lines.map(line => div().self_start().mt(-4).w(9).h(17).mr(4).flex_none()
-        .when(Boolean(line), el => el.border_l(1.5).border_color(t.input))
-        .when(line === "└" || line === "├", el => el.border_b(1.5).rounded_bl(6))))
-      .when(Boolean(pic), el => el.child(div().mr(8).child(pic)))
-      .child(div().flex_1().min_w(0).truncate().text_color(k.address === shown ? t.foreground : t.muted).child(helperName(k)))
-      .child(mark(t, state));
   }
 
   // A row's menu: beside the pointer, or where the keyboard's row is.
@@ -398,10 +249,10 @@ export class AgentList {
     openOverlay({ mod: "menu", kind: "popup", width: FIT, ...(at ? { at } : {}), props: { tab: "pane", target: { pane: a.pane, terminal: a.address } } });
   }
 
-  // Flat's row: mark and state on the name's line, the place under it, and what
+  // A row: mark and state on the name's line, the place under it, and what
   // is asked under that. Nothing else: what an Esc does is told over the pane
   // and in its header.
-  flatRow(t, { agent: a, seen, shell }, name, project, now, reach) {
+  agentRow(t, { agent: a, seen, shell }, name, project, now, reach) {
     // A refused key is unreachable too, but the person can fix it: it keeps its colour.
     const faded = shell || seen.state === "seen" || seen.state === "idle" || (away(seen.state) && seen.state !== "refused");
     const on = a.focused;
@@ -521,75 +372,66 @@ export class AgentList {
       .child(this.chevron(t, open));
   }
 
-  // The rail: each agent's mark with its state's glyph, nothing else. Flat's has
-  // cells of 40 with 8 between them. The open one keeps its row's ground: nothing
+  // A cell of the rail: each agent's mark with its state's glyph, nothing else,
+  // in cells of 40 with 8 between them. The open one keeps its row's ground: nothing
   // else there says where you are.
-  railCell(t, { agent: a, seen, shell, name }, i, tall, task) {
+  railCell(t, { agent: a, seen, shell, name }, i, task) {
     const badge = seen.state && seen.state !== "seen" && seen.state !== "idle" ? seen.state : null;
     const go = () => run("pane.focus", { pane: a.pane });
     const menu = at => (shell ? this.shellMenu(a, at) : this.menu(a, at));
-    const cell = this.keys.reach(t, h_flex().id(`agent-${a.address}`).rounded(tall ? 10 : 8), { id: a.address, press: go, menu }, tall ? 10 : 8)
-      .relative().w(tall ? 40 : 36).h(tall ? 40 : 30).flex_none().items_center().justify_center()
+    // A menu a key opens starts at the rail's end, by its cell.
+    const at = () => {
+      const from = this.origin(), zoom = settings()?.zoom ?? 1;
+      return from?.width ? { x: (from.x + from.width) * zoom, y: (from.y + 2 + i * CELL - (this.scrolls.rail.offset?.().y ?? 0)) * zoom } : undefined;
+    };
+    const cell = this.keys.reach(t, h_flex().id(`agent-${a.address}`).rounded(10), { id: a.address, press: go, menu, at, show: () => this.scrolls.rail.scroll_to_item(i) })
+      .relative().size(40).flex_none().items_center().justify_center()
       .when(a.focused, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
       .tooltip([name ?? task ?? a.tab_name, badge ? STATES[badge].word : null, a.space_name].filter(Boolean).join(" · "))
       .on_click(go)
       .on_mouse_down("right", () => menu())
-      .child(div().flex_none().when(tall && seen.state === "seen", el => el.opacity(0.55))
-        .child(appIcon(a.program, tall ? 20 : 16, t) ?? div().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1))))
-      .when(Boolean(badge), el => el.child(div().absolute().right(tall ? 0 : 3).bottom(tall ? 2 : 0).p(tall ? 2 : 0).rounded_full().bg(a.focused ? t.selected : t.chrome)
+      .child(div().flex_none().when(seen.state === "seen", el => el.opacity(0.55))
+        .child(appIcon(a.program, 20, t) ?? div().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1))))
+      .when(Boolean(badge), el => el.child(div().absolute().right(0).bottom(2).p(2).rounded_full().bg(a.focused ? t.selected : t.chrome)
         .child(stateMark(t, badge, { word: null }))));
-    return h_flex().flex_none().justify_center().when(tall, el => el.mb(8)).child(cell);
+    return h_flex().flex_none().justify_center().mb(CELL - 40).child(cell);
   }
 
   // Every row, in order, with what it is drawn from.
   read(rail) {
     const all = terminals();
     if (this.persist) this.restorePins(all);
-    const list = agents().map(agent => {
-      const request = this.pendingPins.get(agent.address);
-      if (!request?.visible) return agent;
-      if (request.accepted && agent.pinned === request.pinned) {
-        this.pendingPins.delete(agent.address);
-        return agent;
-      }
-      return { ...agent, pinned: request.pinned };
-    });
+    const list = agents();
     const listed = new Map(list.map(a => [a.address, a.status]));
     const found = families(all);
     const now = Date.now();
     this.counting = false;
     const read = reader(list, all, machines(), shared("machines.link"), now);
-    const tree = (parent, lead = []) => {
-      const members = found.get(parent) ?? [];
-      return members.flatMap((k, i) => {
-        const last = i === members.length - 1;
-        return [{ terminal: k, state: read(k.address).state, depth: lead.length, lines: [...lead, last ? "└" : "├"] },
-          ...tree(k.address, [...lead, last ? "" : "│"])];
-      });
-    };
+    const tree = (parent, depth = 0) => (found.get(parent) ?? []).flatMap(k =>
+      [{ terminal: k, state: read(k.address).state, depth }, ...tree(k.address, depth + 1)]);
     const helpers = new Map(list.map(a => [a.address, tree(a.address)]));
     const nested = new Set([...helpers.values()].flatMap(ks => ks.map(k => k.terminal.address)));
     this.track(list, now);
-    const isFlat = flat();
     const top = list.filter(a => rail || a.pinned || !nested.has(a.address)).map(a => {
       const seen = family(read, [a.address, ...helpers.get(a.address).map(k => k.terminal.address)]);
       const esc = this.escWord(a, seen);
       // Stopped by the person: nothing finished, so it goes to rest at once.
-      return { agent: a, esc, seen: isFlat && esc === "stopped" ? { ...seen, state: "idle", place: placeOf("idle") } : seen };
+      return { agent: a, esc, seen: esc === "stopped" ? { ...seen, state: "idle", place: placeOf("idle") } : seen };
     });
-    const byPriority = isFlat || !groupedBySpace();
-    const rank = isFlat ? place => place : cardRank;
-    if (byPriority) top.sort((a, b) => rank(a.seen.place) - rank(b.seen.place)
+    top.sort((a, b) => a.seen.place - b.seen.place
       || this.changed[b.agent.address].at - this.changed[a.agent.address].at
       || b.agent.seq - a.agent.seq);
     const pinned = top.filter(item => item.agent.pinned);
     const rest = top.filter(item => !item.agent.pinned);
 
     const ordered = [...pinned, ...rest];
-    setAgentOrder(ordered.map(({ agent }) => agent.address));
-    const quiet = isFlat ? shells(listed, all) : [];
+    const order = ordered.map(({ agent }) => agent.address);
+    setAgentOrder(order);
+    // The jump list has them in the same order.
+    if (this.persist && JSON.stringify(order) !== JSON.stringify(shared("agents.order"))) setShared("agents.order", order);
+    const quiet = shells(listed, all);
     const titles = labelsFor(ordered.map(({ agent }) => agent));
-    if (rail) return { ordered: [...ordered, ...quiet], titles, isFlat };
+    if (rail) return { ordered: [...ordered, ...quiet], titles };
 
     const shown = focused()?.agent;
     const choices = helperChoices();
@@ -601,61 +443,22 @@ export class AgentList {
       const folded = (choices[a.address] ?? layoutOptions().helpers === "folded") && !forced;
       return { a, kids, forced, folded };
     };
-    return { ordered, pinned, rest: [...rest, ...quiet], titles, shown, unfold, listed, now, byPriority, isFlat };
+    return { ordered, pinned, rest: [...rest, ...quiet], titles, shown, unfold, listed, now };
   }
 
-  // Card's list, and either style's rail.
-  rows(t, rail) {
+  // The narrow sidebar's cells.
+  rail(t) {
     this.keys.begin();
-    const { ordered, pinned, rest, titles, shown, unfold, listed, now, byPriority, isFlat } = this.read(rail);
-    const active = ordered.find(({ agent }) => agent.focused)?.agent.address;
-    if (rail) {
-      const cells = ordered.map((item, i) => this.railCell(t, item, i, isFlat, titles.get(item.agent.address)?.task));
-      this.keys.end(active);
-      return cells;
-    }
-    const groups = pinned.length ? [{ id: "pinned", label: "Pinned", members: pinned }] : [];
-    for (const item of rest) {
-      const { agent, seen } = item;
-      const section = sectionOf(seen.place);
-      const id = byPriority ? `status-${section.id}` : `space-${agent.space}`;
-      if (groups.at(-1)?.id === id) groups.at(-1).members.push(item);
-      else groups.push({ id, label: byPriority ? section.label : agent.space_name, members: [item], section: byPriority ? section : null });
-    }
-    const drawn = groups.flatMap(({ id, label, members, section }) => {
-      const idle = section === IDLE;
-      const open = idle ? this.idleOpen : !this.folded.has(id);
-      const top = members.reduce((top, { seen }) => placeOf(seen.state) < placeOf(top) ? seen.state : top, null);
-      const toggle = cx => {
-        if (idle) {
-          this.idleOpen = !open;
-          if (this.persist) localStorage.setItem("idle.open", String(this.idleOpen));
-        } else if (open) this.folded.add(id);
-        else this.folded.delete(id);
-        cx.notify();
-      };
-      const header = this.keys.reach(t, h_flex().id(`agent-section-${id}`), { id: `section ${id}`, press: toggle, open }, 7).mt(4).h(26).px(8).gap(7).flex_none().items_center().text_size(11.5)
-        .text_color(idle ? t.muted : section ? hue(t, section.color) : t.dim).child(div().font_medium().truncate().child(label))
-        .when(byPriority || !open, el => el.child(div().text_color(t.dim).child(String(members.length))))
-        .rounded(7).hover(s => s.bg(t.hover)).cursor_pointer()
-        .on_click((_e, cx) => toggle(cx))
-        .child(div().flex_1())
-        .when(!open && !byPriority && top && top !== "idle" && top !== "seen", el => el.child(mark(t, top)))
-        .when(!open || idle, el => el.child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(16).text_color(t.dim)));
-      return [header, ...(open ? members.flatMap(item => {
-        const { a, kids, forced, folded } = unfold(item);
-        return [this.row(t, a, titles.get(a.address), item.seen, kids, now, byPriority, folded, forced),
-          ...(folded ? [] : kids.map(k => this.subRow(t, a.address, k, shown, listed)))];
-      }) : [])];
-    });
-    this.keys.end(active);
-    return drawn;
+    const { ordered, titles } = this.read(true);
+    const cells = ordered.map((item, i) => this.railCell(t, item, i, titles.get(item.agent.address)?.task));
+    this.keys.end(ordered.find(({ agent }) => agent.focused)?.agent.address);
+    return cells;
   }
 
-  // Flat's list: what needs the person scrolls, and under it the shelves stay in
+  // The list: what needs the person scrolls, and under it the shelves stay in
   // their place at the bottom, each scrolling on its own when it is open and
   // long. below(list): the Spaces shelf, { header, rows: [{ el, h }], active }.
-  flatList(t, below = () => null) {
+  drawList(t, below = () => null) {
     this.keys.begin();
     const { ordered, pinned, rest, titles, shown, unfold, listed, now } = this.read(false);
     const shelved = item => !item.agent.pinned && SHELVES.some(s => s.place === item.seen.place);
@@ -664,7 +467,8 @@ export class AgentList {
     // it, so that part can bring it into view and a menu can open beside it.
     const part = (id, items) => {
       const rows = [];
-      const add = (h, make, asking = false) => {
+      // asking: the state of a row that needs the person.
+      const add = (h, make, asking = null) => {
         const index = rows.length, y = offset;
         offset += h;
         // A row starts and ends on a whole pixel: 57 and 58 by turns, so none drifts.
@@ -676,7 +480,7 @@ export class AgentList {
       for (const item of items) {
         const { agent: a, seen } = item;
         const names = titles.get(a.address);
-        const index = add(seen.request ? ASKING : ROW, reach => this.flatRow(t, item, item.name ?? names.task, a.space_name || names?.label, now, reach), asks(seen.state));
+        const index = add(seen.request ? ASKING : ROW, reach => this.agentRow(t, item, item.name ?? names.task, a.space_name || names?.label, now, reach), calls(seen.state) ? seen.state : null);
         if (a.focused) active = index;
         if (item.shell) continue;
         const { kids, forced, folded } = unfold(item);
@@ -709,7 +513,9 @@ export class AgentList {
     const height = this.height === undefined ? Infinity : this.height / (settings().zoom ?? 1);
     const room = height - headers - 8;
     const parts = [{ id: "rows", ...main }, ...shelves];
-    const allotted = allot(room, tall(main.rows), shelves.map(s => tall(s.rows)));
+    const need = edgeOf(main.rows, main.rows.findLastIndex(row => row.asking) + 1);
+    const share = room => allot(room, tall(main.rows), shelves.map(s => tall(s.rows)), need, shelves.map(s => s.rows[0]?.h ?? 0));
+    let allotted = share(room);
     const cut = allotted.some(h => h !== null) || tall(main.rows) > room;
     // What is on screen comes into view when it changes or its part does, and the
     // row the keyboard is on when that moves.
@@ -744,16 +550,38 @@ export class AgentList {
     };
     // What is left over goes to the next row that fits in it, the list's first, and
     // is empty after that. An open shelf always shows one row.
-    const given = allotted.map((h, i) => {
-      if (h === null) return null;
-      const { rows } = shelves[i], at = start(shelves[i], h);
-      return Math.max(whole(rows, h, at), whole(rows.slice(0, at + 1), Infinity, at));
-    });
-    const taken = () => given.reduce((sum, h, i) => sum + (h ?? Math.round(tall(shelves[i].rows))), 0);
-    let first = cut ? whole(main.rows, room - taken(), start(parts[0], room - taken())) : null;
-    if (cut) shelves.forEach((s, i) => {
-      if (given[i] !== null) given[i] = whole(s.rows, given[i] + room - taken() - first, this.starts[s.id]);
-    });
+    let given, first;
+    const lay = room => {
+      given = allotted.map((h, i) => {
+        if (h === null) return null;
+        const { rows } = shelves[i], at = start(shelves[i], h);
+        return Math.max(whole(rows, h, at), whole(rows.slice(0, at + 1), Infinity, at));
+      });
+      const taken = () => given.reduce((sum, h, i) => sum + (h ?? Math.round(tall(shelves[i].rows))), 0);
+      first = cut ? whole(main.rows, room - taken(), start(parts[0], room - taken())) : null;
+      if (cut) shelves.forEach((s, i) => {
+        if (given[i] !== null) given[i] = whole(s.rows, given[i] + room - taken() - first, this.starts[s.id]);
+      });
+    };
+    // The rows that need the person and are out of sight, in the order to go to them:
+    // those under what is shown, then those over it.
+    const unseen = () => {
+      if (first === null) return [];
+      const top = turns(parts[0]) ? edgeOf(main.rows, this.starts.rows) : this.scrolls.rows.offset?.().y ?? 0;
+      const out = main.rows.map(({ asking }, index) => ({ asking, index, under: edgeOf(main.rows, index + 1) > top + first + 1, over: edgeOf(main.rows, index) < top - 1 }))
+        .filter(row => row.asking && (row.under || row.over));
+      return [...out.filter(row => row.under), ...out.filter(row => !row.under)];
+    };
+    const before = { ...this.starts };
+    lay(room);
+    // Where not all of them fit a line says so, in room of its own.
+    const counted = unseen().length > 0 && height > 0;
+    if (counted) {
+      this.starts = before;
+      if (allotted.some(h => h !== null)) allotted = share(room - SHELF_ROW);
+      lay(room - SHELF_ROW);
+    }
+    const missed = counted ? unseen() : [];
     parts.forEach((p, i) => {
       const shape = this.shapes[p.id], height = i ? given[i - 1] : first;
       if (height === null) shape.at = 0;
@@ -782,14 +610,16 @@ export class AgentList {
       this.tops[s.id] = y;
       if (s.header) y -= SHELF_ROW;
     });
-    return this.keys.list(v_flex().id("flat-list")).size_full().min_h(0).pb(8)
+    return this.keys.list(v_flex().id("sheet-list")).size_full().min_h(0).pb(8)
       .on_size_change(({ height }, cx) => {
         if (height === this.height) return;
         this.height = height;
         cx.notify();
       })
       .child(v_flex().id("sheet-agents").when(first === null, el => el.flex_1()).when(first !== null, el => el.flex_none().h(first)).min_h(0).px(8).overflow_y_scrollbar().mode("hover").track_scroll(this.scrolls.rows)
+        .on_scroll_wheel((_e, cx) => { if (first !== null) cx.timer.after(1, cx => cx.notify()); })
         .children(main.rows.map(row => row.el)))
+      .when(missed.length > 0, el => el.child(h_flex().flex_none().px(8).child(this.missedLine(t, missed).flex_1())))
       .when(first !== null, el => el.child(div().flex_1()))
       .children(shelves.flatMap(({ id, header, open, rows }, i) => [
         ...(header ? [h_flex().flex_none().px(8).child(header.flex_1())] : []),
@@ -797,6 +627,19 @@ export class AgentList {
           .overflow_y_scrollbar().mode("hover").track_scroll(this.scrolls[id])
           .children(open ? this.dropped(id, rows.map(row => row.el)) : rows.map(row => row.el))] : []),
       ]));
+  }
+
+  // "2 more need you": what asks or failed and has no room in the list. A press goes
+  // to the next one.
+  missedLine(t, missed) {
+    const said = missed.length === 1 ? "1 more needs you" : `${missed.length} more need you`;
+    return h_flex().id("agents-missed").h(SHELF_ROW).flex_none().px(12).gap(10).items_center().rounded(10)
+      .text_size(13).font_medium().text_color(t.foreground).cursor_pointer().hover(s => s.bg(t.hover))
+      .role("button").accessibility_label(said).tooltip("Show the next one")
+      .on_click((_e, cx) => { this.show("rows", missed[0].index); this.shapes.rows.byHand = false; cx.notify(); })
+      .child(h_flex().w(20).flex_none().justify_center().child(stateMark(t, missed[0].asking, { word: null })))
+      .child(div().flex_1().min_w(0).truncate().child(said))
+      .child(svg("mods/workspace-chrome/chevron-down.svg").size(16).flex_none().text_color(t.dim).rotate(missed[0].under ? 0 : 180));
   }
 
   // Brings a row of a part of the list into view, in the frame that is being drawn.
@@ -824,8 +667,10 @@ export class AgentList {
 
   // Beside a row the keyboard is on, for its menu: over the row's end, under its first line.
   beside(id, y) {
-    const zoom = settings().zoom ?? 1;
+    const from = this.origin();
+    if (!from) return undefined;
+    const zoom = settings()?.zoom ?? 1;
     const scrolled = this.scrolls[id].offset?.().y ?? 0;
-    return { x: 216 * zoom, y: (TOP + (this.tops?.[id] ?? 0) + y + 33 - scrolled) * zoom };
+    return { x: (from.x + 216) * zoom, y: (from.y + (this.tops?.[id] ?? 0) + y + 33 - scrolled) * zoom };
   }
 }

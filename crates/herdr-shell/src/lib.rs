@@ -100,7 +100,7 @@ pub(crate) mod watch;
 pub use watch::application_file_counts;
 
 pub use anyhow;
-pub use style::{in_family, set_terminal_font};
+pub use style::{in_family, set_terminal_font, set_ui_font};
 pub use value::set_pixel_scale;
 pub use assets::AppAssets;
 pub use capability::{Capabilities, ExecuteGrant, HttpRequestGrant, NetworkGrant};
@@ -122,7 +122,7 @@ pub use gpui;
 pub use host_modules::{
     HostArguments, HostError, HostModule, HostObject, HostResult, HostValue, RESERVED_SPECIFIERS,
 };
-pub use materialize::{focus_ring, set_smooth_spin, spin_fps};
+pub use materialize::{focus_ring, spin_fps};
 pub use metrics::RuntimeMetrics;
 pub use root::{DialogOptions, ShellRoot, ToastLevel, ToastRequest};
 pub use runtime::{

@@ -3240,9 +3240,9 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
         });
     }
 
-    // Flat draws a line that is one colour from end to end (a diff's) to the pane's
+    // A line that is one colour from end to end (a diff's) is drawn to the pane's
     // edges, as the guide does.
-    if padding.is_none() && crate::ui::flat() {
+    if padding.is_none() {
         for (y, row) in frame.rows.iter().enumerate() {
             let Some(color) = line_ground(row) else { continue };
             let (from, to) = (at(0, y), at(row.len(), y + 1));

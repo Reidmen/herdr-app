@@ -31,13 +31,17 @@ export default class NewMenu extends View {
     // Its rows stay where they are first drawn and do what they did then. This one
     // goes to the other place there is when the machine was away from the start.
     this.elsewhere = Boolean(this.away());
-    // The places stand under as many rows as there are now, or a few where that isn't known yet.
-    this.room = ROW * Math.max(this.agents.length ? 0 : FIRST, this.lists()[0].length);
+    // The places stand under as many rows as there are now, or a few where that
+    // isn't known yet. A machine that is away names none, so none is waited for.
+    this.room = ROW * Math.max(this.agents.length || this.elsewhere ? 0 : FIRST, this.lists()[0].length);
     const ask = cx => cx.spawn(async cx => {
       this.failed = false;
       try {
         this.agents = await knownAgents({ on: machine });
         setShared(KNOWN, { ...shared(KNOWN), [where]: this.agents });
+        // Its agents come with the machine: what they need is made then, once.
+        if (this.back) this.room = Math.max(this.room, ROW * this.lists()[0].length);
+        this.back = false;
       }
       catch { this.failed = true; }
       cx.notify();
@@ -47,7 +51,7 @@ export default class NewMenu extends View {
     let was = this.away();
     cx.timer.every(1000, cx => {
       const now = this.away();
-      if (was && !now && window()?.visible) ask(cx);
+      if (was && !now && window()?.visible) { this.back = true; ask(cx); }
       was = now;
     });
   }
@@ -103,7 +107,7 @@ export default class NewMenu extends View {
     const part = (icon, text) => h_flex().gap(5).items_center().min_w(0)
       .child(svg(`mods/workspace-chrome/${icon}.svg`).size(16).flex_none().text_color(t.muted)).child(text);
     // Which folder it is stands at the end of its path: what leads there gives way.
-    const last = folder.lastIndexOf("/") + 1, cut = folder.indexOf("/") + 1 < last ? last : 0, away = this.away();
+    const last = folder.lastIndexOf("/") + 1, cut = folder.indexOf("/") + 1 < last ? last - 1 : 0, away = this.away();
     const path = h_flex().min_w(0).when(cut > 0, el => el.child(div().min_w(0).truncate().child(folder.slice(0, cut))))
       .child(div().flex_none().max_w(200).truncate().child(folder.slice(cut)));
     return h_flex().id("where").flex_none().h(20).mx(20).mb(14).gap(10).min_w(0).text_size(14).line_height("20px").text_color(t.muted)
@@ -130,7 +134,7 @@ export default class NewMenu extends View {
       .child(div().flex_none().h(23).mt(4).mx(20).mb(6).text_size(18).line_height("23px").font_bold().text_color(t.foreground).child("New"))
       .child(this.where(t, spaces().find(s => s.active)))
       // Many agents scroll here; the places under them stay in sight.
-      .child(v_flex().id("new-agents").flex_initial().h(this.room).min_h(64).overflow_y_scrollbar().mode("hover").children(first.map(draw))
+      .child(v_flex().id("new-agents").flex_initial().h(this.room).min_h(Math.min(this.room, 2 * ROW)).overflow_y_scrollbar().mode("hover").children(first.map(draw))
         .when(Boolean(said), el => el.child(h_flex().flex_none().h(32).pl(48).items_center().text_size(12.5).text_color(t.dim).child(said))))
       .child(v_flex().flex_none().mt(6).pt(6).border_t(1).border_color(t.border).children(second.map(draw)));
   }

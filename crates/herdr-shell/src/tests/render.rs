@@ -2299,6 +2299,114 @@ export default class PointerRebuild extends View {
     assert!(tree(&mut context).contains("Click function: false"));
 }
 
+/// The pointer rests on an element; a menu opens over it, a key takes over, a press
+/// moves. Each end of the hover is told, or the look of it would stay for good.
+#[gpui::test]
+fn a_hover_ends_when_something_covers_the_element_or_a_key_takes_over_but_not_in_a_press(cx: &mut TestAppContext) {
+    use gpui::{AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement as _, Render, Styled as _, Window, div, prelude::FluentBuilder as _};
+
+    struct Host { mods: Entity<ScriptView>, covered: bool }
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().relative().size_full().child(self.mods.clone())
+                .when(self.covered, |host| host.child(div().absolute().inset_0().occlude()))
+        }
+    }
+    cx.update(crate::init);
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let view_type = runtime.load_source("hovered.js", r#"
+import { View, div } from "gpui-kit";
+export default class Hovered extends View {
+  init() { this.told = []; }
+  render() {
+    return div().id("tab").w(100).h(40).on_click(() => {})
+      .on_hover((hovered, cx) => { this.told.push(hovered); cx.notify(); })
+      .child(`told: ${this.told.join()};`);
+  }
+}
+"#).expect("load");
+    let (host, context) = cx.add_window_view(|window, cx| {
+        let object = runtime.instantiate(&view_type, window, cx).expect("instantiate");
+        Host { mods: cx.new(|_| ScriptView::new(runtime.clone(), object)), covered: false }
+    });
+    let settle = |context: &mut VisualTestContext| for _ in 0..3 {
+        context.run_until_parked();
+        context.update(|window, cx| { window.refresh(); window.draw(cx).clear(cx); });
+    };
+    let told = |context: &mut VisualTestContext| {
+        settle(context);
+        let tree = context.update(|_, cx| host.read(cx).mods.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
+        tree.split("told: ").nth(1).and_then(|rest| rest.split(';').next()).unwrap_or_default().to_owned()
+    };
+    let cover = |context: &mut VisualTestContext, covered: bool| {
+        host.update(context, |host, cx| { host.covered = covered; cx.notify(); });
+        settle(context);
+    };
+    let (inside, away) = (point(px(20.), px(20.)), point(px(20.), px(200.)));
+    settle(context);
+    context.simulate_mouse_move(inside, None, Modifiers::default());
+    assert_eq!(told(context), "true");
+    // It opens under the resting pointer, which leaves while it is there.
+    cover(context, true);
+    assert_eq!(told(context), "true,false");
+    context.simulate_mouse_move(away, None, Modifiers::default());
+    cover(context, false);
+    assert_eq!(told(context), "true,false");
+    // A key hides the pointer's looks until it moves again.
+    context.simulate_mouse_move(inside, None, Modifiers::default());
+    context.simulate_keystrokes("a");
+    assert_eq!(told(context), "true,false,true,false");
+    // A press that moves on the element is still on it; one that leaves is not.
+    context.simulate_mouse_move(inside, None, Modifiers::default());
+    assert_eq!(told(context), "true,false,true,false,true");
+    context.simulate_event(MouseDownEvent { position: inside, button: MouseButton::Left, modifiers: Modifiers::default(), click_count: 1, first_mouse: false });
+    context.simulate_mouse_move(point(px(24.), px(21.)), Some(MouseButton::Left), Modifiers::default());
+    assert_eq!(told(context), "true,false,true,false,true");
+    context.simulate_mouse_move(away, Some(MouseButton::Left), Modifiers::default());
+    assert_eq!(told(context), "true,false,true,false,true,false");
+    context.simulate_event(MouseUpEvent { position: away, button: MouseButton::Left, modifiers: Modifiers::default(), click_count: 1 });
+    assert_eq!(told(context), "true,false,true,false,true,false");
+}
+
+/// A tooltip belongs to its element: a page that opens over that takes it away, also
+/// with the pointer at rest. It is written in the interface's font.
+#[gpui::test]
+fn a_tooltip_goes_when_its_element_is_covered_and_has_the_interfaces_font(cx: &mut TestAppContext) {
+    use gpui::{AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _};
+    use std::time::Duration;
+
+    struct Label;
+    impl Render for Label {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().debug_selector(|| "label".into()).child("label")
+        }
+    }
+    struct Host { covered: bool }
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().relative().size_full()
+                .child(div().id("more").size(px(40.)).tooltip(|_, cx| cx.new(|_| Label).into()))
+                .when(self.covered, |host| host.child(div().absolute().inset_0().occlude()))
+        }
+    }
+    let (host, context) = cx.add_window_view(|_, _| Host { covered: false });
+    let shown = |context: &mut VisualTestContext| {
+        context.run_until_parked();
+        context.update(|window, cx| { window.refresh(); window.draw(cx).clear(cx); });
+        context.debug_bounds("label").is_some()
+    };
+    assert!(!shown(context));
+    context.simulate_mouse_move(point(px(20.), px(20.)), None, Modifiers::default());
+    context.executor().advance_clock(Duration::from_secs(1));
+    assert!(shown(context));
+    host.update(context, |host, cx| { host.covered = true; cx.notify(); });
+    assert!(!shown(context));
+
+    crate::set_ui_font("Interface Test Sans");
+    assert_eq!(crate::style::ui_font().as_deref(), Some("Interface Test Sans"));
+}
+
 #[gpui::test]
 fn flex_elements_dispatch_their_click_handlers(cx: &mut TestAppContext) {
     cx.update(crate::init);

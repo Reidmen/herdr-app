@@ -9,7 +9,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState } from "gpui-base";
 import { exists, readdir, readFile } from "fs/promises";
-import { appHome, commands, layouts, keys, run, theme, themes, settings, props, closeOverlay, openOverlay, shared, window as win } from "herdr";
+import { appHome, commands, layout, layouts, keys, run, theme, themes, settings, props, closeOverlay, openOverlay, shared, window as win } from "herdr";
 import { NAMED, commandIcon, titleOf } from "./command-names.js";
 import { finder, nothing } from "./controls.js";
 import { keycap } from "./menu-panel.js";
@@ -101,11 +101,24 @@ function entryId(name, args) {
     isObject(value) ? Object.fromEntries(Object.keys(value).sort().map((k) => [k, value[k]])) : value)}`;
 }
 
+// Whether the layout shows a block of that mod, which then hears its commands.
+const shows = (node, mod) => Boolean(node) && !node.hidden && (node.content?.mod === mod || (node.children ?? []).some((child) => shows(child, mod)));
+
+const find = (node, id) => (!node || node.id === id ? node ?? null : (node.children ?? []).reduce((found, child) => found ?? find(child, id), null));
+// Whether a command of the sheet-tabs bar ("sheet-tabs.files") does something now: the
+// person has that panel, or it is open and closes.
+function turnsPanel(root, view) {
+  const panel = find(root, "panel"), body = find(root, "panel-body");
+  if (!panel || !body?.children?.some((child) => child.id === view)) return false;
+  return (shared("workspace.panels") ?? ["files", "changes"]).includes(view) || (!panel.hidden && body.active === view);
+}
+
 // Every entry for the state we're in now.
 function entries(mods = []) {
   const known = new Map(commands().map((c) => [c.name, c]));
   const mac = win()?.platform === "macos";
-  const list = NAMED.filter(([n]) => known.has(n))
+  const root = layout(), bar = shows(root, "sheet-tabs");
+  const list = NAMED.filter(([n]) => known.has(n) || (bar && n.startsWith("sheet-tabs.") && turnsPanel(root, n.slice("sheet-tabs.".length))))
     .filter(([n]) => !(mac && n.startsWith("window.")))
     .map(([name, args, group, title, words]) => ({ name, args, group, title, words }));
   const shown = layouts();

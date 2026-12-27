@@ -1,6 +1,7 @@
 // The controls a page or a dialog is made of, each drawn once: the control that
-// picks one view of a few, the switch, the field to find something in, the
-// field to write in, and what stands where there is nothing to show. Mods that need one carry copies of shared/controls.js.
+// picks one view of a few, the switch, the value with a step down and up, the
+// field to find something in, the field to write in, and what stands where there
+// is nothing to show. Mods that need one carry copies of shared/controls.js.
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Button, Input } from "gpui-base";
 
@@ -32,11 +33,23 @@ export function segmented(t, id, options, current, select, { wide = false, off =
 export function toggle(t, id, label, on, onClick) {
   return Button.new(id).flex().flex_none().w(48).h(28).p(3).items_center().rounded(14)
     .bg(on ? t.solid : t.float_border ?? t.border)
-    .when(on, (el) => el.justify_end())
+    .when(on, (el) => el.justify_end()).when(!on, (el) => el.justify_start())
     .role("switch").selected(on).accessibility_label(label).disabled(!onClick)
     .when(Boolean(onClick), (el) => el.cursor_pointer().focus_ring(t.ring).on_click(onClick))
     .when(!onClick, (el) => el.opacity(0.55))
     .child(div().size(22).flex_none().rounded(11).bg("#ffffff"));
+}
+
+// A value that goes down and up by a step, 28 high. font: the numbers' own.
+export function stepper(t, id, value, onMinus, onPlus, { font } = {}) {
+  const end = (key, name, action) => Button.new(`${id}-${key}`).flex().flex_none().size(26).items_center().justify_center().rounded(13)
+    .accessibility_label(name).tooltip(name).cursor_pointer().focus_ring(t.ring, -2).active((s) => s.opacity(0.7))
+    .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(action)
+    .child(svg(drawing(key)).size(16).flex_none().text_color(t.muted));
+  return h_flex().id(id).flex_none().h(28).px(1).items_center().rounded(14).bg(t.control ?? t.raised)
+    .child(end("minus", "Decrease", onMinus))
+    .child(div().w(50).flex().justify_center().text_size(12.5).when(Boolean(font), (el) => el.font_family(font)).text_color(t.foreground).child(value))
+    .child(end("plus", "Increase", onPlus));
 }
 
 // Where something is looked for, 38 high: always at the top of what it filters.

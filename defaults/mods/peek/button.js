@@ -64,7 +64,7 @@ export function pill(t, id, icon, label, action, { kind = "neutral", small = fal
 
 // An icon alone: its name is its tooltip and what is read out. size: 32, or 28
 // in a pane header. glyph: the icon's size. on: what it opens is open. over: a
-// ground while the pointer is on it, for a style that has one; flat has none.
+// ground while the pointer is on it, for a layout that wants one.
 export function circle(t, id, icon, name, action, { size = 32, glyph = 20, on = false, off = false, over = null, passive = false } = {}) {
   const ink = off ? t.disabled ?? t.dim : on ? t.foreground : t.muted;
   return pressable(t, id, name, action, on ? t.raised : CLEAR, over, { off, passive })

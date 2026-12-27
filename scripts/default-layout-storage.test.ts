@@ -6,19 +6,16 @@ const load = (mod: string, file: string, name: string, bindings = {}) => loadMod
 async function harness() {
   const data = new Map<string, string>();
   const tasks: Promise<void>[] = [];
-  const labels: string[][] = [];
   const actions: unknown[] = [];
   const after = new Map<number, ((context: unknown) => void)[]>();
-  const delay = Promise.withResolvers<void>();
   const globals = {
-    View: class {}, checking: () => false, props: () => null, window: () => null, shared: () => null, exec: async () => ({ code: 1 }), ScrollHandle: { new: () => ({}) },
+    View: class {}, nextCommand: () => new Promise(() => {}), checking: () => false, props: () => null, window: () => null, shared: () => null, exec: async () => ({ code: 1 }), ScrollHandle: { new: () => ({}) },
     localStorage: {
       getItem: (key: string) => data.get(key),
       setItem: (key: string, value: string) => data.set(key, value),
     },
     run: (...args: unknown[]) => actions.push(args),
     agents: () => [], terminals: () => [], machines: () => [], Keeper: class { count() {} },
-    hc: async (args: string[]) => { labels.push(args); await delay.promise; return { code: 0 }; },
   };
   const cx = {
     notify() {},
@@ -31,7 +28,7 @@ async function harness() {
   const AgentList = await load("sheet-side", "agents.js", "AgentList", globals);
   const Tabs = await load("sheet-tabs", "main.js", "Tabs", globals);
   return {
-    data, labels, actions, cx, release: delay.resolve,
+    data, actions, cx,
     agents: () => new AgentList(cx, true),
     tabs() { const view = new Tabs(); view.init(undefined, cx); return view; },
     expire(ms: number) { const callbacks = after.get(ms) ?? []; after.delete(ms); for (const call of callbacks) call(cx); },
@@ -78,27 +75,13 @@ test("closing a panel that is unavailable in this layout preserves its saved cho
   expect(JSON.parse(h.data.get("panels")!)).toEqual({ s1: "files", s2: "prs" });
 });
 
-test("expiring optimistic feedback cannot drop an unpin queued behind a slow pin", async () => {
+test("a pin saved by an older version is written again until the core says it has it", async () => {
   const h = await harness();
+  h.data.set("agents.pendingPins", '["cloud/t1"]');
   const list = h.agents();
-  const agent = { address: "cloud/t1", pinned: false };
-  list.togglePin(agent, h.cx);
-  list.togglePin(agent, h.cx);
-  h.expire(4000);
-  expect(h.labels).toEqual([["label", "cloud/t1", "herdr.pinned=1"]]);
-  h.release();
-  await h.settled();
-  expect(h.labels).toEqual([["label", "cloud/t1", "herdr.pinned=1"], ["label", "cloud/t1", "herdr.pinned="]]);
-});
-
-test("a click after feedback expires follows the pin state shown by the row", async () => {
-  const h = await harness();
-  const list = h.agents();
-  const agent = { address: "cloud/t1", pinned: true };
-  list.togglePin(agent, h.cx);
-  h.expire(4000);
-  list.togglePin(agent, h.cx);
-  h.release();
-  await h.settled();
-  expect(h.labels).toEqual([["label", "cloud/t1", "herdr.pinned="], ["label", "cloud/t1", "herdr.pinned="]]);
+  list.restorePins([{ address: "cloud/t1", state: "live", labels: {} }]);
+  list.restorePins([{ address: "cloud/t1", state: "live", labels: {} }]);
+  expect(h.actions).toEqual([["terminal.pin", { terminal: "cloud/t1", pinned: true }]]);
+  list.restorePins([{ address: "cloud/t1", state: "live", labels: { "herdr.pinned": "1" } }]);
+  expect(JSON.parse(h.data.get("agents.pendingPins")!)).toEqual([]);
 });

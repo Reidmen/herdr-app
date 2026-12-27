@@ -47,8 +47,8 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    AppContext as _, Bounds, Context, IntoElement, MouseButton, ParentElement, Pixels, Render,
-    SharedString, StatefulInteractiveElement, Styled as _, Window,
+    prelude::FluentBuilder as _, AppContext as _, Bounds, Context, IntoElement, MouseButton, ParentElement, Pixels, Render,
+    SharedString, StatefulInteractiveElement, Styled as _, Window, px,
 };
 use gpui_base::{ElementExt as _, Theme, Tooltip, TooltipRequest};
 
@@ -63,7 +63,12 @@ use crate::{materialize::Behavior, root::ShellRoot, spec::Component};
 /// a tooltip left up across a theme switch repaints in the new palette.
 struct TooltipLabel {
     text: SharedString,
+    /// HERDR: at the pointer, not beside its trigger: it starts under what is pointed at.
+    at_pointer: bool,
 }
+
+/// From the pointer down to a label shown there, clear of the line the pointer is on.
+const UNDER_POINTER: f32 = 16.;
 
 impl Render for TooltipLabel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -75,6 +80,7 @@ impl Render for TooltipLabel {
             // between the two, and it belongs to the content because the
             // positioner has no spacing of its own.
             .m(spacing.xs)
+            .when(self.at_pointer, |label| label.mt(px(UNDER_POINTER)))
             .px(spacing.sm)
             .py(spacing.xxs)
             .bg(colors.surface)
@@ -83,6 +89,7 @@ impl Render for TooltipLabel {
             .border_color(colors.border)
             .rounded(radius.md)
             .text_sm()
+            .when_some(crate::style::ui_font(), |label, family| label.font_family(family))
             .child(self.text.clone())
     }
 }
@@ -102,7 +109,7 @@ where
 
     // HERDR: embedded mods have an AppWindow root, so use GPUI's window-owned tooltip.
     if window.root::<ShellRoot>().flatten().is_none() {
-        return element.tooltip(move |_, cx| cx.new(|_| TooltipLabel { text: text.clone() }).into());
+        return element.tooltip(move |_, cx| cx.new(|_| TooltipLabel { text: text.clone(), at_pointer: true }).into());
     }
 
     // The trigger's own box, written during prepaint and read when the pointer
@@ -130,7 +137,7 @@ where
             // closure once per frame, so constructing the view inside it would
             // create — and strand — a fresh entity on every frame the tooltip
             // is up.
-            let label = cx.new(|_| TooltipLabel { text: text.clone() });
+            let label = cx.new(|_| TooltipLabel { text: text.clone(), at_pointer: false });
             let request =
                 TooltipRequest::new(trigger_bounds.get(), move |_, _| label.clone().into());
             overlay.update(cx, |overlay, cx| overlay.request_show(request, window, cx));

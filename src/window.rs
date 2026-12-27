@@ -106,6 +106,11 @@ fn traffic_light_divider_inset(n: &Node, axis: Axis, index: usize, macos: bool, 
     }).reduce(f32::min).unwrap_or(0.0)
 }
 
+/// The title of every close question: what is closed, by its name where it has one.
+fn close_title(what: &str, name: &str) -> String {
+    if name.is_empty() { format!("Close this {what}?") } else { format!("Close {what} \"{name}\"?") }
+}
+
 fn separator_line(row: bool, width: f32, color: Hsla, top: f32) -> Div {
     div().bg(color)
         .when(row, |d| d.w(px(width)))
@@ -416,6 +421,19 @@ enum Toasted {
     Folded,
 }
 
+/// What is said of the notices that have no card.
+struct Waiting {
+    count: usize,
+    icon: &'static str,
+    tint: &'static str,
+    /// What the number is, in words.
+    about: String,
+    /// All of them are listed now.
+    open: bool,
+    /// The newest has a card beside the count.
+    shown: bool,
+}
+
 struct PendingTerminalChange {
     change: TerminalChange,
     reply: std::sync::mpsc::Receiver<Result<(), String>>,
@@ -640,6 +658,9 @@ pub struct AppWindow {
     toasts_open: Option<Instant>,
     /// The pill has the keyboard.
     toasts_focus: FocusHandle,
+    /// What the layout's bar was told of the notices that wait, and its last press.
+    told_bar: Option<Value>,
+    bar_pressed: Option<Value>,
     /// When the notices' time was last counted.
     toasts_at: Instant,
     /// How far a layout's own notice and a peek stand above the lower edge this frame (`lines_in_corner`).
@@ -805,6 +826,8 @@ impl AppWindow {
             toast_scroll: ScrollHandle::new(),
             toasts_open: None,
             toasts_focus: cx.focus_handle(),
+            told_bar: None,
+            bar_pressed: mods::shared("notices.pressed"),
             toasts_at: Instant::now(),
             corner_lift: px(0.0),
             stay_lifts: Vec::new(),
@@ -1173,17 +1196,46 @@ impl AppWindow {
             self.run("app.settings", json!({ "section": "updates" }), window, cx);
             return;
         }
-        let viewport = window.viewport_size();
-        let width = 880.0_f32.min((f32::from(viewport.width) / settings::zoom() - 24.0).max(1.0));
-        let height = 760.0_f32.min((f32::from(viewport.height) / settings::zoom() - 24.0).max(1.0));
-        let spec = json!({ "mod": "frame-whatsnew", "kind": "window", "width": width, "height": height, "props": { "notes": notes } });
-        self.open_overlay(mods::new_overlay_id(), spec, window, cx);
+        self.show_whats_new(json!(notes), window, cx);
+    }
+
+    fn show_whats_new(&mut self, notes: Value, window: &mut Window, cx: &mut Context<Self>) {
+        // The same notes are shown as they were left; others take the window's place.
+        if let Some((id, shown)) = self.own_window("frame-whatsnew").map(|(id, copy)| (id, copy.inst.props["notes"] == notes)) {
+            if shown && self.show_open_window("frame-whatsnew", cx) { return; }
+            self.close_overlay(&id, window, cx);
+        }
+        self.open_own_window(json!({ "mod": "frame-whatsnew", "width": 880, "height": 760, "props": { "notes": notes } }), window, cx);
+    }
+
+    /// The open window of the app's own mod `name`: its overlay and what it shows.
+    fn own_window(&self, name: &str) -> Option<(String, &Copy)> {
+        self.overlays.iter().filter(|o| o.kind == OverlayKind::Window)
+            .find_map(|o| self.copies.get(&o.slot).filter(|copy| copy.inst.name == name).map(|copy| (o.id.clone(), copy)))
+    }
+
+    /// A screen of the app's own that is open already comes to the front as it was left,
+    /// and is asked to take the keyboard (`focus` from `nextCommand()`): a second one
+    /// over it would keep the keyboard when it closes, and Esc then reaches neither.
+    fn show_open_window(&mut self, name: &str, cx: &mut Context<Self>) -> bool {
+        let Some((id, copy)) = self.own_window(name).map(|(id, copy)| (id, copy.id)) else { return false };
+        self.raise_window(&id, cx);
+        mods::send_command_to(copy, "focus");
+        true
     }
 
     fn open_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.show_open_window("frame-welcome", cx) { return; }
         // A window over the live app (nothing dims), centered and movable:
         // each step changes what's behind it, and a click beside it doesn't end it.
-        let spec = json!({ "mod": "frame-welcome", "kind": "window", "width": 660, "height": 600 });
+        self.open_own_window(json!({ "mod": "frame-welcome", "width": 660, "height": 600 }), window, cx);
+    }
+
+    /// A window of the app's own: it has a dialog's corner, and is never larger than the
+    /// app's window (`render_overlays`), so what it asks stays in reach.
+    fn open_own_window(&mut self, mut spec: Value, window: &mut Window, cx: &mut Context<Self>) {
+        spec["kind"] = json!("window");
+        spec["radius"] = json!(ui::Over::Dialog.corner());
         self.open_overlay(mods::new_overlay_id(), spec, window, cx);
     }
 
@@ -2039,6 +2091,10 @@ impl AppWindow {
                 self.publish_selection(&t.address, window, cx);
             }
         }
+        // What a pane says of a machine that is away depends on the layout's own notice.
+        if !self.away.is_empty() {
+            for t in self.terms.values() { self.tell_term(&t.view, &t.address, cx); }
+        }
 
         // A mod copy lives while its slot is in the layout, hidden or not (an
         // inactive stack child, a hidden column, a pane in another tab), so it
@@ -2799,10 +2855,15 @@ impl AppWindow {
         if let Some((machine, _)) = addr.split_once('/')
             && let Some((state, since_ms)) = self.away.get(machine)
         {
-            return Some(pane_strip::Line::Away { machine: machine.to_owned(), state: *state, since_ms: *since_ms });
+            return Some(pane_strip::Line::Away { machine: machine.to_owned(), state: *state, since_ms: *since_ms, told: self.tells_away() });
         }
         let request = model::Request::of(self.live.get(addr)?)?;
         (request.kind != model::Kind::Error).then_some(pane_strip::Line::Asking(request.kind))
+    }
+
+    /// Whether the layout itself says which machine is away, and why.
+    fn tells_away(&self) -> bool {
+        self.visible().1.iter().any(|(_, inst)| inst.name.starts_with("machine-notice"))
     }
 
     /// Notes which machines can't be reached and since when: the time of the
@@ -4240,7 +4301,7 @@ impl AppWindow {
                     }
                 } else if self.asks_first("space.close", json!({ "id": id }), a.get("confirmed"), doomed, |this, ends| {
                     let name = this.model.space(&id).map(|p| this.model.space_name(p, &home())).unwrap_or_default();
-                    ("Close space?".into(), format!("{name} \u{2014} {}, {}", counted(tabs, "tab"), counted(ends.len(), "program")))
+                    (close_title("space", &name), format!("{}, {}", counted(tabs, "tab"), counted(ends.len(), "program")))
                 }, window, cx) {
                     return;
                 }
@@ -4292,7 +4353,7 @@ impl AppWindow {
                     return self.dispatch("space.close", &args, person, window, cx);
                 }
                 if person && let Some(tab) = self.model.tab(&id) {
-                    let title = match tab.name.as_str() { "" => "Close this tab?".to_owned(), name => format!("Close tab \"{name}\"?") };
+                    let title = close_title("tab", &tab.name);
                     let doomed = self.close_targets(model::addresses(&tab.root));
                     if self.asks_first("tab.close", json!({ "id": id }), a.get("confirmed"), doomed, |_, ends| (title, close_detail(ends)), window, cx) {
                         return;
@@ -4376,10 +4437,7 @@ impl AppWindow {
                 }
                 let addr = self.model.address_of(&pane);
                 if person {
-                    let title = match c.root.find(&pane).and_then(|n| n.title.as_deref()) {
-                        Some(name) => format!("Close {name}?"),
-                        None => "Close this pane?".to_owned(),
-                    };
+                    let title = close_title("pane", c.root.find(&pane).and_then(|n| n.title.as_deref()).unwrap_or_default());
                     let doomed = self.close_targets(addr.iter().cloned().collect());
                     if self.asks_first("pane.close", json!({ "pane": pane }), a.get("confirmed"), doomed, |_, ends| (title, close_detail(ends)), window, cx) {
                         return;
@@ -4807,9 +4865,9 @@ impl AppWindow {
                     return self.fail("from must be person or agent");
                 }
                 // A window, not a dialog: the app stays usable behind it (copy an error, paste it in).
-                let spec = json!({ "mod": "frame-feedback", "kind": "window", "key": "feedback", "width": 680,
+                let spec = json!({ "mod": "frame-feedback", "key": "feedback", "width": 680,
                     "props": { "message": Self::owned(a, "message").unwrap_or_default(), "from": from, "layout": self.layout_name } });
-                self.open_overlay(mods::new_overlay_id(), spec, window, cx);
+                self.open_own_window(spec, window, cx);
                 return;
             }
             "app.settings" => {
@@ -5377,37 +5435,79 @@ impl AppWindow {
         machine.is_some_and(|machine| self.away.contains_key(machine))
     }
 
-    /// The pill for the notices that have no card: how many, and while no card
-    /// says what they are, the state of the newest.
-    fn render_toasts_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Whether a bar on screen shows how many notices wait (its mod says so in shared
+    /// `notices.bar`, as sheet-tabs does): then none are counted in the corner. One that
+    /// a page covers shows nobody anything.
+    fn counted_in_bar(&self) -> bool {
+        let bars = mods::shared("notices.bar").unwrap_or_default();
+        self.visible().1.iter().any(|(slot, inst)| bars[&inst.name] == true && !self.under_page(slot))
+    }
+
+    /// Tells that bar what the pill would say: shared `notices.folded`, null with none.
+    fn tell_bar(&mut self) {
+        let folded = self.toasts_waiting().filter(|_| self.counted_in_bar()).map_or(Value::Null, |w| {
+            json!({ "count": w.count, "icon": format!("mods/workspace-chrome/{}.svg", w.icon), "tint": w.tint, "about": w.about, "open": w.open })
+        });
+        if self.told_bar.as_ref() != Some(&folded) {
+            mods::set_shared("notices.folded".into(), folded.clone());
+            self.told_bar = Some(folded);
+        }
+    }
+
+    /// The bar's count was pressed: it counts up shared `notices.pressed`.
+    fn hear_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pressed = mods::shared("notices.pressed");
+        if pressed == self.bar_pressed { return; }
+        self.bar_pressed = pressed;
+        if self.toasts_waiting().is_some() { self.turn_toasts(window, cx); }
+    }
+
+    /// Opens the list of all that waits, or closes it.
+    fn turn_toasts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.toasts_open.is_some() {
+            self.close_toasts(window, cx);
+        } else {
+            self.toasts_open = Some(Instant::now() + CARD_STAYS);
+            self.toast_scroll.set_offset(Point::default());
+            cx.notify();
+        }
+    }
+
+    /// The notices that have no card: how many, and while no card says what they
+    /// are, the state of the newest. None: nothing waits.
+    fn toasts_waiting(&self) -> Option<Waiting> {
         let toasts = || self.overlays.iter().filter(|o| o.kind == OverlayKind::Toast && !self.out_of_reach(o));
         let open = self.toasts_open.is_some() && toasts().next().is_some();
         let folded = toasts().filter(|o| o.toast == Toasted::Folded).count();
         if folded == 0 && !open { return None; }
         let hidden = || toasts().filter(|o| o.toast == Toasted::Folded);
-        let what = if hidden().all(|o| o.id.starts_with(ALERT)) { "alert" } else { "notice" };
-        let counted = || format!("{} waiting", counted(folded, what));
+        let count = if open { toasts().count() } else { folded };
+        let what = if toasts().filter(|o| open || o.toast == Toasted::Folded).all(|o| o.id.starts_with(ALERT)) { "alert" } else { "notice" };
+        let about = format!("{} waiting", counted(count, what));
         // Something that failed is in there: said first.
         let failed = hidden().any(|o| o.failed).then(|| pane_strip::mark(model::Kind::Error));
-        let pill = if open {
-            ui::pill("toasts-more", "chevron-down", "Show less")
-        } else if folded < toasts().count() {
-            let (icon, tint) = failed.unwrap_or(("layers", "foreground"));
-            ui::pill("toasts-more", icon, format!("{folded} more")).tint(tint).about(counted())
+        let shown = folded < toasts().count();
+        let (icon, tint) = if shown && !open {
+            failed.unwrap_or(("layers", "foreground"))
         } else {
             let state = toasts().next_back().and_then(|o| self.copies.get(&o.slot)).and_then(|c| c.inst.props["state"].as_str());
             let kind = [model::Kind::Permission, model::Kind::Question, model::Kind::SignIn, model::Kind::NeedsYou, model::Kind::Error].into_iter().find(|k| Some(k.state()) == state);
-            let (icon, tint) = failed.unwrap_or_else(|| kind.map_or(("layers", "foreground"), pane_strip::mark));
-            ui::pill("toasts-more", icon, folded.to_string()).tint(tint).about(counted())
+            failed.unwrap_or_else(|| kind.map_or(("layers", "foreground"), pane_strip::mark))
+        };
+        Some(Waiting { count, icon, tint, about, open, shown })
+    }
+
+    /// The pill that counts them in the corner, for a layout without a bar that does.
+    fn render_toasts_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let waiting = self.toasts_waiting().filter(|_| !self.counted_in_bar())?;
+        let pill = if waiting.open {
+            ui::pill("toasts-more", "chevron-down", "Show less")
+        } else {
+            let label = if waiting.shown { format!("{} more", waiting.count) } else { waiting.count.to_string() };
+            ui::pill("toasts-more", waiting.icon, label).tint(waiting.tint).about(waiting.about)
         };
         let pill = pill.small().focus(&self.toasts_focus).on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
-            if this.toasts_open.is_some() {
-                this.close_toasts(window, cx);
-            } else {
-                this.toasts_open = Some(Instant::now() + CARD_STAYS);
-                this.toast_scroll.set_offset(Point::default());
-                cx.notify();
-            }
+            this.turn_toasts(window, cx);
             // A click is no reason to take the keyboard from the terminal.
             if !ev.is_keyboard() { this.refocus(window, cx); }
         }));
@@ -5529,7 +5629,10 @@ impl AppWindow {
                 self.tell_note(&terminal, cx);
             }
             Request::Refresh => self.refresh_mods(cx),
-            Request::Changed => self.refresh_snapshot_mods(cx),
+            Request::Changed => {
+                self.hear_bar(window, cx);
+                self.refresh_snapshot_mods(cx);
+            }
             Request::Control { cmd, reply } => {
                 let mut reply = Some(reply);
                 let value = if let Some(name) = cmd.get("do").and_then(Value::as_str) {
@@ -6336,8 +6439,8 @@ impl AppWindow {
         let hovered = self.divider_window_hovered && self.drag.is_none()
             && hover_key.as_ref().is_some_and(|key| self.divider_hover.contains(key));
         let dragging = resizable && self.drag.as_ref().is_some_and(|d| d.container == n.id && d.index == index && d.axis == axis);
-        // With no space open the flat style has nothing over the work area to part from it.
-        let bare = !row && ui::flat() && self.model.spaces.is_empty();
+        // With no space open there is nothing over the work area to part from it.
+        let bare = !row && self.model.spaces.is_empty();
         let line = n.divider.as_ref().filter(|_| !bare).map(|d| (d.width * zoom, c(d.color_for(hovered, dragging))));
         let width = pane_size::separator_width(n, gap) * zoom;
         let mut sep = div().flex_none().relative().flex().items_center().justify_center();
@@ -6500,7 +6603,12 @@ impl AppWindow {
             let id = o.id.clone();
             // Up to 1: a share of the window (terminals in overlays want room, not px).
             let span = |v: f32, full: Pixels| if v <= 1.0 { full * v } else { settings::z(v) };
-            let (w, h) = (span(o.size.width, viewport.width), span(o.size.height, viewport.height));
+            let (mut w, mut h) = (span(o.size.width, viewport.width), span(o.size.height, viewport.height));
+            // The app's own windows keep their foot, with what can be done there, in any window.
+            let most = (o.frame && o.kind == OverlayKind::Window).then(|| viewport.map(|side| (side - settings::z(24.0)).max(px(1.0))));
+            if let Some(most) = most {
+                (w, h) = (w.min(most.width), h.min(most.height));
+            }
             // 0: as wide or tall as its content, for a window and a menu.
             let sized = |v: f32| v > 0.0 || !matches!(o.kind, OverlayKind::Window | OverlayKind::Popup);
             let content = match &o.layout {
@@ -6523,6 +6631,7 @@ impl AppWindow {
                 .when(o.layout.is_none() && o.kind.modal_keys(), |d| d.key_context("Overlay"))
                 .when(sized(o.size.width), |d| d.w(w))
                 .when(sized(o.size.height), |d| if o.fit { d.max_h(h) } else { d.h(h) })
+                .when_some(most.filter(|_| !sized(o.size.height)), |d, most| d.max_h(most.height))
                 .when(!o.bare, |d| {
                     ui::frame(d, o.kind.over(), o.corner.then_some("float_border"), o.radius, o.dim)
                 })
@@ -7460,6 +7569,7 @@ impl Render for AppWindow {
         crate::bench::frame_start();
         crate::terminal::next_frame();
         window.set_rem_size(px(settings::ui_font_size()));
+        self.tell_bar();
         self.corner_lift = self.lines_in_corner(window.viewport_size(), px(0.0), cx);
         self.stay_lifts = self.staying(cx);
         self.notices_at = self.notices_from(window.viewport_size(), cx);
@@ -8452,8 +8562,152 @@ mod tests {
         assert!(cx.debug_bounds("empty-new-terminal").is_some(), "one click to a terminal");
         // The next start is no first one either, and the tour is there when asked for.
         assert_eq!(crate::mods::shared("frame.welcomed"), Some(json!("not_shown")));
-        view.update_in(cx, |this, window, cx| this.run("app.welcome", json!({}), window, cx));
-        view.update(cx, |this, _| assert_eq!(this.overlays.len(), 1));
+        let welcome = |cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |this, window, cx| this.run("app.welcome", json!({}), window, cx));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            view.update(cx, |this, _| this.overlays.iter().map(|o| o.id.clone()).collect::<Vec<_>>())
+        };
+        let first = welcome(cx);
+        assert_eq!(first.len(), 1);
+        // Asked for again it is the same one, in front, and has the keyboard again: Esc ends it.
+        view.update_in(cx, |this, window, cx| this.open_overlay("other".into(), json!({ "kind": "window", "mod": "none", "width": 90, "height": 90 }), window, cx));
+        cx.update(|window, cx| window.blur(cx));
+        assert_eq!(welcome(cx), ["other".to_owned(), first[0].clone()]);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        view.update(cx, |this, _| assert_eq!(this.overlays.iter().map(|o| &*o.id).collect::<Vec<_>>(), ["other"]));
+        // In a low window the app's own windows are as large as it lets them, with their foot
+        // in sight; they have a dialog's corner, and a mod's window keeps its own.
+        let bounds = |cx: &mut gpui::VisualTestContext, id: &str| {
+            for _ in 0..3 { cx.run_until_parked(); cx.update(|window, cx| { window.refresh(); window.draw(cx).clear(cx); }); }
+            view.update(cx, |this, _| (this.bounds.borrow()[&format!("overlay:{id}")], this.overlays.iter().find(|o| o.id == id).unwrap().radius))
+        };
+        let (px, size) = (gpui::px, gpui::size);
+        cx.simulate_resize(size(px(1280.0), px(800.0)));
+        view.update_in(cx, |this, window, cx| this.close_overlay("other", window, cx));
+        for (command, wide) in [("app.welcome", size(px(660.0), px(600.0))), ("app.feedback", size(px(680.0), px(650.0)))] {
+            view.update_in(cx, |this, window, cx| { this.run_as(command, json!({}), false, window, cx); });
+            let id = view.update(cx, |this, _| this.overlays[0].id.clone());
+            let (at, radius) = bounds(cx, &id);
+            assert!((at.size.width - wide.width).abs() <= px(2.0) && (at.size.height - wide.height).abs() <= px(2.0), "{command}: {at:?}");
+            assert_eq!(radius, Some(super::ui::Over::Dialog.corner()));
+            cx.simulate_resize(size(px(640.0), px(560.0)));
+            let (at, _) = bounds(cx, &id);
+            assert!(at.origin.x >= px(0.0) && at.origin.y >= px(0.0) && at.right() <= px(640.0) && at.bottom() <= px(560.0), "{command}: {at:?}");
+            cx.simulate_resize(size(px(1280.0), px(800.0)));
+            view.update_in(cx, |this, window, cx| this.close_overlay(&id, window, cx));
+        }
+    }
+
+    #[test]
+    fn whats_new_is_reused_for_the_same_notes_and_replaced_for_others() {
+        in_own_process("whats_new_twice");
+    }
+
+    #[gpui::test]
+    fn whats_new_twice(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("whats_new_twice") { return; }
+        let (view, cx) = open_window(cx, "unused", "", json!({ "id": "root", "type": "block", "content": { "tab": "active" } }));
+        let ask = |cx: &mut gpui::VisualTestContext, version: &str| {
+            let notes = json!([{ "version": version, "date": "2026-12-27", "items": [] }]);
+            view.update_in(cx, |this, window, cx| this.show_whats_new(notes, window, cx));
+            cx.run_until_parked();
+            view.update(cx, |this, _| {
+                let open: Vec<_> = this.overlays.iter().filter(|o| this.copies.get(&o.slot).is_some_and(|c| c.inst.name == "frame-whatsnew")).collect();
+                assert_eq!(open.len(), 1);
+                (open[0].id.clone(), this.copies[&open[0].slot].inst.props["notes"][0]["version"].clone())
+            })
+        };
+        let first = ask(cx, "1.0.0");
+        assert_eq!(ask(cx, "1.0.0"), first);
+        // An update came meanwhile: its notes, in a window of their own, not the old ones.
+        let next = ask(cx, "1.1.0");
+        assert!(next.0 != first.0 && next.1 == "1.1.0", "{next:?}");
+    }
+
+    #[test]
+    fn a_bar_that_counts_what_waits_takes_the_count_out_of_the_corner() {
+        in_own_process("count_in_bar");
+    }
+
+    #[gpui::test]
+    fn count_in_bar(cx: &mut gpui::TestAppContext) {
+        use gpui::px;
+        use serde_json::{Value, json};
+        if !running_alone("count_in_bar") { return; }
+        let bar = r#"import { View, div } from "gpui-kit";
+export default class Bar extends View { render() { return div().size_full(); } }
+"#;
+        let layout = |mods: &str| json!({ "id": "root", "type": "column", "children": [
+            { "id": "bar", "type": "block", "size": { "px": 46 }, "content": { "mod": mods } }, { "id": "main", "type": "block", "content": { "tab": "active" } } ] });
+        let (view, cx) = open_window(cx, "bar", bar, layout("bar"));
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        std::fs::write(crate::mods::app_dir().join("layouts/plain.json"), layout("none").to_string()).unwrap();
+        crate::mods::set_shared("notices.bar".into(), json!({ "bar": true }));
+        let settle = |cx: &mut gpui::VisualTestContext| for _ in 0..4 {
+            cx.run_until_parked();
+            cx.update(|window, cx| { window.refresh(); window.simulate_next_frame(cx); window.draw(cx).clear(cx); });
+        };
+        let told = || crate::mods::shared("notices.folded").unwrap_or_default();
+        let cards = |cx: &mut gpui::VisualTestContext| ["overlay-alert:t1", "overlay-alert:t2"].into_iter().filter(|id| cx.debug_bounds(id).is_some()).count();
+        settle(cx);
+        assert_eq!(told(), Value::Null);
+        view.update_in(cx, |this, window, cx| {
+            for (id, state) in [("alert:t1", "permission"), ("alert:t2", "signin")] {
+                this.open_overlay(id.into(), json!({ "kind": "toast", "notification": { "state": state, "name": "Flaky test" } }), window, cx);
+            }
+        });
+        settle(cx);
+        // The newest has its card in the corner; the bar counts the other.
+        assert_eq!((cards(cx), told()["count"].clone(), cx.debug_bounds("toasts-more")), (1, json!(1), None));
+        view.update_in(cx, |this, _, cx| { for o in &mut this.overlays { o.toast = super::Toasted::Folded; } cx.notify(); });
+        settle(cx);
+        assert_eq!(told(), json!({ "count": 2, "icon": "mods/workspace-chrome/key-filled.svg", "tint": super::pane_strip::mark(crate::model::Kind::SignIn).1, "about": "2 alerts waiting", "open": false }));
+        assert_eq!((cards(cx), cx.debug_bounds("toasts-more")), (0, None));
+        // A page that covers the bar has the count in the corner, where a press still opens
+        // the list, and ends above it. One beside the bar leaves it there.
+        let height = cx.update(|window, _| window.viewport_size().height);
+        for (over, covered) in [(Value::Null, true), (json!("bar"), true), (json!("main"), false)] {
+            view.update_in(cx, |this, window, cx| this.open_overlay("page".into(), json!({ "kind": "page", "mod": "none", "over": over }), window, cx));
+            settle(cx);
+            let (pill, foot) = (cx.debug_bounds("toasts-more"), cx.debug_bounds("page-foot"));
+            assert_eq!((pill.is_some(), foot.is_some(), told().is_null()), (covered, covered && over.is_null(), covered), "{over}");
+            let body = cx.debug_bounds("page-body").unwrap();
+            if let (Some(pill), Some(foot)) = (pill, foot) {
+                assert_eq!(pill.bottom(), height - px(16.0));
+                assert!(body.bottom() < pill.top() && foot.top() == body.bottom(), "{body:?} {foot:?} {pill:?}");
+                cx.simulate_click(pill.center(), gpui::Modifiers::default());
+                settle(cx);
+                assert_eq!(cards(cx), 2, "the list is there on a page too");
+                view.update_in(cx, |this, window, cx| this.close_toasts(window, cx));
+            } else if !covered {
+                assert_eq!(body.bottom(), height, "nothing is taken from it");
+            }
+            view.update_in(cx, |this, window, cx| this.close_overlay("page", window, cx));
+            settle(cx);
+            assert_eq!((cx.debug_bounds("toasts-more"), told()["count"].clone()), (None, json!(2)));
+        }
+        // A press on the bar's count lists them in the corner, the next one folds them.
+        let press = |n: u32, cx: &mut gpui::VisualTestContext| {
+            crate::mods::set_shared("notices.pressed".into(), json!(n));
+            settle(cx);
+            (cards(cx), told()["open"].clone(), told()["count"].clone())
+        };
+        assert_eq!(press(1, cx), (2, json!(true), json!(2)));
+        assert_eq!(press(2, cx), (0, json!(false), json!(2)));
+        // A bar with no room for it, or a layout without one, leaves the count to the corner.
+        crate::mods::set_shared("notices.bar".into(), json!({ "bar": false }));
+        settle(cx);
+        assert!(cx.debug_bounds("toasts-more").is_some_and(|at| at.bottom() == height - px(16.0)));
+        assert_eq!(told(), Value::Null);
+        crate::mods::set_shared("notices.bar".into(), json!({ "bar": true }));
+        settle(cx);
+        assert!(cx.debug_bounds("toasts-more").is_none());
+        view.update_in(cx, |this, window, cx| this.run("layout.switch", json!({ "name": "plain" }), window, cx));
+        settle(cx);
+        assert!(cx.debug_bounds("toasts-more").is_some());
     }
 
     #[test]
@@ -9002,7 +9256,7 @@ export default class Card extends View {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("empty-new-terminal").is_some(), "New terminal");
-        // In Flat it is in the window's middle, as the guide has it, though a bar is over it.
+        // It is in the window's middle, as the guide has it, though a bar is over it.
         view.update_in(cx, |this, _, cx| {
             this.chrome = serde_json::from_value(json!({ "id": "root", "type": "column", "children": [
                 { "id": "tabs", "type": "block", "size": { "px": 46 }, "content": { "mod": "machine-add" } },
@@ -9011,16 +9265,10 @@ export default class Card extends View {
             this.option_projection = None;
             cx.notify();
         });
-        let before = crate::settings::get();
-        for (line, down) in [(crate::layout::PaneLine::Flat, 0.0), (crate::layout::PaneLine::default(), 23.0)] {
-            crate::settings::set(crate::settings::Settings { pane_line: line, ..(*before).clone() });
-            cx.update(|window, _| window.refresh());
-            cx.run_until_parked();
-            let words = cx.debug_bounds("nothing-running").unwrap();
-            let middle = cx.update(|window, _| window.viewport_size().height / 2.0);
-            assert!((words.center().y - middle - gpui::px(down)).abs() <= gpui::px(1.0), "{line:?}: {words:?} in {middle:?}");
-        }
-        crate::settings::set((*before).clone());
+        cx.run_until_parked();
+        let words = cx.debug_bounds("nothing-running").unwrap();
+        let middle = cx.update(|window, _| window.viewport_size().height / 2.0);
+        assert!((words.center().y - middle).abs() <= gpui::px(1.0), "{words:?} in {middle:?}");
         let connect = cx.debug_bounds("empty-connect").expect("Connect a machine");
         cx.simulate_click(connect.center(), gpui::Modifiers::default());
         cx.run_until_parked();
@@ -10908,7 +11156,7 @@ export default class extends View {
             let asked = press(&view, cx, "space.close", space.clone()).unwrap_or_else(|| panic!("{name} was ended unasked"));
             assert_eq!((&asked["ends"][0]["name"], &asked["ends"][0]["terminal"]), (&json!(name), &json!("t2")), "it leads the list");
             assert_eq!(asked["ends"].as_array().unwrap().len(), 3, "all that ends is listed");
-            assert_eq!(asked["detail"], "one \u{2014} 2 tabs, 3 programs", "what is counted is what is listed");
+            assert_eq!(asked["detail"], "2 tabs, 3 programs", "what is counted is what is listed");
             answer(&view, cx, false);
         }
         // Not listed at all: nobody knows what it runs.
@@ -11036,7 +11284,8 @@ export default class extends View {
         assert_eq!(asked["ends"], json!([{ "terminal": "t1", "name": "Claude Code", "state": "working", "helper": false, "runs": true, "process": "7 Claude", "command": super::command_mark(Some("Claude Code"), &["/bin/zsh".into()]), "held": true }]));
         assert!(shown(cx, "t1"), "nothing ends before the answer");
         rename(cx, Some("retry fix"));
-        assert_eq!(names(&press(&view, cx, "pane.close", pane.clone()).unwrap()), ["Claude Code (retry fix)"]);
+        let named = press(&view, cx, "pane.close", pane.clone()).unwrap();
+        assert_eq!((&named["title"], names(&named)), (&json!("Close pane \"retry fix\"?"), vec!["Claude Code (retry fix)"]));
         rename(cx, None);
         // Keep running: the question goes and nothing ran.
         answer(&view, cx, false);
@@ -11054,7 +11303,7 @@ export default class extends View {
 
         // A space names the agents, asking ones first.
         let asked = press(&view, cx, "space.close", json!({ "id": "s1" })).unwrap();
-        assert_eq!((&asked["title"], &asked["detail"]), (&json!("Close space?"), &json!("one \u{2014} 2 tabs, 3 programs")));
+        assert_eq!((&asked["title"], &asked["detail"]), (&json!("Close space \"one\"?"), &json!("2 tabs, 3 programs")));
         assert_eq!(names(&asked)[..2], ["Codex (Migrate schema)", "Claude Code"]);
 
         // End Task in Herdr 98 is this command.
@@ -11616,11 +11865,23 @@ export default class extends View {
             this.live.insert("vps/t1".into(), asks("auth"));
             let gone = [json!({ "name": "vps", "state": "unreachable", "since_ms": 5000 })];
             this.note_away(&gone);
-            let away = |state, since_ms| Some(Line::Away { machine: "vps".into(), state, since_ms });
+            let away = |state, since_ms| Some(Line::Away { machine: "vps".into(), state, since_ms, told: false });
             assert_eq!(this.pane_line("vps/t1"), away(AwayState::Offline, 5000), "what it asked may be old");
             // Retrying doesn't move the time of the break.
             this.note_away(&[json!({ "name": "vps", "state": "connecting", "since_ms": 9000 })]);
             assert_eq!(this.pane_line("vps/t1"), away(AwayState::Reconnecting, 5000));
+            // Which machine and why is said once: by the layout's notice while it is there, else here.
+            let float = |hidden: bool| json!({ "id": "root", "type": "block", "content": { "tab": "active" }, "floating": [{ "id": "n", "hidden": hidden, "content": { "mod": "machine-notice" } }] });
+            let told = |this: &mut super::AppWindow, layout: serde_json::Value| {
+                this.chrome = serde_json::from_value(layout).unwrap();
+                this.option_projection = None;
+                matches!(this.pane_line("vps/t1"), Some(Line::Away { told: true, .. }))
+            };
+            assert_eq!([float(false), float(true)].map(|layout| told(this, layout)), [true, false]);
+            for (name, says) in [("main", true), ("terminals", false)] {
+                let text = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("defaults/layouts/{name}.json"))).unwrap();
+                assert_eq!(told(this, serde_json::from_str(&text).unwrap()), says, "{name}");
+            }
             this.note_away(&[json!({ "name": "vps", "state": "connected", "since_ms": 9500 })]);
             assert_eq!(this.pane_line("vps/t1"), Some(Line::Asking(crate::model::Kind::SignIn)));
         }));

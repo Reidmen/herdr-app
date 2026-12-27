@@ -130,7 +130,7 @@ function drawn(mod: string, name: string, agent: { state: string; kind?: string;
     theme: () => t, settings: () => ({ zoom: 1 }), shared: (k: string) => (k === "machine.here" ? "studio" : null), setShared() {}, props: () => ({ pane: "p1", terminal: "t1", overlay: "o" }),
     agents: () => [{ address: "t1", pane: "p1", tab: "c1", space: "s", space_name: "lumen-api", program: claude, title: "Flaky test", pane_name: null, seq: 1, since: NOW, status: agent.state, focused: true }],
     terminals: () => [t1], panes: () => [{ pane: "p1", tab: "c1", terminal: "t1", program: claude, title: "Flaky test", focused: true, cwd: "/w" }],
-    spaces: () => [space], machines: () => [{ name: null, layout: "ready" }], focused: () => ({ pane: "p1", agent: "t1" }), layoutOptions: () => ({ style: "flat" }), layout: () => null,
+    spaces: () => [space], machines: () => [{ name: null, layout: "ready" }], focused: () => ({ pane: "p1", agent: "t1" }), layoutOptions: () => ({}), layout: () => null,
     keys: () => [], window: () => ({ visible: true }), checking: () => true, home: () => "/home/me", run() {}, openOverlay() {}, closeOverlay() {}, setAgentOrder() {}, hc() {}, updates: () => ({ app: {}, mode: "auto" }),
     knownAgents: async () => [], PathBuilder: { fill: () => ({ move_to() { return this; }, line_to() { return this; }, close() { return this; }, build() {} }) }, Background: { linear_gradient() {} },
     globalThis: { window: { paint_path: () => el("path") } }, localStorage: { getItem: () => null, setItem() {} }, ...more,
@@ -147,7 +147,7 @@ const M3 = loadMod("defaults/mods/menu/menu-panel.js", "{ menuRow, menuPanel, me
 const item = { label: "Rename pane", icon: "pencil", hint: "F2", action() {} };
 // An agent the person stopped: its turn is marked, so it reads Idle.
 const stopped = { terminals: () => [{ address: "t1", title: "Flaky test", state: "live", turn: 1, labels: { "herdr.stopped": "1" }, program: claude, report: { state: "idle" } }] };
-const list = (agent: any, more = {}) => { const L = drawn("sheet-side/agents.js", "AgentList", agent, more); return new L(cx, false).flatList(t); };
+const list = (agent: any, more = {}) => { const L = drawn("sheet-side/agents.js", "AgentList", agent, more); return new L(cx, false).drawList(t); };
 const asking = { state: "blocked", kind: "permission", msg: "Edit tests/test_retry.py" };
 
 const SURFACES: [string, () => Record<string, unknown>, Record<string, unknown>][] = [
@@ -168,7 +168,7 @@ const SURFACES: [string, () => Record<string, unknown>, Record<string, unknown>]
   ["row's name", () => { const n = saying(list({ state: "error" }), "Flaky test"); return { text: last(n, "text_size"), weight: weightOf(n), ink: inkOf(n) }; }, { text: 14, weight: "medium", ink: "foreground" }],
   ["row's place", () => { const n = saying(byId(list({ state: "error" }), "agent-t1"), "lumen-api"); return { found: Boolean(n), text: last(kids(byId(list({ state: "error" }), "agent-t1"))[1], "text_size") }; }, { found: true, text: 13 }],
   ["shelf", () => look(t, byId(list({ state: "error" }), "agent-shelf-idle")), { height: 32, left: 12, right: 12, gap: 10, text: 13, ink: "dim", weight: "regular" }],
-  ["Search", () => { const S = drawn("sheet-side/main.js", "SheetSide", asking); return look(t, byId(new S().flatTop(t), "sheet-search")); }, { height: 36, gap: 12, icon: 16, text: 13.5, ink: "muted" }],
+  ["Search", () => { const S = drawn("sheet-side/main.js", "SheetSide", asking); return look(t, byId(new S().searchRow(t), "sheet-search")); }, { height: 36, gap: 12, icon: 16, text: 13.5, ink: "muted" }],
   ["project", () => { const T = drawn("sheet-tabs/main.js", "Tabs", asking); const v = new T(); v.init({}, cx); return look(t, byId(v.render(cx), "sheet-crumb")); }, { gap: 7, icon: 16, text: 14, ink: "dim", weight: "regular" }],
   ["tab on screen", () => { const T = drawn("sheet-tabs/main.js", "Tabs", asking); const v = new T(); v.init({}, cx); return look(t, byId(v.render(cx), "tab-c1")); }, { height: 32, left: 8.5, right: 8.5, gap: 7, icon: 16, text: 14, ink: "foreground", weight: "medium" }],
   ["another tab", () => { const T = drawn("sheet-tabs/main.js", "Tabs", asking); const v = new T(); v.init({}, cx); return look(t, byId(v.render(cx), "tab-c2")); }, { ink: "dim", weight: "regular" }],
@@ -204,12 +204,13 @@ test("New is the guide's sheet: 400 wide, 52 from the top, dimmed, its rows in o
   expect([last(title, "text_size"), weightOf(title)]).toEqual([18, "bold"]);
 });
 
-test("flat's frame is the guide's: the bars 46, a pane header 40 with its line, 290 for the list", () => {
-  const set = JSON.parse(read("defaults/layouts/main.json")).options.style.set.flat;
-  expect([set["sidebar-top"].size.px, set.tabs.size.px]).toEqual([46, 46]);
+test("the frame is the guide's: the bars 46, a pane header 40 with its line, 290 for the list", () => {
+  const layout = JSON.parse(read("defaults/layouts/main.json"));
+  const node = (at: any, id: string): any => (at.id === id ? at : (at.children ?? []).map((c: any) => node(c, id)).find(Boolean));
+  expect([node(layout, "sidebar-top").size.px, node(layout, "tabs").size.px]).toEqual([46, 46]);
+  const pane = node(layout, "main").content.pane;
   // The pane's own line of 1 lies over its header.
-  expect(set.main.content.pane.header.height + 1).toBe(40);
-  // No pane is dimmed: one that isn't in use has a greyer name. Card fades it as before.
-  expect(set.main.content.pane.veil).toBe(null);
-  expect(JSON.stringify(JSON.parse(read("defaults/layouts/main.json")))).toContain('"veil":0.15');
+  expect(pane.header.height + 1).toBe(40);
+  // No pane is dimmed: one that isn't in use has a greyer name.
+  expect(pane.veil).toBeUndefined();
 });

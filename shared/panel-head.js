@@ -1,16 +1,37 @@
 // The head of the panel beside the terminals: which view it shows and of what,
-// on the breadcrumb's line. Flat's bar draws it there, over the panel; else the
-// panel draws it itself. Both carry copies of shared/panel-head.js.
+// on the breadcrumb's line. The sheet-tabs bar draws it there, over a panel that
+// ends where it does; elsewhere the panel draws it itself (inBar tells both).
+// Mods that draw it carry copies of shared/panel-head.js.
 import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { layout, layoutOptions, run, setShared, settings, shared } from "herdr";
+import { layout, run, setShared, settings, shared } from "herdr";
 import { segmented } from "./controls.js";
 
 const VIEWS = [["changes", "Changes", "mods/changes/changes.svg"], ["files", "Files", "folder"]];
 const NOTES = { changes: "working tree" };
 
-// Whether the bar above has the head already.
-export const inBar = () => layoutOptions()?.style === "flat";
+// Whether the bar above has the head: the layout shows a sheet-tabs bar, and the
+// panel ends where that bar does. Beside anything else (a margin, as older
+// layouts have, or a block of the person's) the head would not lie over it.
+export function inBar(root = layout?.()) {
+  // The shown nodes from the root down to the first that `wanted` is.
+  const way = (node, wanted) => {
+    if (!node || node.hidden) return null;
+    if (wanted(node)) return [node];
+    for (const child of node.children ?? []) {
+      const rest = way(child, wanted);
+      if (rest) return [node, ...rest];
+    }
+    return null;
+  };
+  const bar = way(root, (node) => Boolean(node.content?.mod?.startsWith("sheet-tabs")));
+  const panel = way(root, (node) => node.id === "panel");
+  if (!bar || !panel || !way(panel.at(-1), (node) => node.id === "panel-body")) return false;
+  let from = 0;
+  while (bar[from + 1] && bar[from + 1] === panel[from + 1]) from++;
+  return panel[from].type !== "row" && panel.slice(from, -1).every((node, i) =>
+    node.type !== "row" || node.children.filter((child) => !child.hidden).at(-1) === panel[from + i + 1]);
+}
 
 // Whether a panel's mod is on screen, for one whose timers run on while it is
 // closed or behind the other: it reads nothing then. One the layout doesn't hold

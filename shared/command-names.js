@@ -23,6 +23,9 @@ export const NAMED = [
   ["space.next", {}, "Space", "Next space", "workspace"],
   ["space.prev", {}, "Space", "Previous space", "workspace"],
   ["layout.switch", {}, "Layout", "Next layout", "look switch"],
+  // The panel's two views, by the bar that has it: listed while that bar is on screen.
+  ["sheet-tabs.changes", {}, "Layout", "Show or hide Changes", "panel git diff commit"],
+  ["sheet-tabs.files", {}, "Layout", "Show or hide Files", "panel folder tree"],
   ["layout.reset", {}, "Layout", "Reset layout", "new version default restore herdr's"],
   ["layout.clone", {}, "Layout", "Duplicate layout", "clone copy customize"],
   ["mod.clone", {}, "Layout", "Duplicate mod", "clone copy customize"],
@@ -71,6 +74,7 @@ const ICONS = {
   "space.new": "folder", "space.select": "folder", "space.rename": "pencil", "space.close": "x",
   "space.next": "chevron-right", "space.prev": "chevron-left",
   "layout.switch": "layout-dashboard", "layout.toggle": "sidebar", "layout.reset": "rotate-ccw", "layout.clone": "copy-plus", "mod.clone": "copy-plus",
+  "sheet-tabs.changes": "mods/changes/changes.svg", "sheet-tabs.files": "folder",
   "terminal.open": "icons/shell.svg", "terminal.copy": "copy", "terminal.paste": "clipboard", "terminal.paste_image": "image",
   "terminal.search": "search", "terminal.select_all": "text-select", "terminal.select": "text-cursor",
   "terminal.clear_selection": "square-dashed", "terminal.scroll": "chevrons-up-down", "terminal.show": "eye",

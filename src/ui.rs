@@ -2,7 +2,6 @@
 //! action and a key's cap, as the mods' button.js draws them, and the frames
 //! of what lies over a layout. The guide's sizes are here once, tested below.
 
-use crate::layout::PaneLine;
 use crate::settings::{self, color as c, z};
 use gpui::prelude::*;
 use gpui::{
@@ -14,11 +13,6 @@ use gpui_base::motion::{Transition, transition};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
-
-/// Whether the shown layout has the line under a pane in the flat style.
-pub fn flat() -> bool {
-    settings::get().pane_line == PaneLine::Flat
-}
 
 /// A pill's measures: 32 high, or 28 beside a line of text.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -379,20 +373,6 @@ mod tests {
         let (_, cx) = cx.add_window_view(move |_, _| Pills { off, clicks: shown });
         cx.run_until_parked();
         (clicks, cx)
-    }
-
-    #[gpui::test]
-    fn a_ring_turns_smoothly_only_in_the_flat_style(cx: &mut TestAppContext) {
-        let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
-        cx.update(|window, _| window.activate_window());
-        cx.run_until_parked();
-        let before = settings::get();
-        let mut fps = |line: PaneLine| {
-            settings::set(settings::Settings { pane_line: line, ..(*before).clone() });
-            cx.update(|window, _| herdr_shell::spin_fps(window))
-        };
-        assert_eq!([fps(PaneLine::Flat), fps(PaneLine::Card), fps(PaneLine::Flat)], [30.0, 10.0, 30.0]);
-        settings::set((*before).clone());
     }
 
     #[gpui::test]

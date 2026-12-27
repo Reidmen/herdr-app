@@ -53,8 +53,8 @@ impl AppWindow {
         let dragging = self.pane_drag.as_ref().is_some_and(|d| d.pane == pane);
         if self.pane_grip_hover.as_deref() != Some(pane) && !dragging { return None; }
         let pane = pane.to_owned();
-        // Flat draws nothing over a header: the same spot drags, and the pointer says so.
-        let drawn = !(ui::flat() && header.is_some());
+        // Nothing is drawn over a header: the same spot drags, and the pointer says so.
+        let drawn = header.is_none();
         Some(div().id(SharedString::from(format!("grip-{pane}")))
             .absolute().top(settings::z((row - 18.) / 2.)).left(relative(0.5)).ml(-settings::z(14.))
             .w(settings::z(28.)).h(settings::z(18.)).rounded(settings::z(4.))

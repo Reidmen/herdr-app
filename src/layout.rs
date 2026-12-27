@@ -211,19 +211,6 @@ pub struct Look {
     /// 0..1: below 1, what's behind a terminal shows through its background.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_opacity: Option<f32>,
-    /// How the line under a pane is drawn (see [`PaneLine`]).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pane_line: Option<PaneLine>,
-}
-
-/// The line under a pane that says how to answer, or that its machine is away.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PaneLine {
-    #[default]
-    Card,
-    /// Set in the size of a pane's name, from where the terminal's text starts.
-    Flat,
 }
 
 /// A layout's theme: one name, or a pair the system's appearance (or the

@@ -117,7 +117,8 @@ test("a machine hc already has is logged in to again; one it hasn't is added in 
 test("a name that leads nowhere is not found, and the way on is another name", async () => {
   const r = await refused({ kind: "unreachable", message: "cannot reach vps: ssh: Could not resolve hostname vps: Name or service not known" });
   expect(r.rows).toEqual(["MachineNot found"]);
-  expect(r.said).toContain("No machine is called vps. Check the name, then retry.");
+  expect(r.said).toContain("vps was not found");
+  expect(r.said).toContain("Check the name, then retry.");
   expect(r.said).not.toMatch(/ssh:|hostname|password/);
   expect(r.pills.map(([word]) => word)).toEqual(["Change the host", "Retry"]);
 });
@@ -173,6 +174,49 @@ function slow(known: string[] = [], withBar = true) {
   const row = (id: string) => all(view.render()).find((n) => idOf(n) === id);
   return { view, open, hold, leave, newBar, cx, answers, calls, store, machines, closed, settle, row, press: (id: string) => row(id).calls.find(([k]: [string]) => k === "on_click")[1][0](null, cx), names: () => machines.map((m) => m.name) };
 }
+
+test("the page has a name and a way out, and from the checks the cross calls off what hc is at", async () => {
+  const s = slow();
+  await s.settle();
+  expect(words(s.row("page-crumbs"))).toBe("Connect a machine");
+  s.view.add("vps", s.cx);
+  await s.settle();
+  s.press("ma-close");
+  expect(s.closed).toHaveLength(1);
+  s.answers[0]({ code: 0 });
+  await s.settle();
+  expect(s.names()).toEqual([]);
+});
+
+test("opened from Settings, its first step leads back there", async () => {
+  const s = setup({ code: 0, stdout: "{}" }, { ...drawing, props: () => ({ tab: "ssh", from: "settings" }) });
+  const step = all(s.view.render()).find((n) => idOf(n) === "page-step-0");
+  expect(words(step)).toBe("Settings");
+  step.calls.find(([k]: [string]) => k === "on_click")[1][0](null, { notify() {}, stop_propagation() {} });
+  expect(s.ran).toEqual([["app.settings", { section: "machines" }]]);
+});
+
+test("Next is off while there is nothing to go on with, and does what Enter does", async () => {
+  const s = slow();
+  await s.settle();
+  const on = () => s.row("ma-next").calls.some(([k]: [string]) => k === "on_click");
+  expect(on()).toBe(false);
+  s.view.typed = "  ";
+  expect(on()).toBe(false);
+  s.view.typed = "vps";
+  expect(on()).toBe(true);
+  // The arrows stand on a listed host: that one.
+  Object.assign(s.view, { typed: "", hosts: [{ alias: "build", aliases: [], user: "dev", hostname: "build.example.com" }], at: "build" });
+  s.press("ma-next");
+  expect([s.view.step, s.view.target]).toEqual(["checks", "build"]);
+  expect(words(s.row("ma-about"))).toBe("Connecting to builddev@build.example.com");
+});
+
+test("every outcome names the machine", () => {
+  const said = (result: unknown) => checks.outcome(result, "vps");
+  expect([said("adding"), said("ok"), said({ kind: "needs_login" }), said({ kind: "hc_missing" }), said({ kind: "incompatible" }), said({ kind: "unreachable", message: "timed out" }), said({ kind: "odd" })]).toEqual([
+    "Connecting to vps", "vps is connected", "vps refused the login", "vps has no herdr-core", "herdr-core on vps is too old", "vps did not answer", "vps was not added"]);
+});
 
 test("while hc works the page says for how long, and nothing of how far", async () => {
   const s = slow();

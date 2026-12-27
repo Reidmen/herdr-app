@@ -8,13 +8,17 @@ import { v_flex, h_flex } from "gpui-base";
 import { props, closeOverlay, run, settings, theme } from "herdr";
 import { circle, pill } from "./button.js";
 import { logIn } from "./login.js";
-import { LOST, STATES, hue, stateMark } from "./reason.js";
+import { LOST, STATES, hue, plain, stateMark } from "./reason.js";
 
 // What only tells something leads with a dot; what failed with the glyph every error has.
 const DOT = { warning: "working", success: "done", info: "accent" };
 
+// How much of what an agent asks a card says: four lines or so. The rest is a click away.
+const ASKED = 150;
+
 // Herdr's own alerts carry a state: the agent's mark, its name, the glyph and
-// word its row shows, what it asks, and Review, which only opens the terminal.
+// word its row shows, and Review, which only opens the terminal. What it asks is
+// what the card is for: it has the card's width under them, and wraps.
 function alert(t, p) {
   const open = () => {
     if (p.action?.name) run(p.action.name, p.action.args ?? {});
@@ -24,27 +28,29 @@ function alert(t, p) {
   const mark = !program?.icon ? null
     : program.tint ? svg(program.icon).size(24).flex_none().text_color(t.foreground)
       : image(program.icon).size(24).flex_none();
-  return h_flex()
+  const review = pill(t, "toast-review", "eye", "Review", (_e, cx) => { cx.stop_propagation(); open(); }, { kind: "main" });
+  return v_flex()
     .id("toast")
     .w_full()
     .flex_none()
     .py(10)
     .pl(18)
     .pr(10)
-    .gap(12)
-    .items_center()
+    .gap(4)
     .cursor_pointer()
     .on_click(open)
-    // The mark is 24 in a column of 20, as in the guide.
-    .when(Boolean(mark), (el) => el.child(div().w(20).h(20).flex_none().relative().child(div().absolute().left(0).top(-2).child(mark))))
-    .child(v_flex()
-      .flex_1()
-      .min_w_0()
-      .child(div().truncate().text_size(16).line_height("21.6px").font_medium().text_color(t.foreground).child(p.name ?? p.title))
-      .child(h_flex().h(19).children([stateMark(t, p.state, { size: 14 })].filter(Boolean)))
-      .when(Boolean(p.request), (el) => el.child(div().truncate().text_size(12).line_height("18px").text_color(t.muted)
-        .font_family(settings()?.font_family ?? "JetBrains Mono").child(p.request))))
-    .child(pill(t, "toast-review", "eye", "Review", (_e, cx) => { cx.stop_propagation(); open(); }, { kind: "main" }));
+    .child(h_flex().w_full().gap(12).items_center()
+      // The mark is 24 in a column of 20, as in the guide.
+      .when(Boolean(mark), (el) => el.child(div().w(20).h(20).flex_none().relative().child(div().absolute().left(0).top(-2).child(mark))))
+      .child(v_flex()
+        .flex_1()
+        .min_w_0()
+        .child(div().truncate().text_size(16).line_height("21.6px").font_medium().text_color(t.foreground).child(p.name ?? p.title))
+        .child(h_flex().h(19).children([stateMark(t, p.state, { size: 14 })].filter(Boolean))))
+      .child(review))
+    // Under the name, to the card's own edge.
+    .when(Boolean(p.request), (el) => el.child(div().id("toast-request").pl(mark ? 32 : 0).pr(8).text_size(12).line_height("18px").text_color(t.muted)
+      .font_family(settings()?.font_family ?? "JetBrains Mono").child(plain(p.request, ASKED))));
 }
 
 export default class Toast extends View {

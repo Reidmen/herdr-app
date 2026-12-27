@@ -1,22 +1,26 @@
 // First-run welcome over the live app; records finished/skipped in frame.welcomed.
 
 import { View, div, svg, image } from "gpui-kit";
-import { v_flex, h_flex, Scrollbar } from "gpui-base";
-import { spaces, run, theme, props, closeOverlay, setShared, shared, hc, appHome, readTextFile, writeTextFile, settings, layout, keys, window } from "herdr";
-import { alpha, pill } from "./button.js";
+import { v_flex, h_flex } from "gpui-base";
+import { spaces, run, theme, props, closeOverlay, setShared, shared, hc, appHome, readTextFile, writeTextFile, settings, layout, keys, window, checking, nextCommand } from "herdr";
+import { pill } from "./button.js";
+import { segmented, stepper, toggle } from "./controls.js";
 import { Copied } from "./copied.js";
+import { keycap } from "./menu-panel.js";
+import { linkOf, stateMark } from "./reason.js";
 import { formatShortcut } from "./shortcut.js";
+import { windowActions, windowBody, windowTitle } from "./window-frame.js";
 
-// The agent mark and the Changes drawing sit with their owners; the rest is in the shared folder.
-const OWN = { agent: "icons/agent.svg", changes: "mods/changes/changes.svg" };
+// The agent mark, the shell and the Changes drawing sit with their owners; the rest is in the shared folder.
+const OWN = { agent: "icons/agent.svg", shell: "icons/shell.svg", changes: "mods/changes/changes.svg" };
 const W = (name) => OWN[name] ?? `mods/workspace-chrome/${name}.svg`;
 const PAGES = 4;
 const ASK = "Read ~/.config/herdr-app/AGENTS.md, then tell me what you can change in Herdr.";
 const MIGRATE = "Read `herdr-app --skill`, then migrate my keybinds and settings from ~/.config/herdr/config.toml";
 const APPEARANCES = [
-  [null, "System"],
-  ["light", "Light"],
-  ["dark", "Dark"],
+  [null, "System", "monitor"],
+  ["light", "Light", "sun"],
+  ["dark", "Dark", "moon"],
 ];
 // The panels the layout offers (its "panel-body" stack), as the tab bar's buttons.
 const PANELS = [
@@ -39,9 +43,6 @@ function find(node, id) {
   return null;
 }
 
-// What hc says of a machine, in the words its rows use.
-const LINK = { connected: "connected", connecting: "Reconnecting", needs_login: "Key refused" };
-
 export default class Welcome extends View {
   init(_props, cx) {
     this.page = 1;
@@ -53,6 +54,8 @@ export default class Welcome extends View {
     // It opens while the window is still starting, which takes the keyboard
     // back for its first pane: take it again once that's done.
     cx.timer.after(600, () => this.handle.focus());
+    // Asked for again while it is open: Herdr brings it to the front, and it takes the keyboard.
+    if (!checking()) cx.spawn(async () => { for (;;) if (await nextCommand() === "focus") this.handle.focus(); });
     cx.spawn(async (cx) => {
       try {
         this.appearance = JSON.parse((await readTextFile(`${appHome()}/settings.json`)) ?? "{}").appearance ?? null;
@@ -60,7 +63,7 @@ export default class Welcome extends View {
       await this.loadMachines();
       cx.notify();
     });
-    // Machines added meanwhile (the Add a machine dialog) appear.
+    // Machines added meanwhile (Connect a machine) appear.
     cx.timer.every(3000, (cx) => {
       if (this.page !== 2) return;
       cx.spawn(async (cx) => {
@@ -132,303 +135,106 @@ export default class Welcome extends View {
     }
   }
 
-  // Pieces -------------------------------------------------------------
+  // Pieces: the app's own list rows, on the window's ground without boxes ---
 
   para(t, text) {
-    return div().w_full().text_size(13).line_height("20px").text_color(t.muted).child(text);
+    return div().w_full().text_size(13).line_height("19px").text_color(t.muted).child(text);
   }
 
   title(t, text, sub) {
-    return v_flex()
-      .gap(6)
-      .child(div().text_size(18).font_semibold().text_color(t.foreground).child(text))
+    return v_flex().w_full().gap(4)
+      .child(div().text_size(16).line_height("22px").font_semibold().text_color(t.foreground).child(text))
       .when(Boolean(sub), (el) => el.child(this.para(t, sub)));
   }
 
-  button(t, id, label, primary, onClick, icon) {
-    return pill(t, id, icon, label, onClick, { kind: primary ? "main" : "neutral" });
+  // One thing to know: its drawing, its name (end: what stands beside it), what it does, and what to do with it.
+  feature(t, icon, title, body, { end = null, more = null } = {}) {
+    return h_flex().w_full().gap(12).items_start()
+      .child(svg(W(icon)).size(20).flex_none().text_color(t.muted))
+      .child(v_flex().flex_1().min_w(0).gap(2)
+        .child(h_flex().gap(8).items_center().child(div().text_size(14).line_height("20px").font_medium().text_color(t.foreground).child(title))
+          .when(Boolean(end), (el) => el.child(end)))
+        .child(this.para(t, body))
+        .when(Boolean(more), (el) => el.child(div().w_full().pt(8).child(more))));
   }
 
-  segment(t, items, now, onPick) {
-    return h_flex()
-      .p(2)
-      .gap(2)
-      .rounded(8)
-      .border_1()
-      .border_color(t.border)
-      .bg(t.chrome)
-      .children(
-        items.map(([value, label]) =>
-          div()
-            .id(`w-seg-${label}`)
-            .px(11)
-            .py(4)
-            .rounded(6)
-            .text_size(12.5)
-            .cursor_pointer()
-            .when(now === value, (el) => el.bg(t.popover).text_color(t.foreground).border_1().border_color(t.border).shadow_sm())
-            .when(now !== value, (el) => el.text_color(t.muted).hover((s) => s.text_color(t.foreground)))
-            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-            .on_click((_e, cx) => onPick(value, cx))
-            .child(label),
-        ),
-      );
-  }
-
-  sizeControl(t) {
-    const step = (id, icon, name, cmd) =>
-      div()
-        .id(id)
-        .accessibility_label(name)
-        .tooltip(name)
-        .w(28)
-        .h(26)
-        .rounded(6)
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_color(t.muted)
-        .cursor_pointer()
-        .hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .on_click(() => run(cmd))
-        .child(svg(W(icon)).size(16));
-    return h_flex()
-      .p(2)
-      .gap(2)
-      .items_center()
-      .rounded(8)
-      .border_1()
-      .border_color(t.border)
-      .bg(t.chrome)
-      .child(step("w-zoom-out", "minus", "Smaller", "app.zoom_out"))
-      .child(div().w(44).text_size(12.5).text_color(t.foreground).flex().justify_center().child(`${Math.round((settings().zoom ?? 1) * 100)}%`))
-      .child(step("w-zoom-in", "plus", "Larger", "app.zoom_in"));
-  }
-
-  feature(t, icon, title, body) {
-    return h_flex()
-      .gap(12)
-      .items_start()
-      .child(div().flex_none().w(32).h(32).rounded(9).bg(t.raised).border_1().border_color(t.border).flex().items_center().justify_center().child(svg(W(icon)).size(16).text_color(t.accent)))
-      .child(v_flex().flex_1().min_w(0).gap(3).child(div().text_size(13.5).font_semibold().text_color(t.foreground).child(title)).child(this.para(t, body)));
+  // A setting: its name and its control, as on the pages of Settings.
+  setting(t, name, control) {
+    return h_flex().w_full().h(36).gap(12).items_center()
+      .child(div().flex_1().min_w(0).text_size(14).text_color(t.foreground).child(name)).child(control);
   }
 
   copyLine(t, text, id = "w-copy") {
-    return v_flex()
-      .gap(10)
-      .p(12)
-      .rounded(10)
-      .bg(t.background)
-      .border_1()
-      .border_color(t.input)
-      .child(div().text_size(13).line_height("20px").text_color(t.foreground).child(text))
-      .child(h_flex().on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(this.copied.pill(t, id, text, "Copy", { small: true })));
-  }
-
-  comingFromHerdr(t) {
-    return v_flex()
-      .gap(12)
-      .p(16)
-      .rounded(12)
-      .border_1()
-      .border_color(t.border)
-      .bg(t.raised)
-      .child(
-        h_flex()
-          .gap(10)
-          .items_center()
-          .child(svg("icons/shell.svg").size(16).text_color(t.muted))
-          .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("Coming from herdr?")),
-      )
-      .child(this.para(t, "This is a new app on a new core. Your herdr workspaces stay where they are; nothing moves over."))
-      .child(this.para(t, "Same idea as before: spaces, tabs and terminals."))
-      .child(this.para(t, "Want your keybinds and settings carried over? Give your agent this line:"))
-      .child(this.copyLine(t, MIGRATE, "w-migrate-copy"));
+    return h_flex().w_full().gap(12).items_center().pl(14).pr(10).py(10).rounded(14).bg(t.raised)
+      .child(div().flex_1().min_w(0).text_size(13).line_height("19px").text_color(t.foreground).child(text))
+      .child(this.copied.pill(t, id, text, "Copy", { small: true }));
   }
 
   // Pages ---------------------------------------------------------------
 
   pageOne(t) {
-    return v_flex()
-      .gap(18)
+    return v_flex().w_full().gap(20)
       .child(this.title(t, "Herdr runs your terminals in the background", "The terminals and agents you open here don't live in this window. They run in herdr-core, a small background program on your computer. Close Herdr, update it, or let it crash, and your agents keep working. Open it again and everything is where you left it, as long as the computer is on."))
       .child(this.feature(t, "agent", "Agents tell you when they need you", "A ring while one works, the reason when it asks (Permission, Question, Sign in), a check when it is done."))
       .child(this.feature(t, "list-tree", "Agents can start helpers", "They show up under the agent that started them. Click one to watch it."))
       .child(this.feature(t, "server", "Your other machines, in the same window", "A server or a Mac mini runs its own herdr-core, so its agents keep going even while this laptop sleeps."))
-      .child(div().h(1).bg(t.border))
-      .child(h_flex().gap(10).items_center().child(div().w(84).text_size(13).text_color(t.muted).child("Appearance")).child(this.segment(t, APPEARANCES, this.appearance, (v, cx) => this.setAppearance(v, cx))))
-      .child(h_flex().gap(10).items_center().child(div().w(84).text_size(13).text_color(t.muted).child("Size")).child(this.sizeControl(t)))
-      .child(this.comingFromHerdr(t));
+      .child(v_flex().w_full().gap(4).pt(12).border_t(1).border_color(t.border)
+        .child(this.setting(t, "Color mode", segmented(t, "w-seg", APPEARANCES, this.appearance, (v, cx) => this.setAppearance(v, cx))))
+        .child(this.setting(t, "Zoom", stepper(t, "w-zoom", `${Math.round((settings().zoom ?? 1) * 100)}%`, () => run("app.zoom_out"), () => run("app.zoom_in")))));
   }
 
-  machineRow(t, icon, name, note, ok) {
-    return h_flex()
-      .h(42)
-      .px(12)
-      .gap(10)
-      .items_center()
-      .border_b(1)
-      .border_color(t.border)
-      .child(svg(W(icon)).size(16).text_color(t.muted))
-      .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground).child(name))
-      .child(div().text_size(12).text_color(t.dim).child(note))
-      .child(div().w(8).h(8).rounded(4).bg(ok ? t.ansi2 : t.dim));
+  // A machine as the Machines page has it: its name, and its state as a glyph and a word.
+  machineRow(t, name, about, state) {
+    return h_flex().w_full().h(about ? 41 : 36).gap(12).items_center()
+      .child(h_flex().w(20).flex_none().justify_center().child(svg(W("monitor")).size(16).text_color(t.muted)))
+      .child(v_flex().flex_1().min_w(0)
+        .child(div().truncate().text_size(14).line_height("19px").text_color(t.foreground).child(name))
+        .when(Boolean(about), (el) => el.child(div().truncate().text_size(12.5).line_height("17px").text_color(t.dim).child(about))))
+      .child(state ? stateMark(t, state) : h_flex().flex_none().gap(5).items_center().text_size(13).text_color(t.dim)
+        .child(svg(W("plug")).size(16).flex_none().text_color(t.dim)).child("Connected"));
   }
 
   pageTwo(t) {
     const herd = Boolean(shared("herd.enabled"));
-    return v_flex()
-      .gap(18)
+    const here = shared("machine.here");
+    return v_flex().w_full().gap(20)
       .child(this.title(t, "Add your other machines", herd
         ? "Set up Your herd to link your computers and phone with end-to-end encryption, or pick a host from your ssh config."
         : "Pick a host from your ssh config. Herdr connects, installs herdr-core there if it's missing, and lists that machine in the sidebar with its own spaces."))
-      .child(
-        v_flex()
-          .rounded(12)
-          .border_1()
-          .border_color(t.border)
-          .bg(t.background)
-          .overflow_hidden()
-          .child(this.machineRow(t, "monitor", "This computer", "here", true))
-          .children(this.machines.map((m) => v_flex()
-            .child(this.machineRow(t, "monitor", m.name, LINK[m.state] ?? "Offline", m.state === "connected"))
-            .when(m.state === "needs_login", el => el.child(v_flex().p(12)
-              .child(this.copyLine(t, `hc machine login ${m.name}`, `w-login-copy-${m.name}`))))))
-          .child(
-            h_flex()
-              .id("w-add-machine")
-              .h(42)
-              .px(12)
-              .gap(10)
-              .items_center()
-              .cursor_pointer()
-              .text_size(13)
-              .text_color(t.accent)
-              .hover((s) => s.bg(t.hover))
-              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-              .on_click(() => run("mod.open", { name: "machine-add" }))
-              .child(svg(W("plug")).size(16))
-              .child(herd ? "Set up your herd or add a machine" : "Connect a machine"),
-          ),
-      )
-      .child(this.para(t, "Not now? Connect a machine is in Settings, under Machines."));
-  }
-
-  panelCard(t, p) {
-    const on = this.panels().includes(p.id);
-    return h_flex()
-      .id(`w-panel-${p.id}`)
-      .p(12)
-      .gap(12)
-      .items_start()
-      .rounded(12)
-      .border_1()
-      .border_color(on ? t.accent : t.input)
-      .when(on, (el) => el.bg(alpha(t.accent, 0.063)))
-      .cursor_pointer()
-      .hover((s) => s.border_color(on ? t.accent : t.ring))
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click((_e, cx) => {
-        this.togglePanel(p.id);
-        cx.notify();
-      })
-      .child(div().flex_none().w(32).h(32).rounded(9).bg(t.raised).border_1().border_color(t.border).flex().items_center().justify_center().child(svg(W(p.icon)).size(16).text_color(t.foreground)))
-      .child(
-        v_flex()
-          .flex_1()
-          .min_w(0)
-          .gap(4)
-          .child(
-            h_flex()
-              .gap(8)
-              .items_center()
-              .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child(p.title))
-              .child(div().px(6).py(0.5).rounded(5).bg(t.hover).text_size(11).text_color(t.dim).child(`mods/${p.id}`)),
-          )
-          .child(this.para(t, p.about)),
-      )
-      .child(
-        div()
-          .flex_none()
-          .mt(4)
-          .w(34)
-          .h(20)
-          .rounded(10)
-          .p(2)
-          .bg(on ? t.accent : t.input)
-          .flex()
-          .when(on, (el) => el.justify_end())
-          .child(div().w(16).h(16).rounded(8).bg(on ? t.accent_foreground : t.muted)),
-      );
+      .child(v_flex().w_full().gap(4)
+        .child(this.machineRow(t, here || "This computer", here ? "This computer" : null, null))
+        .children(this.machines.map((m) => v_flex().w_full().gap(4)
+          .child(this.machineRow(t, m.name, null, linkOf(m.name, [], { [m.name]: m.state })))
+          .when(m.state === "needs_login", (el) => el.child(this.copyLine(t, `hc machine login ${m.name}`, `w-login-copy-${m.name}`))))))
+      .child(h_flex().child(pill(t, "w-add-machine", "plug", herd ? "Set up your herd or add a machine" : "Connect a machine", () => run("mod.open", { name: "machine-add" }))))
+      .child(this.para(t, "Not now? It is in Settings too, under Machines."));
   }
 
   pageThree(t) {
     // The first look at this page asks: nothing is picked yet (skipping the
     // welcome leaves both on).
     if (shared("workspace.panels") === undefined || shared("workspace.panels") === null) setShared("workspace.panels", []);
-    return v_flex()
-      .gap(14)
-      .child(this.title(t, "Choose your panels", "Herdr comes with a couple of panels. Turn one on and it appears beside your terminals. Drag this window aside to see it. Later, the buttons in the tab bar open and close them."))
-      .children(PANELS.map((p) => this.panelCard(t, p)))
-      .child(
-        h_flex()
-          .gap(10)
-          .items_start()
-          .p(12)
-          .rounded(10)
-          .bg(t.raised)
-          .child(this.para(t, "Ask your agent for a board of your agents, your pull requests, a cost meter, or the sidebar on the right. Not sure what's possible? Ask it that too.")),
-      );
+    return v_flex().w_full().gap(20)
+      .child(this.title(t, "Choose your panels", "Turn one on and it appears beside your terminals: move this window by its title to see it. Later, the button at the end of the tab bar opens and closes them."))
+      .children(PANELS.map((p) => h_flex().id(`w-panel-${p.id}`).w_full().gap(16).items_center()
+        .child(div().flex_1().min_w(0).child(this.feature(t, p.icon, p.title, p.about)))
+        .child(toggle(t, `w-panel-switch-${p.id}`, p.title, this.panels().includes(p.id), (_e, cx) => {
+          this.togglePanel(p.id);
+          cx.notify();
+        }))))
+      .child(div().w_full().pt(20).border_t(1).border_color(t.border)
+        .child(this.feature(t, "puzzle", "Your agent can make more", "Ask it for a board of your agents, your pull requests, a cost meter, or the sidebar on the right. Not sure what's possible? Ask it that too.")));
   }
 
   pageFour(t) {
-    const pal = bound("app.palette");
-    return v_flex()
-      .gap(16)
-      .when(Boolean(pal), (el) =>
-        el.child(
-          h_flex()
-            .gap(12)
-            .items_center()
-            .p(12)
-            .rounded(10)
-            .border_1()
-            .border_color(t.accent)
-            .bg(alpha(t.accent, 0.063))
-            .child(div().flex_none().px(8).py(3).rounded(6).border_1().border_color(t.border).bg(t.raised).text_size(13).font_semibold().text_color(t.foreground).child(pal))
-            .child(
-              v_flex()
-                .flex_1()
-                .min_w(0)
-                .gap(2)
-                .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("One key opens everything"))
-                .child(this.para(t, "It opens the command palette, with every action by name and its key. It works the same in every layout.")),
-            ),
-        ),
-      )
-      .child(this.title(t, "Make it yours", "Every part of this window is a layout or a mod: plain files your agent can change or add to. Give it this line to start:"))
+    const all = bound("app.palette");
+    return v_flex().w_full().gap(20)
+      .child(this.title(t, "Make it yours", "Every part of this window is a layout or a mod: plain files your agent can change or add to. Give it this line, then ask for anything, like \u201cmove the sidebar to the right\u201d."))
       .child(this.copyLine(t, ASK))
-      .child(this.para(t, "Then ask for anything: \u201cmove the sidebar to the right\u201d, \u201ca panel with my pull requests\u201d."))
-      .child(
-        v_flex()
-          .gap(6)
-          .p(12)
-          .rounded(10)
-          .bg(t.raised)
-          .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("Your terminals, outside this window too"))
-          .child(this.para(t, "hc is herdr-core's command line. In any terminal, hc ls lists everything running and hc attach t3 jumps into one. Your agents can use it to start and watch other agents for you. Tell them to read hc's help, or make it a skill.")),
-      )
-      .child(
-        v_flex()
-          .gap(10)
-          .p(12)
-          .rounded(10)
-          .bg(t.raised)
-          .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("More examples in Settings"))
-          .child(this.para(t, "Settings \u203a Look has more layouts to try or start from, Herdr 98 among them. Your agent can copy any of them and change anything.")),
-      )
-      .child(this.para(t, "Something off or missing? Settings \u203a Send feedback. We read every one."));
+      .when(Boolean(all), (el) => el.child(this.feature(t, "command", "One key opens everything", "Every action by its name and its key, the same in every layout.", { end: keycap(t, all) })))
+      .child(this.feature(t, "shell", "Your terminals, outside this window too", "In any terminal, hc ls lists everything that runs and hc attach t3 opens one. Your agents can use hc to start and watch other agents."))
+      .child(this.feature(t, "keyboard", "Coming from herdr?", "This is a new app on a new core: your old workspaces stay where they are. To bring your keys and settings, give your agent this line:",
+        { more: this.copyLine(t, MIGRATE, "w-migrate-copy") }));
   }
 
   render() {
@@ -437,9 +243,12 @@ export default class Welcome extends View {
       this.page = Math.max(1, Math.min(PAGES, page));
       cx.notify();
     };
-    const dots = h_flex()
-      .gap(5)
-      .children([...Array(PAGES)].map((_, i) => i + 1).map((p) => div().w(p === this.page ? 16 : 6).h(6).rounded(3).bg(p === this.page ? t.foreground : t.input)));
+    const dots = h_flex().flex_none().gap(6).accessibility_label(`Step ${this.page} of ${PAGES}`)
+      .children([...Array(PAGES)].map((_, i) => div().size(6).rounded(3).bg(i + 1 === this.page ? t.foreground : t.float_border ?? t.border)));
+    const next = this.page < PAGES
+      ? pill(t, "w-next", "arrow-right", this.page === 2 && !this.machines.length ? "Not now" : "Next", (_e, cx) => go(this.page + 1, cx), { kind: "main" })
+      : pill(t, "w-start", "arrow-right", spaces().length ? "Done" : "Open a space", () => this.start(), { kind: "main" });
+    const back = pill(t, "w-back", "chevron-left", "Back", (_e, cx) => go(this.page - 1, cx));
     return v_flex()
       .id("welcome")
       .track_focus(this.handle)
@@ -449,7 +258,8 @@ export default class Welcome extends View {
         const k = e.key;
         const m = e.modifiers;
         if (k === "escape") return this.done("skipped");
-        if (m.control || m.alt || m.platform) return;
+        // On a control of its own a key is that control's.
+        if (m.control || m.alt || m.platform || !this.handle.is_focused()) return;
         if (k === "enter" || k === "right") {
           if (this.page === PAGES) return k === "enter" ? this.start() : undefined;
           go(this.page + 1, cx);
@@ -457,78 +267,9 @@ export default class Welcome extends View {
         else return;
         cx.stop_propagation();
       })
-      .child(
-        h_flex()
-          .flex_none()
-          .h(52)
-          // Only the header drags the window, and only it shows the grab hand.
-          .cursor_grab()
-          .pl(20)
-          .pr(12)
-          .gap(10)
-          .items_center()
-          .border_b(1)
-          .border_color(t.border)
-          .child(image("frame/welcome/herdr.png").w(24).h(24).rounded(6).flex_none())
-          .child(div().text_size(14).font_semibold().text_color(t.foreground).child("Welcome to Herdr"))
-          .child(div().px(6).py(0.5).rounded(5).border_1().border_color(t.input).text_color(t.muted).text_size(10.5).font_semibold().child("BETA"))
-          .child(div().flex_1())
-          .child(div().text_size(11.5).text_color(t.dim).child("Drag to move"))
-          .child(
-            div()
-              .id("w-close")
-              .accessibility_label("Skip the welcome")
-              .tooltip("Skip the welcome")
-              .w(26)
-              .h(26)
-              .rounded(7)
-              .flex()
-              .items_center()
-              .justify_center()
-              .text_color(t.muted)
-              .cursor_pointer()
-              .hover((s) => s.bg(t.hover).text_color(t.foreground))
-              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-              .on_click(() => this.done("skipped"))
-              .child(svg(W("x")).size(16)),
-          ),
-      )
-      // A bar that always shows: a page taller than the window should look it.
-      .child(
-        div()
-          .relative()
-          .flex_1()
-          .min_h(0)
-          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-          .child(
-            div()
-              .id("w-body")
-              .size_full()
-              .overflow_y_scroll()
-              // Padding inside, not on the scroll area: there it counts as
-              // content and a page that fits still shows a bar.
-              .child(div().px(22).pt(22).pb(20).child([this.pageOne, this.pageTwo, this.pageThree, this.pageFour][this.page - 1].call(this, t))),
-          )
-          .child(Scrollbar.vertical("w-body").mode("always").absolute().inset_0()),
-      )
-      .child(
-        h_flex()
-          .flex_none()
-          .px(16)
-          .py(12)
-          .gap(6)
-          .items_center()
-          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-          .border_t(1)
-          .border_color(t.border)
-          .child(div().pl(6).child(dots))
-          .child(div().flex_1())
-          .when(this.page > 1, (el) => el.child(this.button(t, "w-back", "Back", false, (_e, cx) => go(this.page - 1, cx), "chevron-left")))
-          .child(
-            this.page < PAGES
-              ? this.button(t, "w-next", this.page === 2 && !this.machines.length ? "Not now" : "Next", true, (_e, cx) => go(this.page + 1, cx), "arrow-right")
-              : this.button(t, "w-start", spaces().length ? "Done" : "Open a space", true, () => this.start(), "arrow-right"),
-          ),
-      );
+      .child(windowTitle(t, "w-close", "Welcome to Herdr", () => this.done("skipped"),
+        { lead: image("frame/welcome/herdr.png").size(24).rounded(6).flex_none(), note: "Beta", leave: "Skip the welcome" }))
+      .child(windowBody("w-body", [this.pageOne, this.pageTwo, this.pageThree, this.pageFour][this.page - 1].call(this, t)))
+      .child(windowActions(t, this.page > 1 ? [back, next] : [next], dots));
   }
 }

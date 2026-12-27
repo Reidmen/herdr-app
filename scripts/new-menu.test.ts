@@ -18,7 +18,7 @@ const all = (n: any): any[] => (n?.kids ? [n, ...n.kids.flatMap(all)] : []);
 const words = (n: any): string => (typeof n === "string" ? n : (n?.kids ?? []).map(words).join(""));
 const idOf = (n: any) => n.calls.find(([k]: [string]) => k === "id")?.[1][0];
 
-function open(layout: string) {
+function open(layout: string, known = true) {
   const world = { layout, state: layout === "ready" ? "connected" : "unreachable" };
   const ran: unknown[][] = [], timers: ((cx: any) => void)[] = [], asked: unknown[] = [];
   const claude = { key: "claude", name: "Claude Code", run: ["claude"], installed: true };
@@ -27,7 +27,7 @@ function open(layout: string) {
     panes: () => [], props: () => ({}), home: () => "/home/me", closeOverlay() {}, openOverlay() {}, setShared() {},
     spaces: () => [{ id: "s1", active: true, machine: "laptop", folder: "/home/me/work/api", tabs: [] }],
     machines: () => [{ name: null, layout: "ready" }, { name: "laptop", layout: world.layout }],
-    shared: (key: string) => ({ "machine.here": "studio", "machines.link": { laptop: world.state }, "new-menu.agents": { laptop: [claude] } })[key],
+    shared: (key: string) => ({ "machine.here": "studio", "machines.link": { laptop: world.state }, "new-menu.agents": known ? { laptop: [claude] } : {} })[key],
     knownAgents: async (options: unknown) => { asked.push(options); if (world.layout !== "ready") throw Error("away"); return [claude]; },
     run: (...args: unknown[]) => ran.push(args),
   });
@@ -50,6 +50,21 @@ test("on a machine that is away nothing starts, the sheet says why, and a new sp
   menu.choose({ key: "tab" });
   menu.choose({ key: "space" });
   expect(ran).toEqual([["space.new", { machine: "" }]]);
+});
+
+test("no room is kept for the agents of a machine that is away: it names none until it is back", async () => {
+  const { menu, world, tick } = open("unavailable", false);
+  await Promise.resolve();
+  const box = () => { const n = all(menu.render()).find((n) => idOf(n) === "new-agents"); return ["h", "min_h"].map((name) => n.calls.find(([k]: [string]) => k === name)[1][0]); };
+  // Terminal, and then the places.
+  expect(box()).toEqual([32, 32]);
+  Object.assign(world, { layout: "ready", state: "connected" });
+  tick();
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(box()).toEqual([64, 64]);
+  // One that is there and was never asked keeps a few rows until it has answered.
+  expect(open("ready", false).menu.room).toBe(32 * 5);
 });
 
 test("a machine that comes back while the sheet is open gets its rows and is asked for its agents again", async () => {

@@ -110,7 +110,7 @@ is no `spaces.json`. On simultaneous edits the newest accepted document wins
 (no merging); structural commands fail while that machine's layout is unavailable.
 Mod pane props are stored as given, never machine-qualified. Space order is local
 machine first, then machines by name; `space.move` stays inside its machine's block.
-In the expanded Spaces sidebar, drag a space to reorder it within its machine;
+In the expanded sidebar's Spaces shelf, drag a space to reorder it within its machine;
 the highlighted line shows where it will land.
 
 - A **space** is a place to work, on one machine: this one, or another
@@ -205,10 +205,8 @@ tabs, pane headers and the peek use one glyph and word per state; the
 `reason.js` file those mods carry (identical copies) is the only place that
 maps it. A theme's `ask` and `error` colors are optional: `blocked` stands
 in. Right-click an agent row for Pin, Mark read and, while it works, Send
-Esc. Card's row then says Esc sent, Still working or Stopped; Flat's keeps the
-turn's time until the agent stops, then rests with its age, and the pane's header
-says Stopped for a while, then Idle. Every shipped
-mod that shows a state reads it from `reason.js`, the other layouts' too.
+Esc. The row keeps the turn's time until the agent stops, then rests with its age, and
+the pane's header says Stopped for a while, then Idle. Every shipped mod that shows a state reads it from `reason.js`, the other layouts' too.
 A changed state and a shelf's rows move into
 place once (`motion.js`: opacity, left and top, and a new glyph grows in); Herdr brings a notice and
 a dialog in itself. The app's badge
@@ -217,8 +215,13 @@ the sidebar is hidden.
 `sheet-tabs` shows tabs, opens the new-tab menu and remembers the Files or
 Changes panel per space. Changes has a block for each changed file, folded with a click or Enter,
 and a message with Commit, which says Committed or why it failed; a message not committed yet waits
-in its repository, also over a restart. The control in the panel's head goes to Files. Flat's bar draws that
-head on its own line (`panel-head.js`). The welcome (`app.welcome`, in All keys and the palette; nothing opens it by itself)
+in its repository, also over a restart. The control in the panel's head goes to Files and back. The `sheet-tabs` bar draws that
+head on its own line (`panel-head.js`) where the panel (id `panel`, its stack `panel-body`) ends where the bar does;
+in any other layout the panel draws it. The bar's one button opens Changes (Files where only that is available) and closes
+whichever is open. `sheet-tabs.changes` and `sheet-tabs.files` do it by name, in the palette as "Show or hide Files", and can be bound
+(`"ctrl-shift-g": "sheet-tabs.files"`; no key by default; one that `"workspace.panels"` leaves out is not opened, only closed). The shown tab has a close
+button under the pointer (below); right-click any tab for Rename, New tab and Close, or press
+the key of `tab.close`. The welcome (`app.welcome`, in All keys and the palette; nothing opens it by itself)
 sets which panels are available in shared `"workspace.panels"`. `sheet-pane` draws pane headers. There is no
 status row; each pane header ends in a More button that opens the pane menu
 (`terminal_menu`: rename, split, zoom, close, each with its key), where a row that would end
@@ -227,57 +230,81 @@ were drawn for as long as it is open: one that no longer applies is off in its p
 works and its machine can be reached, the menu also has Send Esc: it sends
 that one key (`hc keys`; a notice says so when it did not go). The layout's bar sends it and hears
 the answer (shared `"esc.asked"`, theirs alone), as the menu may be closed by then; pressed again
-meanwhile it stays one Esc. Then a note over the bottom of the pane (`paneNote()`) shows the
-turn's time, then Still working, each with Send Esc to press again. It never sends on its own, says nothing about a later turn,
-and gives way to Offline and to a state that needs you. The agent count sits in the Agents heading (with how many need
-you when agents are grouped by space), and pane headers
-show their folder's git branch.
-On a Sign in row (Flat) an https address in the agent's message shows as
+meanwhile it stays one Esc. Then a note over the bottom of the pane (`paneNote()`) says
+Esc sent, then Still working, each with Send Esc again. It never sends on its own, says nothing about a later turn,
+and gives way to Offline and to a state that needs you.
+On a Sign in row an https address in the agent's message shows as
 "Open <host>"; nothing else a program sends can be opened from the list.
 
-Under Settings > Look, Style picks Card (the default) or Flat. Flat lists
-agents on two lines: those that ask or failed first with no title, then
-unreachable, finished and looked-at ones, with Working and Idle folded at
-the bottom (the agent on screen still shows).
-Only the rows scroll: Working, Idle and Spaces stay at the bottom, and an
-opened one scrolls on its own. A finished agent whose helper still works keeps
-its place; an idle one counts as working. Idle also lists the shells, with
-their age, and so does the rail's end. The rail marks the open agent with its row's ground, and a
-tooltip there leads with the agent's name. A row names its machine; this computer
-goes by its own name (`shared("machine.here")`, asked by the layout's bar).
-Flat also drops the card: one hairline splits the sidebar (290 wide with
-its hairline until you resize it) from the panes. The sidebar's top row is Search
-(the jump list: agents, tabs, spaces), More (Settings, Connect a machine, Keys,
-fold or hide the sidebar) and New; there is no
-footer. Spaces is a shelf under the agents, sorted by state (your own order
-holds among equals): each row has the state that
-matters most, the machine, the branch and one count, and spaces without an
-agent fold under Empty spaces. A machine that is away has no line there (its rows, a
-notice and Settings say it); one whose agents stop when you disconnect has, also while
-the shelf is closed. The list and each open shelf end on a whole row,
-also when agents come, go or ask; one you turned by hand stays where it is, unless that cuts an agent that asks. The tab row is a breadcrumb (project, then the tab or tabs, then
-New) with Changes at the right; while its panel is open and files changed, that
-button reads "2 files +24 -6" (lines of new, untracked files not counted), and New gives up its word for that. In a narrow
-window whole tabs go behind a count, and the project keeps eight letters; where that leaves the
-shown tab no name, New goes, then the counts, then the project, never Changes. Git is asked what changed only while Changes or Files is on screen.
-Pane headers leave out folder and branch, no pane is dimmed (`veil` is Card's),
-and call an agent what its row does (`name.js`): the pane's name, else what
-its title says, else the tab's name, else the program. An unnamed tab, the
-alert and the close question use the pane's name too. The lists take the keyboard: `pane.go` left from the leftmost pane goes there, the
-arrows, Home and End move, Enter opens, right and left open and close a shelf,
-Shift F10 opens the row's menu, and Esc goes back to the pane you were in (`pane.focus` with
-no pane). A click on a shelf, a helper or a row never takes the keyboard from the terminal. Every menu, and New
-(a centered sheet), moves with the arrows, Home, End and Enter too. Pane gaps sets the space between split panes
-(off, 4, 8 or 12), and Sidebar button chooses whether the button folds
-the sidebar to a rail or hides it. Space marks shows each space as a
-color dot or as a colored square with its first letter or leading emoji,
-also on the rail. Helpers sets whether an agent's helpers start shown or
-folded; a person's own fold per agent is kept across restarts, and a
-helper that needs you always shows. These choices are saved under
-`settings.json`'s `layouts.main` as `style`, `pane_gaps`,
-`sidebar_button`, `space_marks` and `helpers`. The sidebar remembers its size, and machine
-groups remember their folds. The Idle section remembers whether it is
-open. Other agent groups fold for the current session.
+The default window has one ground, split by hairlines, in the Onyx theme
+(Chalk when the system is light). The sidebar lists agents on two lines: those
+that ask or failed first with no title, then unreachable, finished and
+looked-at ones, with Working and Idle folded at the bottom (the agent on screen
+still shows). Only the rows scroll: Working, Idle and Spaces stay at the bottom,
+and an opened one scrolls on its own. A finished agent whose helper still works
+keeps its place; an idle one counts as working. Idle also lists the shells, with
+their age, and so does the rail's end. The rail marks the open agent with its
+row's ground, and a tooltip there leads with the agent's name. A row names its
+machine; this computer goes by its own name (`shared("machine.here")`, asked by
+the layout's bar). One hairline splits the sidebar (290 wide with its hairline
+until you resize it) from the panes. The sidebar's top row is Search (the jump
+list: agents, tabs, spaces, in the order of the sidebar), More (Settings, Connect a machine, Machines, Keys,
+fold or hide the sidebar; a dot on it, on the rail too, is an update that waits)
+and New; there is no footer. Machines is there once
+there is more than this computer: it goes to a machine or makes a space on it.
+Spaces is a shelf under the agents, sorted by state (your own order holds among
+equals): each row has a folder in a quiet tint of the space's color, the state
+that matters most, the machine, the branch (with how far ahead or behind) and one
+count, and spaces without an agent fold under Empty spaces. A machine that is
+away has no line there (its rows, a notice and Settings say it), unless the layout shows no
+`machine-notice` block, as copies of older layouts: then a line says its state, with Log in where the
+key was refused. Two have one,
+also while the shelf is closed: a machine whose agents stop when you disconnect,
+and one that was rebuilt, with Connect. The list and each open shelf end on a
+whole row, also when agents come, go or ask; one you turned by hand stays where
+it is, unless that cuts an agent that asks. Agents that ask or failed keep their full height
+before an open shelf gets more than a row; those that still find no room are counted in a line under
+the list ("2 more need you"), and a press on it goes to the next. The tab row is a breadcrumb (project,
+then the tab or tabs, then New) with Changes at the right; while its panel is
+open and files changed, that button reads "2 files +24 -6" (lines of new,
+untracked files not counted), and New gives up its word for that. In a narrow
+window whole tabs go behind a count, and the project keeps eight letters; where
+that leaves the shown tab no name, New goes, then the project, then the counts.
+Alerts that wait are counted left of Changes (a press lists them, another folds them);
+New goes before that count, and where it would take the hidden tabs' count it is in the window's
+corner instead. A pane header in a narrow pane gives up Zoomed's words, the state's word,
+the name and the program's mark, in that order, never the state's glyph or More.
+The shown tab always keeps a few letters; Changes goes only where it would take
+those, and never while its panel is open. With the pointer on the shown tab an x
+takes its icon's place (before a lone tab, the slash's): it closes
+the tab as `tab.close` does, asking first, and its tooltip names the key; the last
+tab takes its space along. Git is asked what changed only while Changes or Files is on
+screen. Pane headers leave out folder and branch, no pane is dimmed, and they
+call an agent what its row does (`name.js`): the pane's name, else what its title
+says, else the tab's name, else the program. An unnamed tab, the alert and the
+close question use the pane's name too. The lists take the keyboard: `pane.go`
+left from the leftmost pane goes there, the arrows, Home and End move, Enter
+opens, right and left open and close a shelf, Shift F10 opens the row's menu, and
+Esc goes back to the pane you were in (`pane.focus` with no pane). A click on a
+shelf, a helper or a row never takes the keyboard from the terminal. Every menu,
+and New (a centered sheet), moves with the arrows, Home, End and Enter too. Pane
+gaps sets the space between split panes (off, 4, 8 or 12; square panes outlined
+in the theme's `border`, and the same space around them), and Sidebar button chooses whether the
+button folds the sidebar to a rail or hides it. Space marks shows each space in
+its color, as its folder or as a square with its first letter or leading emoji,
+also on the rail. Helpers sets whether an agent's helpers start shown or folded;
+a person's own fold per agent is kept across restarts, and a helper that needs
+you always shows. These choices are saved under `settings.json`'s `layouts.main`
+as `pane_gaps`, `sidebar_button`, `space_marks` and `helpers`. The sidebar
+remembers its size. A window that gets narrower than 900 (px at zoom 1) folds it
+once, or hides it where Sidebar button hides, and gives it back its width from 940
+on, also after a restart. Opened by hand in between it stays open, and one the
+person had folded or hidden stays that way. Only a sidebar that holds `sheet-side`,
+under a `sheet-tabs` bar, does this (`sheet-tabs/narrow.js`; clone the bar to change
+or drop it). A personal copy of an older layout may still have its own
+`spaces` and `sidebar-footer` blocks: the first then draws the Spaces shelf (and
+the agents list leaves it out), the second the machine switcher. Its margins
+around the terminals still work too.
 
 Herdr also ships `terminals` ("Terminals", with tabs in the title bar and
 a space picker) and `win98` ("Herdr 98", a desktop in the `win98` mod).
@@ -288,7 +315,7 @@ only when expanded. For either panel, put `bare` in the layout block's
 `content.props`. For example,
 `"content": { "mod": "files", "props": { "bare": true } }` drops the
 panel's border, rounded corners and background so the layout's surface
-shows through. It uses a 32 pt header without a line beneath it.
+shows through. Its header is 46 high without a line beneath it, or in the bar above (see `sheet-tabs`).
 
 Personal layouts can also use the shipped `spaces`, `agents`, `tabs`,
 `pane`, `workspace-chrome`, and `workspace-status` mods.
@@ -552,7 +579,7 @@ layout's look and a block can differ:
   `"theme": { "light": "paper", "dark": "graphite" }` follows the system's
   light or dark mode (or the person's `appearance`). `app.theme {name}`
   sets the half of the name's lightness. A layout without a theme shows
-  settings.json's theme, else graphite or paper. `colors` overrides any theme color by name (see
+  settings.json's theme, else onyx or chalk (the default, by appearance). `colors` overrides any theme color by name (see
   `theme()` below), for terminals and panels alike: overrides apply in
   both appearances, so name theme colors (`chrome`, `canvas`) rather than
   writing hex when a layout should work light and dark.
@@ -610,9 +637,6 @@ layout's look and a block can differ:
   with a slim thumb and track. Drag the thumb or click the track to jump there.
   With little or no terminal padding, the hit lane overlays the last 8px;
   terminal columns do not change. Hidden in alternate-screen programs.
-- `pane_line`: how the line under a pane (how to answer an agent, or that a
-  machine is away) is drawn: `"card"` (default) or `"flat"`, larger and from
-  where the terminal's text starts. Main's Flat style sets it.
 - `terminal_opacity` (0..1): below 1, the background behind a terminal
   (a pane frame's, the layout's gradient) shows through its text.
 - Switching layouts switches the look. The theme menu changes the shown
@@ -691,8 +715,8 @@ The tab block says how each pane of the shown tab is wrapped:
   when the tab has one pane or a pane is zoomed. The header and the rest
   of the frame still show. By default the focus line shows whenever a
   framed pane has the keyboard.
-- Each layout has its own, so one can stay bare while another makes
-  every pane a card.
+- Each layout has its own, so one can stay bare while another rounds
+  every pane.
 
 ### Floating blocks
 
@@ -1055,7 +1079,8 @@ The main ones:
   space or an agent of theirs is on it. A Retry in vain says "vps is still offline / Tried 09:14". Machines in the same trouble share one card ("3 machines are offline"), and its Retry
   dials them all. Until it is back New offers only a new space on this computer, Changes keeps its
   last list without Commit, a close question can end nothing there, and its agents' alerts wait
-  out of sight. A layout of your own adds it as a floating block. It reads shared
+  out of sight. A layout of your own adds it as a floating block; without one the line under a pane
+  names the machine and its state, and so does `sheet-side`. It reads shared
   `"machines.listed"` (`[{ name, state, since_ms, temporary, network }]`), and
   the lists and headers read `"machines.link"` (name to hc's state). The bar of
   each shipped layout keeps both, sends what Send Esc asks for, and sets the app's badge (`keeper.js` in
@@ -1067,10 +1092,10 @@ The main ones:
   Settings > Your herd and the sidebar opens that card; it clears automatically
   after the administrator enables lingering. Older cores show no warning.
   A machine that refused the key is called Key refused everywhere ("vps refused the key" in a
-  sentence), and Log in (its group in Card's sidebar, the notice, Settings, the notice of a command that
+  sentence), and Log in (the notice, Settings, the notice of a command that
   failed there) runs `hc machine login <name>` in a space on this computer. Settings > Your herd
   and the welcome screen also show that command with Copy. If a remote machine was rebuilt
-  or replaced and a different core answers there, its sidebar offers Connect:
+  or replaced and a different core answers there, the sidebar offers Connect:
   explicitly forget the old identity and pair again with the same name and target.
   Other unreachable machines don't offer this.
   Settings opens on Machines (Your herd when the herd is on; section id
@@ -1078,7 +1103,7 @@ The main ones:
   (Connected, Offline, Reconnecting, Key refused), and its own page holds
   Rename, Remove, Update and the login fix. Below the machines, Look, Input and
   Notifications say what they are set to. Input (section id "keyboard") lists
-  the main keys by name; Notifications keeps the section id "alerts".
+  the main keys by name, and is called Keys where `app.help` opens it alone; Notifications keeps the section id "alerts".
   The herd page also shows herd status,
   machines, and outbound-only members under Other devices. Those devices stay
   out of the sidebar and machine pickers. When an SSH entry shadows a herd
@@ -1130,7 +1155,8 @@ What's about the user, never a look:
   Herdr's alert gives a toast mod `state` (`permission`, `question`,
   `signin`, `needs` or `error`), `name`, `request`, `place` and `program`
   beside `title`, `body` and `action`; the shipped toast shows the row's glyph
-  and word with a Review button, which only opens the terminal.
+  and word with a Review button, which only opens the terminal, and under them
+  what is asked (its first 150 characters, wrapped).
 - `notifications`: `"in_app"` (default) shows app and agent notifications as
   toasts. `"system"` sends them to the OS. Change this live in Settings > Notifications.
 - `core`: the herdr-core binary to use, when it isn't where Herdr looks
@@ -1366,7 +1392,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   dialog says how long git takes; leaving it then leaves git at work, and a notice says so. Removing
   starts on Cancel, so Enter never destroys; the
   default sidebar nests worktree spaces under their repo's and shows each
-  space's repo, branch, ahead/behind and uncommitted changes). Shipped mods
+  space's branch and ahead/behind). Shipped mods
   are Herdr's; duplicate with `mod.clone` before editing.
 
 ### Terminal link handlers
@@ -1504,8 +1530,7 @@ Rules:
   `.transition(...)` for changes: `opacity` and `background` also move a
   `hover` or `active` look, and an `svg`'s `.scale(0.6)` and `.rotate(90)`
   move too. These animations run without your script
-  and stop when hidden. A spin is drawn 30 times a second in the active window of a
-  layout with `pane_line` "flat", else 10. An SVG spin or an opacity loop on a plain SVG can
+  and stop when hidden. A spin is drawn 30 times a second in the active window, else 10. An SVG spin or an opacity loop on a plain SVG can
   reuse the window's rendered scene. Other loops and active transitions can
   rebuild the native view every frame, so keep those animated views small.
   Timers are for data (a clock, a fetch), and only as often
@@ -1558,7 +1583,9 @@ Local files dropped onto a remote terminal are copied there like an OS file
 drop; local folders and remote paths dropped onto another machine are refused.
 Paths containing control characters are rejected, including clipboard files.
 `.on_hover((hovered, cx) => …)` reports pointer entry and exit on buttons
-and other interactive controls too.
+and other interactive controls too. `false` also comes with the pointer at rest, when something
+(a menu, a dialog, a page) covers the element or a key is pressed, and when a press is dragged off it;
+a press that moves within it stays `true`. An element that is no longer drawn reports nothing.
 `.on_mouse_move` and `.on_mouse_up` fire only over the element. For a drag that
 should keep following the pointer once it leaves (dragging a tab off the bar),
 use `.on_window_mouse_move((e, cx) => …)` and `.on_window_mouse_up("left", (e, cx) => …)`
@@ -1654,7 +1681,10 @@ All of it is in `herdr.d.ts`. In short:
   Notices stack at the window's lower right: one card, the newest, and a pill that counts the
   others (click or Enter: all of them), above a layout's floating block at the bottom or right
   edge with `"align": "end"`. They leave after `timeout`, which runs only while a notice can be
-  read: one that a newer one covered has the card again. A notice with `level: "error"` folds
+  read: one that a newer one covered has the card again. A layout's bar can have that count in place of
+  the pill, as `sheet-tabs` does: it sets shared `"notices.bar"` to `{ ...others, "<mod>": true }`, draws
+  `"notices.folded"` (`{ count, icon, tint, about, open }`, null with none) and counts up `"notices.pressed"` on a press.
+  While a page covers that bar the pill is in the corner again. A notice with `level: "error"` folds
   into the pill instead, until somebody opened it or put it away. An agent's alert stays until it is
   answered (out of sight while its machine is away): after 8 s without the pointer or the keyboard on it, its card folds into the pill,
   which then shows the state's glyph and the count; a new request shows its card again.

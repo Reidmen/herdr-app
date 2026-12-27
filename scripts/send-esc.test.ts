@@ -297,7 +297,7 @@ test("a surface first drawn after the press claims nothing about a later turn", 
   expect(first("idle", 5, 25000, 2000)).toBeNull();
 });
 
-test("while the agent works on, the pane shows the turn's time, then Still working, and only a press sends again", async () => {
+test("while the agent works on, the pane says that Esc was sent, then Still working, and only a press sends again", async () => {
   const { esc, ran, notes, run, clock } = harness();
   const view: any = {}, tasks: Promise<void>[] = [];
   let every: (cx: any) => void = () => {};
@@ -311,7 +311,7 @@ test("while the agent works on, the pane shows the turn's time, then Still worki
   const square = "mods/workspace-chrome/square.svg", ring = { icon: "mods/workspace-chrome/spinner.svg", color: "working", spin: true };
   pass(250);
   pass(250);
-  expect(notes).toMatchObject([{ terminal: "t2", note: { since: 38_000, ...ring, action: { icon: square, label: "Send Esc" } } }]);
+  expect(notes).toMatchObject([{ terminal: "t2", note: { text: "Esc sent", ...ring, action: { icon: square, label: "Send Esc again" } } }]);
   expect(notes[0].note.ms).toBeGreaterThanOrEqual(esc.OFFERED - (clock.now - sent) - 50);
   pass(esc.WAIT);
   pass(500);
@@ -334,7 +334,7 @@ test("while the agent works on, the pane shows the turn's time, then Still worki
   // That is a press of its own, with notes of its own.
   pass(250);
   pass(esc.WAIT);
-  expect(notes.slice(3).map((n) => n.note.action.label)).toEqual(["Send Esc", "Send Esc again"]);
+  expect(notes.slice(3).map((n) => n.note.action.label)).toEqual(["Send Esc again", "Send Esc again"]);
   // An agent that stops gets none.
   await send();
   pass(esc.WAIT, "idle");
@@ -406,7 +406,7 @@ test("the New menu says where it will start before you choose", () => {
   expect(all(local).filter((n) => n?.tag === "svg").map((n) => n.args[0])).toEqual(["mods/workspace-chrome/monitor.svg", "mods/workspace-chrome/folder.svg"]);
   // With no live folder yet, the one the space was made in; a remote home is short too.
   expect(words(where({ ...space, machine: "vps", folder: "/home/me/x" }, []))).toEqual(["vps", "~/x"]);
-  expect(words(where({ ...space, machine: "vps", folder: "/srv/me" }, []))).toEqual(["vps", "/srv/", "me"]);
+  expect(words(where({ ...space, machine: "vps", folder: "/srv/me" }, []))).toEqual(["vps", "/srv", "/me"]);
 });
 
 test("each pane header keeps the state, and has the pane say what an Esc is doing", () => {

@@ -125,21 +125,20 @@ export function watch(view, terminal, seen, now = Date.now()) {
 
 const drawing = (name) => `mods/workspace-chrome/${name}.svg`;
 
-// What the pane says while an Esc is on its way: how long the turn has run, then
-// that it still does. Each offers to send the key again. Herdr takes the note
-// down when the agent's state changes.
+// What the pane says while an Esc is on its way: that it was sent, then that the
+// agent still works. Each offers to send the key again; how long the turn has run is
+// in the pane's header. Herdr takes the note down when the agent's state changes.
 function offer(view, cx) {
   const { press, seen } = view;
   const word = watch(view, press.terminal, seen);
   const said = `${press.at} ${word}`;
   if ((word !== "sent" && word !== "still") || view.offered === said) return;
   view.offered = said;
-  const still = word === "still";
   cx.spawn(async (cx) => {
     const heard = await paneNote(press.terminal, {
-      ...(still || !seen.since ? { text: SAYS[word][1] } : { since: seen.since }),
+      text: SAYS[word][1],
       icon: drawing("spinner"), color: "working", spin: true,
-      action: { icon: drawing("square"), label: still ? "Send Esc again" : "Send Esc" },
+      action: { icon: drawing("square"), label: "Send Esc again" },
       ms: OFFERED - (Date.now() - press.at),
     });
     if (heard === "pressed") sendEsc(cx, press.terminal);

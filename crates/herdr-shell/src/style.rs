@@ -412,6 +412,19 @@ pub fn set_terminal_font(family: impl Into<SharedString>, features: FontFeatures
     *TERMINAL_FONT.write().unwrap() = Some((family.into(), features));
 }
 
+// HERDR: the interface's font, for what the shell draws outside every view's own text.
+static UI_FONT: RwLock<Option<SharedString>> = RwLock::new(None);
+
+/// Sets the font of tooltips: they are drawn on the window itself, under no element
+/// whose font they could take.
+pub fn set_ui_font(family: impl Into<SharedString>) {
+    *UI_FONT.write().unwrap() = Some(family.into());
+}
+
+pub(crate) fn ui_font() -> Option<SharedString> {
+    UI_FONT.read().unwrap().clone()
+}
+
 /// Text in `family`, with the terminals' features where it is their font.
 pub fn in_family<E: Styled>(el: E, family: impl Into<SharedString>) -> E {
     let family = family.into();

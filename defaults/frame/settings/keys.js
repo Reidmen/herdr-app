@@ -17,12 +17,13 @@ export const KEY_GROUPS = [
   ]],
   ["Tabs", [
     ["New tab", "tab.new", `${icons}app-window.svg`],
+    ["Next tab", "tab.next", `${icons}arrow-right.svg`, "ctrl-tab"],
     ["Rename tab", "tab.rename", `${icons}pencil.svg`],
     ["Close tab", "tab.close", `${icons}x.svg`],
   ]],
   ["Agents", [
     ["Next agent", "agent.next", `${icons}arrow-down.svg`],
-    ["Next tab", "tab.next", `${icons}arrow-right.svg`, "ctrl-tab"],
+    ["Previous agent", "agent.prev", `${icons}arrow-up.svg`],
   ]],
 ];
 

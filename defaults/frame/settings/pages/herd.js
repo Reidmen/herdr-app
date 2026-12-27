@@ -356,7 +356,7 @@ export const herdPage = {
     const theme = (s.dark ? s.theme_dark : s.theme_light) ?? "";
     const mode = { light: "Light", dark: "Dark" }[person.appearance] ?? "System";
     const sounds = person.sounds?.enabled !== false ? "sounds on" : "sounds off";
-    return v_flex().w_full().mt(18).pt(6).border_t(1).border_color(t.hairline)
+    return v_flex().w_full().mt(14).pt(18).gap(4).border_t(1).border_color(t.hairline)
       .child(this.line(t, "st-go-look", { icon: "mods/workspace-chrome/palette.svg", title: "Look", onClick: go("look"),
         value: [mode, theme.replace(/[-_]+/g, " ").replace(/(^|\s)\p{L}/gu, (c) => c.toUpperCase()), `font ${Math.round(person.font_size ?? 14)}`].filter(Boolean).join(", ") }))
       .child(this.line(t, "st-go-keyboard", { icon: "mods/workspace-chrome/keyboard.svg", title: "Input", value: "Keys", onClick: go("keyboard") }))
@@ -676,10 +676,10 @@ export const herdPage = {
       .when(Boolean(this.machineError), (el) => el.child(div().text_size(12.5).text_color(t.danger).child(this.machineError)))
       .when(Boolean(this.machineNotice), (el) => el.child(div().text_size(12.5).text_color(t.muted).child(this.machineNotice)));
     if (!herdEnabled()) {
-      return v_flex().w_full()
+      return v_flex().w_full().gap(4)
         .child(localRow).children(wslRow)
         .children(remote.map(m => this.machineRow(t, m)))
-        .child(footer)
+        .when(this.machineList === null || Boolean(this.machineError || this.machineNotice), el => el.child(footer))
         .child(this.line(t, "st-m-add", { icon: "mods/workspace-chrome/plug.svg", title: "Connect a machine", onClick: () => this.openMachineAdd("ssh") }))
         .child(this.otherSettings(t));
     }

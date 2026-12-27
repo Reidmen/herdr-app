@@ -5,6 +5,7 @@
 
 import { View } from "gpui-kit";
 import { run, props, closeOverlay, openOverlay, theme, terminals, spaces, panes, exec, agents, machines, shared, wouldEnd } from "herdr";
+import { closing } from "./closing.js";
 import { sendEsc } from "./esc.js";
 import { reader } from "./reason.js";
 import { MenuKeys, menuPanel } from "./menu-panel.js";
@@ -22,18 +23,6 @@ async function checkout(folder, on) {
   const common = await exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: folder, on });
   if (top.code !== 0 || common.code !== 0) return null;
   return common.stdout.trim() === `${top.stdout.trim()}/.git` ? "main" : "linked";
-}
-
-// "Close pane, ends Codex": a row that ends something says so. ends: what the
-// close question would name (wouldEnd), or null.
-export function closing(label, ends, all = terminals()) {
-  const running = (ends ?? []).filter((end) => end.runs);
-  if (!running.length) return label;
-  const agent = (end) => !end.job && Boolean(all.find((t) => t.address === end.terminal)?.program?.agent);
-  if (running.length > 1) return `${label}, ends ${running.length} ${running.every(agent) ? "agents" : "programs"}`;
-  // An agent without what it is on, a program without what it was given.
-  const [end] = running;
-  return `${label}, ends ${agent(end) ? end.name.replace(/ \(.*\)$/s, "") : end.name.split(" ")[0]}`;
 }
 
 // git: undefined while that is being read, null outside git. The rows about
@@ -90,12 +79,14 @@ function items(p, git, ends) {
       return [
         ["Rename", "space.rename", { id: tg.id }],
         ...worktreeRows(git, (label, action, off) => [label, "worktree", { space: tg.id, action }, off]),
-        ["Close", "space.close", { id: tg.id }],
+        [closing("Close", ends), "space.close", { id: tg.id }],
       ];
     default:
       return [
         ["New space", "space.new", {}],
         ["Keybinds", "app.help", {}],
+        ["Theme: onyx", "app.theme", { name: "onyx" }],
+        ["Theme: chalk", "app.theme", { name: "chalk" }],
         ["Theme: graphite", "app.theme", { name: "graphite" }],
         ["Theme: ink", "app.theme", { name: "ink" }],
         ["Theme: moss", "app.theme", { name: "moss" }],
@@ -163,7 +154,7 @@ export default class Menu extends View {
         this.git = now ?? (this.git === null ? null : false);
         cx.notify();
       });
-    const closes = p?.tab === "pane" ? { pane: target?.pane } : p?.tab === "tab" ? { tab: target?.id } : null;
+    const closes = p?.tab === "pane" ? { pane: target?.pane } : p?.tab === "tab" ? { tab: target?.id } : p?.tab === "space" ? { space: target?.id } : null;
     if (Object.values(closes ?? {})[0]) {
       const name = async (cx) => { this.ends = await wouldEnd(closes).catch(() => null); cx.notify(); };
       cx.spawn(name);
