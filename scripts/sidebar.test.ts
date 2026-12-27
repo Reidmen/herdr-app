@@ -213,7 +213,7 @@ function rowMenu({ state = "working", layout = "ready", hc = async (_args: strin
   const ran: unknown[][] = [], closed: unknown[] = [], store: Record<string, any> = {};
   let redraws = 0;
   const tasks: Promise<void>[] = [];
-  const cx = { focus_handle: () => ({ focus() {} }), notify: () => redraws++, stop_propagation() {}, spawn: (fn: any) => tasks.push(fn(cx)) } as any;
+  const cx = { focus_handle: () => ({ focus() {} }), notify: () => redraws++, stop_propagation() {}, spawn: (fn: any) => tasks.push(fn(cx)), sleep: async () => {} } as any;
   const names = {
     div: () => el("div"), h_flex: () => el("h_flex"), v_flex: () => el("v_flex"), svg: (p: string) => el("svg", p),
     agents: () => [{ address: "vps/t1", status: "working" }], terminals: () => [{ address: "vps/t1", turn: 3, report: { state } }],
@@ -450,6 +450,51 @@ test("flat: the list and every open shelf end on a whole row, at any height", ()
     const room = height - 64 - 8;
     expect(sum).toBeLessThanOrEqual(room);
     expect(room - sum).toBeLessThan(58);
+  }
+});
+
+test("flat: a list turned to a row starts at a row's edge, with that row whole", () => {
+  const { topRow, whole } = loadMod("defaults/mods/sheet-side/agents.js", "{ topRow, whole }", {});
+  const rows = [80.3, 80.3, 57.5, 57.5, 80.3, 57.5, 57.5, 57.5].map(h => ({ h }));
+  const edge = (i: number) => Math.round(rows.slice(0, i).reduce((sum, { h }) => sum + h, 0));
+  for (let room = 60; room < 600; room += 7) for (let want = 0; want < rows.length; want++) for (const now of [0, 3, 7]) {
+    const top = topRow(rows, room, want, now), end = edge(top) + whole(rows, room, top), said = `${room} ${want} ${now}`;
+    expect(edge(top) <= edge(want) && (edge(want + 1) <= end || top === want), said).toBe(true);
+    // It ends on a row too, and has no room left for one more above a list's end.
+    expect(rows.some((_row, i) => edge(i + 1) === end) || end === edge(top), said).toBe(true);
+    if (end === edge(rows.length) && top > 0) expect(end - edge(top - 1), said).toBeGreaterThan(room);
+  }
+  // It moves no further than it takes.
+  expect([topRow(rows, 200, 1, 1), topRow(rows, 200, 0, 1), topRow(rows, 200, 3, 1)]).toEqual([1, 0, 1]);
+});
+
+test("flat: opening an agent far down a list never leaves half a row, there or over it", () => {
+  // The guide's low window with Spaces open cut the first line off an agent that asks.
+  const agents = Array.from({ length: 12 }, (_, i): Agent => ({ key: `a${i}`, state: i % 3 ? "done" : "blocked", ...(i % 3 ? {} : { kind: "permission", msg: "Edit test_retry.py" }) }));
+  for (const height of [260, 300, 333, 401, 480]) {
+    const { list } = scene(agents, { height, focused: "a9" });
+    // The scroll area as GPUI turns it: a row asked for is revealed by the smallest move.
+    const turned = { y: 0, asked: -1 };
+    list.scrolls.rows = { offset: () => ({ x: 0, y: turned.y }), scroll_to_item: (i: number) => (turned.asked = i) };
+    for (const at of [0, 37, 9999]) {
+      turned.y = at;
+      list.seat = null;
+      for (let frame = 0; frame < 2; frame++) {
+        const tree = list.flatList({}), box = part(tree, "sheet-agents"), h = call(box, "h")?.[0] ?? height;
+        const rows = box.kids.map((row: any) => call(row, "min_h")[0]), edge = (i: number) => rows.slice(0, i).reduce((a: number, b: number) => a + b, 0);
+        turned.y = Math.min(turned.y, Math.max(0, edge(rows.length) - h));
+        if (turned.asked >= 0) {
+          if (edge(turned.asked) < turned.y) turned.y = edge(turned.asked);
+          else if (edge(turned.asked + 1) > turned.y + h) turned.y = edge(turned.asked + 1) - h;
+          turned.asked = -1;
+        }
+        const edges = rows.map((_: number, i: number) => edge(i)).concat(edge(rows.length));
+        expect([edges.includes(turned.y), edges.includes(turned.y + h)], `${height} ${at} ${frame}: ${turned.y} ${h}`).toEqual([true, true]);
+        const open = box.kids.findIndex((row: any) => row.nid === "agent-a9" || all(row).some((n: any) => n.nid === "agent-a9"));
+        expect(open).toBeGreaterThanOrEqual(0);
+        expect(edge(open) >= turned.y && edge(open + 1) <= turned.y + h, `${height} ${at}: the open agent`).toBe(true);
+      }
+    }
   }
 });
 

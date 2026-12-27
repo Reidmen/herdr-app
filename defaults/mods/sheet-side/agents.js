@@ -117,16 +117,29 @@ export function allot(room, rows, bodies) {
   return bodies.map((_h, i) => given.get(i));
 }
 
-// The most of `room` that shows whole rows: the height their first ones take
-// together, each edge on a whole pixel. All of them where they fit.
-export function whole(rows, room) {
-  let sum = 0, fits = 0;
-  for (const { h } of rows) {
-    sum += h;
-    if (Math.round(sum) > room) break;
-    fits = Math.round(sum);
+// Where row `i` begins, or the list ends: each edge on a whole pixel.
+const edgeOf = (rows, i) => Math.round(rows.slice(0, i).reduce((sum, { h }) => sum + h, 0));
+
+// The most of `room` that shows whole rows: the height the first ones from `start`
+// on take together. All of them where they fit.
+export function whole(rows, room, start = 0) {
+  let end = start;
+  while (end < rows.length && edgeOf(rows, end + 1) - edgeOf(rows, start) <= room) end++;
+  return edgeOf(rows, end) - edgeOf(rows, start);
+}
+
+// Where a list of `rows` that shows `room` of them starts: a row's place, so none is
+// cut at its top. `want`, the row to be seen (-1: none), is whole, the list moves
+// from `now` no further than it takes, and nothing is left empty under its last row.
+export function topRow(rows, room, want, now = 0) {
+  const holds = (first, last) => edgeOf(rows, last + 1) - edgeOf(rows, first) <= room;
+  let top = Math.min(now, rows.length - 1);
+  if (want >= 0) {
+    top = Math.min(top, want);
+    while (top < want && !holds(top, want)) top++;
   }
-  return fits;
+  while (top > 0 && holds(top - 1, rows.length - 1)) top--;
+  return Math.max(0, top);
 }
 
 // The terminals with a pane and no agent in them. They have no state: a row
@@ -655,7 +668,7 @@ export class AgentList {
         const index = rows.length, y = offset;
         offset += h;
         // A row starts and ends on a whole pixel: 57 and 58 by turns, so none drifts.
-        rows.push({ h, el: make({ tall: Math.round(offset) - Math.round(y), show: () => this.scrolls[id].scroll_to_item(index), at: () => this.beside(id, y) }) });
+        rows.push({ h, el: make({ tall: Math.round(offset) - Math.round(y), show: () => this.show(id, index), at: () => this.beside(id, y) }) });
         return index;
       };
       offset = 0;
@@ -695,27 +708,37 @@ export class AgentList {
     // What the window gave, in the px that rows are counted in.
     const height = this.height === undefined ? Infinity : this.height / (settings().zoom ?? 1);
     const room = height - headers - 8;
-    // The list and each open shelf end on a whole row; what is left over goes to
-    // the next row that fits in it, the list's first, and is empty after that.
-    const given = allot(room, tall(main.rows), shelves.map(s => tall(s.rows)))
-      // An open shelf always shows its first row.
-      .map((h, i) => (h === null ? null : Math.max(whole(shelves[i].rows, h), whole(shelves[i].rows.slice(0, 1), Infinity))));
-    const cut = given.some(h => h !== null) || tall(main.rows) > room;
-    const taken = () => given.reduce((sum, h, i) => sum + (h ?? Math.round(tall(shelves[i].rows))), 0);
-    const first = cut ? whole(main.rows, room - taken()) : null;
-    if (cut) shelves.forEach((s, i) => {
-      if (given[i] !== null) given[i] = whole(s.rows, given[i] + room - taken() - first);
-    });
-    // What is on screen comes into view when it changes or its part does.
     const parts = [{ id: "rows", ...main }, ...shelves];
-    const seat = parts.map(p => (p.active >= 0 ? `${p.id} ${p.active} ${p.rows.length}` : "")).join() + given.join();
+    const allotted = allot(room, tall(main.rows), shelves.map(s => tall(s.rows)));
+    const cut = allotted.some(h => h !== null) || tall(main.rows) > room;
+    // What is on screen comes into view when it changes or its part does, and the
+    // row the keyboard is on when that moves.
+    const seat = parts.map(p => (p.active >= 0 ? `${p.id} ${p.active} ${p.rows.length}` : "")).join() + [room, ...allotted].join();
     // Asked twice: a frame given up for being slow takes its request with it.
     if (seat !== this.seat) this.follow = 2;
     this.seat = seat;
-    if (this.follow > 0) {
-      this.follow -= 1;
-      for (const p of parts) if (p.active >= 0) this.scrolls[p.id].scroll_to_item(p.active);
-    }
+    const want = p => (this.showing?.id === p.id ? this.showing.index : this.follow > 0 ? p.active : -1);
+    // Each part starts at a row and, with the rows from there on, ends on a whole
+    // one. Turned by hand it stands anywhere, and keeps its height meanwhile.
+    this.starts ??= {};
+    const start = (p, space) => (this.starts[p.id] = want(p) >= 0 ? topRow(p.rows, space, want(p), this.startNow(p)) : this.startNow(p));
+    // What is left over goes to the next row that fits in it, the list's first, and
+    // is empty after that. An open shelf always shows one row.
+    const given = allotted.map((h, i) => {
+      if (h === null) return null;
+      const { rows } = shelves[i], at = start(shelves[i], h);
+      return Math.max(whole(rows, h, at), whole(rows.slice(0, at + 1), Infinity, at));
+    });
+    const taken = () => given.reduce((sum, h, i) => sum + (h ?? Math.round(tall(shelves[i].rows))), 0);
+    const first = cut ? whole(main.rows, room - taken(), start(parts[0], room - taken())) : null;
+    if (cut) shelves.forEach((s, i) => {
+      if (given[i] !== null) given[i] = whole(s.rows, given[i] + room - taken() - first, this.starts[s.id]);
+    });
+    parts.forEach((p, i) => {
+      if (want(p) >= 0) this.startAt(p, i ? given[i - 1] : first);
+    });
+    this.showing = null;
+    if (this.follow > 0) this.follow -= 1;
     // Where the shelves' rows are, for `beside`.
     this.tops = {};
     let y = (this.height === undefined ? 0 : height) - 8;
@@ -741,10 +764,32 @@ export class AgentList {
       ]));
   }
 
+  // Brings a row of a part of the list into view, in the frame that is being drawn.
+  show(id, index) {
+    this.showing = { id, index };
+  }
+
+  // The row at a part's top edge, or, while it is turned to between two, the last one that was.
+  startNow({ id, rows }) {
+    const at = this.scrolls[id].offset?.().y ?? 0;
+    const row = rows.findIndex((_row, i) => Math.abs(edgeOf(rows, i) - at) < 1);
+    return row >= 0 ? row : Math.max(0, Math.min(this.starts[id] ?? 0, rows.length - 1));
+  }
+
+  // Turns a part to its start. Its height ends on a row, so the last one seen
+  // from there brings the start to the top edge when the part comes from above.
+  startAt({ id, rows }, height) {
+    if (height === null) return;
+    const start = this.starts[id], edge = edgeOf(rows, start);
+    let last = start;
+    while (last + 1 < rows.length && edgeOf(rows, last + 2) - edge <= height) last++;
+    this.scrolls[id].scroll_to_item((this.scrolls[id].offset?.().y ?? 0) > edge ? start : last);
+  }
+
   // Beside a row the keyboard is on, for its menu: over the row's end, under its first line.
   beside(id, y) {
     const zoom = settings().zoom ?? 1;
     const scrolled = this.scrolls[id].offset?.().y ?? 0;
-    return { x: 216 * zoom, y: (TOP + (this.tops?.[id] ?? 0) + y + 33) * zoom + Math.min(0, scrolled) };
+    return { x: 216 * zoom, y: (TOP + (this.tops?.[id] ?? 0) + y + 33 - scrolled) * zoom };
   }
 }

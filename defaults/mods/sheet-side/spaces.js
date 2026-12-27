@@ -712,7 +712,7 @@ export class SpaceList {
     const add = (h, make) => {
       const index = rows.length, y = offset;
       offset += h;
-      rows.push({ h, el: make({ tall: Math.round(offset) - Math.round(y), show: () => list.scrolls.spaces.scroll_to_item(index), at: () => list.beside("spaces", y) }) });
+      rows.push({ h, el: make({ tall: Math.round(offset) - Math.round(y), show: () => list.show("spaces", index), at: () => list.beside("spaces", y) }) });
     };
     // Without a space there is no shelf for them.
     const header = sp.length ? list.shelf(t, { id: "spaces", icon: "mods/workspace-chrome/layers.svg", word: "Spaces" }, sp.length, open) : null;
