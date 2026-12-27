@@ -8599,10 +8599,10 @@ export default class Card extends View {
         settle(cx);
         settle(cx);
         let height = cx.update(|window, _| window.viewport_size().height);
-        let notice = shown(cx).into_iter().find(|(id, _)| id.starts_with("overlay-") && id != "overlay-page").unwrap().1;
-        assert_eq!(notice.bottom(), height - px(16.0));
+        let notices: Vec<_> = shown(cx).into_iter().filter(|(id, _)| id != "overlay-page").map(|(_, at)| at).collect();
+        assert_eq!(notices.iter().map(|at| at.bottom()).fold(px(0.0), Pixels::max), height - px(16.0));
         let body = cx.debug_bounds("page-body").unwrap();
-        assert!(body.bottom() < notice.top(), "{body:?} runs under {notice:?}");
+        assert!(notices.iter().all(|at| body.bottom() < at.top()), "{body:?} runs under {notices:?}");
         view.update_in(cx, |this, window, cx| this.close_overlay("page", window, cx));
         crate::mods::set_shared("notices.clear".into(), json!({}));
         view.update_in(cx, |this, window, cx| { let ids: Vec<_> = this.overlays.iter().map(|o| o.id.clone()).collect(); for id in ids { this.close_overlay(&id, window, cx); } });
