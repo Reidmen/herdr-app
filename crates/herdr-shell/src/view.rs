@@ -184,6 +184,8 @@ impl ScriptView {
     pub(crate) fn replace_object(&mut self, object: ViewObject) {
         self.object = object;
         self.dirty = true;
+        // How the old script did says nothing of this one.
+        self.overruns = 0;
     }
 
     /// The script state behind this view, for host code that needs to read it.
@@ -237,6 +239,13 @@ impl ScriptView {
         self.current = None;
     }
 
+    /// How many times the render budget the next build may take: twice the last
+    /// at each retry. A script that failed them all holds up the whole
+    /// app each time it is run, so from then on it gets no more than any other.
+    pub(crate) fn room(&self) -> u32 {
+        if self.overruns > RETRIES { 1 } else { 1 << self.overruns.min(RETRIES - 1) }
+    }
+
     /// A build was cut off for its time. That says how busy this machine is
     /// before it says anything about the script, so the last good interface stays
     /// as it is and the build is tried again.
@@ -275,7 +284,7 @@ impl ScriptView {
         let policy = self.policy.clone();
         let entity = cx.entity();
 
-        let room = 1 << self.overruns.min(RETRIES - 1);
+        let room = self.room();
         let (built, overran) = crate::engine::quickjs::sandbox::render_within(room, || {
             runtime.build_snapshot(&object, Some(entity), policy, window, cx)
         });

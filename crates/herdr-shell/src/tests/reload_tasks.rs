@@ -225,6 +225,24 @@ fn a_render_cut_off_by_a_busy_machine_keeps_the_last_view_and_is_tried_again(cx:
     assert!(text.contains("built:3"), "{text}");
     assert!(error(&mut app).is_some());
     assert!(!app.dirty(&view), "and is not tried for ever");
+
+    // Each more news it draws for costs the window one budget, not eight.
+    for _ in 0..2 {
+        assert_eq!(view.read_with(&app.context, |view, _| view.room()), 1);
+        refresh(&mut app);
+        app.text(&view);
+    }
+    // One build that fits, or another script, and a busy machine is met with patience again.
+    takes.set(0);
+    refresh(&mut app);
+    assert!(!app.text(&view).contains("built:3"));
+    assert_eq!(error(&mut app), None);
+    takes.set(60_000);
+    refresh(&mut app);
+    app.text(&view);
+    assert_eq!(view.read_with(&app.context, |view, _| view.room()), 2);
+    view.update(&mut app.context, |view, _| { let object = view.object().clone(); view.replace_object(object) });
+    assert_eq!(view.read_with(&app.context, |view, _| view.room()), 1);
 }
 
 #[gpui::test]
