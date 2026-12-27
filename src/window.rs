@@ -11207,6 +11207,57 @@ export default class extends View {
     }
 
     #[test]
+    fn a_float_covers_no_answer_line_and_notices_stand_over_the_bar() {
+        in_own_process("float_over_line");
+    }
+
+    #[gpui::test]
+    fn float_over_line(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("float_over_line") { return; }
+        cx.update(herdr_shell::init);
+        let helper = r#"import { View, div } from "gpui-kit";
+export default class Helper extends View { render() { return div().w(90).h(80); } }
+"#;
+        // As Herdr 98 has them: an assistant at the lower left, a bar with a clock under the panes.
+        let (view, cx) = open_window(cx, "helper", helper, json!({ "id": "root", "type": "column", "children": [
+            { "id": "screen", "type": "row", "children": [{ "id": "main", "type": "block", "content": { "tab": "active" } }],
+              "floating": [{ "id": "assistant", "content": { "mod": "helper" }, "edge": "left", "align": "end" }] },
+            { "id": "bar", "type": "block", "content": { "mod": "helper" }, "size": { "px": 40.0 } },
+        ] }));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+            this.sync(window, cx);
+        }));
+        let mut look = |kind: serde_json::Value| {
+            for _ in 0..4 {
+                cx.update(|window, cx| {
+                    view.update(cx, |this, cx| {
+                        this.live.insert("t1".into(), json!({ "address": "t1", "state": "live", "report": kind }));
+                        this.tell_note("t1", cx);
+                        cx.notify();
+                    });
+                    window.simulate_next_frame(cx);
+                    window.draw(cx).clear(cx);
+                });
+                cx.run_until_parked();
+            }
+            cx.update(|window, cx| view.read_with(cx, |this, cx| {
+                let line = this.terms["pa"].view.read(cx).under_height();
+                let bounds = this.bounds.borrow();
+                (bounds["float:assistant"].bottom(), bounds["pa"].bottom() - line, line, this.lines_in_corner(window.viewport_size(), cx))
+            }))
+        };
+        let (rest, _, none, over_bar) = look(json!({ "state": "idle" }));
+        assert_eq!(none, gpui::px(0.0));
+        assert!(over_bar >= gpui::px(40.0 - 16.0), "notices lie on the bar: {over_bar:?}");
+        let (bottom, line, _, _) = look(json!({ "state": "blocked", "kind": "permission" }));
+        assert!(rest > line, "it would lie on the line");
+        assert!(bottom <= line, "it ends at {bottom:?}, the line starts at {line:?}");
+        assert_eq!(look(json!({ "state": "idle" })).0, rest, "it comes down again");
+    }
+
+    #[test]
     fn a_key_that_closed_something_does_not_go_on_to_the_terminal() {
         in_own_process("answered_keys");
     }

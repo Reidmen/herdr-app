@@ -158,6 +158,10 @@ impl AppWindow {
         let bounds = self.bounds.borrow();
         let (terms, copies) = self.visible();
         let clear = mods::shared("notices.clear").unwrap_or_default();
+        // A bar under the panes, as Herdr 98's with its clock, is the notices' floor.
+        let foot = self.shown_chrome().visible_blocks().iter().find(|n| matches!(n.content(), Some(Content::Context { .. })))
+            .and_then(|n| bounds.get(&n.id)).map_or(px(0.0), |b| viewport.height - b.bottom());
+        let (floor, stand) = if foot > inset { (foot, foot + gap - inset) } else { (px(0.0), px(0.0)) };
         // A pane's words start at its left; its note is centered, and a mod's foot is as wide as the mod.
         // What a page hides needs no room.
         let panes = terms.iter().filter(|(slot, _)| !self.under_page(slot)).filter_map(|(slot, _)| {
@@ -169,9 +173,25 @@ impl AppWindow {
         let feet = copies.iter().filter(|(slot, _)| !self.under_page(slot)).filter_map(|(slot, inst)| Some((*bounds.get(slot)?, settings::z(clear.get(&inst.name)?.as_f64()? as f32))));
         panes.chain(feet)
             // Only what is at the window's foot, under the notices.
-            .filter(|(at, foot)| *foot > px(0.0) && at.bottom() > viewport.height - inset * 2.0 && at.right() > from)
+            .filter(|(at, foot)| *foot > px(0.0) && at.bottom() > viewport.height - floor - inset * 2.0 && at.right() > from)
             .map(|(pane, line)| viewport.height - pane.bottom() + line + gap - inset)
-            .fold(px(0.0), Pixels::max)
+            .fold(stand, Pixels::max)
+    }
+
+    /// How far a float at the foot of `owner` stands above where it would lie, so
+    /// that it covers no line under a pane: that says how to answer an agent, and
+    /// half of it could say the opposite. `at`: where it was drawn last.
+    fn above_lines(&self, owner: &Bounds<Pixels>, at: &Bounds<Pixels>, cx: &App) -> Pixels {
+        let (bounds, (terms, _)) = (self.bounds.borrow(), self.visible());
+        let foot = owner.bottom() - settings::z(MARGIN);
+        terms.iter().filter_map(|(slot, _)| {
+            let (pane, view) = (*bounds.get(slot)?, self.terms.get(slot)?.view.read(cx));
+            let line = view.under_height();
+            let (left, right) = (pane.origin.x, pane.right().min(pane.origin.x + settings::z(crate::pane_strip::ROOM)));
+            let top = pane.bottom() - line;
+            // Only a line that a float lying at the foot would reach.
+            (line > px(0.0) && at.origin.x < right && at.right() > left && top < foot && pane.bottom() > foot - at.size.height).then_some(foot - top)
+        }).fold(px(0.0), Pixels::max)
     }
 
     /// How much of a page's foot the notices in the corner take, for a page that
@@ -287,6 +307,10 @@ impl AppWindow {
         let mut layer = div().absolute().inset_0().p(settings::z(MARGIN)).flex();
         if f.align == Align::End && matches!(f.edge, Edge::Bottom | Edge::Right) {
             layer = layer.pb(settings::z(MARGIN) + self.corner_lift);
+        } else if (f.edge == Edge::Bottom || f.edge.vertical() && f.align == Align::End)
+            && let (Some(owner), Some(at)) = (bounds.get(&owner.id), bounds.get(&slot))
+        {
+            layer = layer.pb(settings::z(MARGIN) + self.above_lines(owner, at, cx));
         }
         layer = if f.edge.vertical() { layer.flex_row() } else { layer.flex_col() };
         layer = match f.edge {
