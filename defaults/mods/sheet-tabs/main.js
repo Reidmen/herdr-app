@@ -98,9 +98,9 @@ export default class Tabs extends View {
   // often where git is slow.
   countChanges(cx) {
     if (!flat() || window()?.visible === false) return;
+    if (!this.changesOpen()) { this.changesKey = null; this.changes = null; return; }
     const { cwd, on } = changesAt(), key = JSON.stringify([on, cwd]);
     if (key !== this.changesKey) {
-    if (!this.changesOpen()) { this.changesKey = null; this.changes = null; return; }
       this.changesKey = key;
       this.dueAt = 0;
       if (this.changes) { this.changes = null; cx.notify(); }
@@ -346,7 +346,6 @@ export default class Tabs extends View {
       .accessibility_label(label).tooltip(label).on_mouse_down("left", stop).on_click(action).child(icon);
     // A full-screen program that paints its own background (black, say) fills the sheet under the
     // active tab: the tab takes that color too, so it still reads as part of the sheet.
-      plain: PAD + Math.min(LONGEST, wordWidth(shown[active] ? label(shown[active], leadOf(shown[active])) : "")),
     const onSheet = allPanes.filter(p => p.tab === selected);
     const sheetColor = (onSheet.find(p => p.zoomed) ?? (onSheet.length === 1 ? onSheet[0] : null))?.program_background ?? null;
     const sheetInk = sheetColor && inkOn(sheetColor);
@@ -359,6 +358,7 @@ export default class Tabs extends View {
     const room = right => rowWidth - start - 14 - (sidebar?.hidden ? 38 : 0) - onBar - right - 8;
     const lay = right => fit({ room: room(right), active, word: 7 + wordWidth("New"),
       project: this.crumb && this.crumb.name === space?.name ? this.crumb.width : ICON + Math.min(200, wordWidth(space?.name ?? "")),
+      plain: PAD + Math.min(LONGEST, wordWidth(shown[active] ? label(shown[active], leadOf(shown[active])) : "")),
       tabs: shown.map(c => this.tabWidth(c, leadOf(c), shown.length === 1, stateOfTab(c.id, allPanes))) });
     // The totals go before a tab or the project loses a letter.
     const wide = isFlat ? lay(150) : null;

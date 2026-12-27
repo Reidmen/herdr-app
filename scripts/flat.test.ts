@@ -248,6 +248,7 @@ test("a narrow bar gives up New's word, then whole tabs, then the tab on screen'
   expect(find(long, "more-right")).toBeDefined();
   expect(find(tabs("flat", ["agents", "docs"], null, null, { width: 848 }), "more-right")).toBeUndefined();
 });
+
 test("in the narrowest bar the tab on screen keeps its name: New goes, then the counts, then the project", () => {
   const { fit, NAMED } = load("sheet-tabs/breadcrumb.js", "{ fit, NAMED }", {});
   const bar = { project: 87, tabs: [140, 160, 150, 90], active: 1, word: 35, plain: 137 };
@@ -300,7 +301,6 @@ test("git is asked how much changed only while the panel shows it, and at once w
   await count();
   expect(world.asked).toBe(2);
 });
-
 
 test("spaces are sorted by what matters most, a worktree stays with its checkout, and the person's order holds among equals", () => {
   const byState = load("sheet-side/spaces.js", "byState", {});

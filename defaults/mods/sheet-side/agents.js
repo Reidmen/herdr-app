@@ -565,6 +565,8 @@ export class AgentList {
     setAgentOrder(ordered.map(({ agent }) => agent.address));
     const quiet = isFlat ? shells(listed, all) : [];
     const titles = labelsFor(ordered.map(({ agent }) => agent));
+    if (rail) return { ordered: [...ordered, ...quiet], titles, isFlat };
+
     const shown = focused()?.agent;
     const choices = helperChoices();
     const unfold = item => {
@@ -575,8 +577,6 @@ export class AgentList {
       const folded = (choices[a.address] ?? layoutOptions().helpers === "folded") && !forced;
       return { a, kids, forced, folded };
     };
-    if (rail) return { ordered: [...ordered, ...quiet], titles, isFlat };
-
     return { ordered, pinned, rest: [...rest, ...quiet], titles, shown, unfold, listed, now, byPriority, isFlat };
   }
 
