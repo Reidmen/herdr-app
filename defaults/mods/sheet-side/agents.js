@@ -413,15 +413,15 @@ export class AgentList {
         // In a narrow sidebar the machine's name gives way first.
         .child(machineLabel(machineOf(a.address)).mr(10))
         .child(div().flex_none().max_w(132).truncate().child(project)))
-      .when(Boolean(request), el => el.child(this.requestLine(t, a, seen.state, request, verb)));
+      .when(Boolean(request), el => el.child(this.requestLine(t, a, seen.state, request, verb, seen.whole)));
   }
 
   // What is asked, in one line. A Sign in request with an https address offers
   // it, named by its host, so the person reads where it goes before going. The
   // host takes as many lines as it needs: its end is the domain it belongs to,
   // and a cut one could pass for another ("accounts.google.com.evil.example").
-  requestLine(t, a, state, request, verb) {
-    const link = state === "signin" ? signInLink(request) : null;
+  requestLine(t, a, state, request, verb, whole = request) {
+    const link = state === "signin" ? signInLink(whole) : null;
     const text = div().min_w(0).font_family(mono()).text_size(12);
     if (!link) {
       const row = line(h_flex(), 17).mt(3).pl(30).gap(7).items_center().min_w(0);

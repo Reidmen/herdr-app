@@ -1,6 +1,7 @@
 // Which address a Sign in request may open: it comes from a program's message.
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { loadMod } from "./mods.ts";
 
 const source = readFileSync(new URL("../defaults/mods/sheet-side/link.js", import.meta.url), "utf8").replace(/^export /gm, "");
 const signInLink = new Function(`${source}\nreturn signInLink;`)();
@@ -23,7 +24,7 @@ test("nothing but plain https is offered", () => {
 
 test("the Sign in row names the host before it opens anything", () => {
   const source = readFileSync(new URL("../defaults/mods/sheet-side/agents.js", import.meta.url), "utf8");
-  const start = source.indexOf("  requestLine(t, a, state, request, verb) {");
+  const start = source.indexOf("  requestLine(t, a, state, request, verb, whole = request) {");
   const method = source.slice(start, source.indexOf("\n  }\n", start) + 4);
   const made: any[] = [];
   const el = (): any => {
@@ -42,6 +43,17 @@ test("the Sign in row names the host before it opens anything", () => {
   const opened: string[] = [];
   const texts = (n: any): string[] => typeof n === "string" ? [n] : n.kids.flatMap(texts);
   const press = () => made.find((n) => n.calls.on_click);
+
+  // An address longer than a request may be shown is still opened whole.
+  const reason = loadMod("defaults/mods/sheet-side/reason.js", "{ reader }", {});
+  const url = `https://example.com/oauth?state=${"x".repeat(900)}`;
+  const t = { address: "t2", state: "live", report: { state: "blocked", kind: "auth", msg: `Open ${url}` } };
+  const seen = reason.reader([{ address: "t2", status: "blocked" }], [t], [], {}, 0)("t2");
+  expect([seen.state, seen.request.length]).toEqual(["signin", 240]);
+  view.requestLine({}, { address: "t2" }, seen.state, seen.request, null, seen.whole);
+  press().calls.on_click[0]({}, { stop_propagation() {}, open_url: (u: string) => opened.push(u) });
+  expect(opened.splice(0)).toEqual([url]);
+  made.length = 0;
 
   const row = view.requestLine({}, { address: "t1" }, "signin", "Open https://example.com/device?c=1", null);
   expect(texts(row)).toEqual(["Open example.com"]);

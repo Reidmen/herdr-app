@@ -42,7 +42,8 @@ export function plain(text, max = 240) {
   return shown.join("").trim();
 }
 // The request line. Empty when the agent sent no message: show no line then.
-export const request = t => plain(String(report(t)?.msg ?? "").split("\n", 1)[0]);
+const said = t => String(report(t)?.msg ?? "").split("\n", 1)[0];
+export const request = t => plain(said(t));
 
 const glyphs = "mods/workspace-chrome/";
 // place: where its row goes. 1 to 5 are rows, in this order; 6 and 7 are shelves.
@@ -115,7 +116,8 @@ function unlisted(t) {
   return { status: report(t)?.state === "done" && (t.turn ?? 0) > seen ? "done" : "idle", since: t.status_ms };
 }
 
-// Looks up terminals by address: { state, request, since }. What is passed in is
+// Looks up terminals by address: { state, request, since }, and for a sign in also
+// `whole`: the request uncut, to find its link in and never to show. What is passed in is
 // what agents(), terminals() and machines() returned.
 export function reader(agents, terminals, slots, links, now) {
   const listed = new Map(agents.map(a => [a.address, a]));
@@ -130,7 +132,7 @@ export function reader(agents, terminals, slots, links, now) {
     const link = linkOf(machineOf(address), slots, links);
     let state = stateOf(t, a, !link, now);
     if (state === "offline") state = link;
-    return { address, state, request: asks(state) ? request(t) : "", since: a.since ?? null };
+    return { address, state, request: asks(state) ? request(t) : "", since: a.since ?? null, ...(state === "signin" ? { whole: said(t) } : {}) };
   };
 }
 
